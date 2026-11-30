@@ -766,10 +766,14 @@ async fn handoff(
         usecase::notes::add(&mut notes, Some(about), &note);
     }
     let request = usecase::agent::hand_off(&store, &agents, &notes, &issue.id, Some(&command))?;
-    let Message::HandedOff(launch) = linear.run(request).await? else {
+    let answer = linear
+        .run(request)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}. Linear was not changed."))?;
+    let Message::HandedOff(launch) = answer else {
         bail!("unexpected answer to a hand-off");
     };
-    let changes = usecase::agent::handed_off(&mut store, &mut notes, &launch);
+    let changes = usecase::agent::handed_off(&mut store, &mut notes, &launch)?;
     let assigned = changes.iter().any(|r| {
         matches!(
             r,
@@ -1504,7 +1508,10 @@ mod tests {
         let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("no pane"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "Failed to hand off: no pane. Linear was not changed."
+        );
         assert!(matches!(acts(&linear)[..], [Request::Agent(_)]));
     }
 

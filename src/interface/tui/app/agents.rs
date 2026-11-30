@@ -105,6 +105,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_off_of_an_issue_no_longer_on_screen_says_it_was_not_picked_up() {
+        let mut app = app();
+        app.store.viewer_id = Some("me".into());
+        app.store.issues[IssueSource::Team].items.clear();
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert!(app.outbox.requests.is_empty());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some(
+                "ENG-42 handed off, but it is no longer on screen, so it was not assigned or \
+                 started"
+            )
+        );
+    }
+
+    #[test]
     fn a_hand_off_that_failed_says_linear_was_not_changed() {
         let mut app = app();
         app.handle_message(Message::Failed {

@@ -87,8 +87,8 @@ async fn launch_in(
     let _ = std::fs::remove_file(&stderr_path);
     let Ok(status) = outcome else {
         bail!(
-            "the command did not answer within {} seconds; it was stopped, and Linear was not \
-             changed. Check for a pane before trying again.",
+            "the command did not answer within {} seconds and was stopped; whether a pane \
+             opened is unknown, so check for one before trying again",
             limit.as_secs_f32()
         );
     };
@@ -263,7 +263,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         let text = error.to_string();
         assert!(text.contains("did not answer within"), "{text}");
-        assert!(text.contains("Linear was not changed"), "{text}");
+        assert!(text.contains("whether a pane opened is unknown"), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 

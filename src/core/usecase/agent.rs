@@ -58,7 +58,9 @@ pub fn jump(agents: &[AgentLink], identifier: &str, herdr: bool) -> Result<Reque
 /// own checkout; linear-tui only runs it, with the issue's identifier, title,
 /// URL, and branch. Without a configured command the user is told which
 /// setting to add. Until Linear has said who the user is, nothing is handed
-/// off, since the issue is to be assigned to them. An issue an agent already
+/// off, since the issue is to be assigned to them. An issue linear-tui does
+/// not hold cannot be handed off: there is nothing to tell the agent about
+/// it. An issue an agent already
 /// works on is not handed off a second time: the user is pointed to that
 /// agent instead.
 ///
@@ -79,7 +81,7 @@ pub fn hand_off(
     if store.viewer_id.is_none() {
         return Err(Refusal::ViewerNotLoaded);
     }
-    let issue = store.issue(issue_id).ok_or(Refusal::NothingToOpen)?;
+    let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
     if agent_for(agents, &issue.identifier).is_some() {
         return Err(Refusal::AgentAlreadyOn(issue.identifier.clone()));
     }
@@ -123,12 +125,19 @@ pub fn hand_off(
 /// written since, and notes about anything else, stay.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
-/// command has run; it is not read again from Linear first.
-pub fn handed_off(store: &mut Store, notes: &mut Notes, launch: &Launch) -> Vec<super::Request> {
+/// command has run; it is not read again from Linear first. When linear-tui
+/// no longer holds the issue (the user moved to another list while the
+/// command ran), nothing in Linear is changed and the caller is told so;
+/// the notes that went along are still cleared, since the agent has them.
+pub fn handed_off(
+    store: &mut Store,
+    notes: &mut Notes,
+    launch: &Launch,
+) -> Result<Vec<super::Request>, Refusal> {
     notes.remove_first_about(&launch.identifier, launch.notes);
-    let Some(issue) = store.issue(&launch.issue_id) else {
-        return Vec::new();
-    };
+    let issue = store
+        .issue(&launch.issue_id)
+        .ok_or(Refusal::IssueNotLoaded)?;
     let unassigned = issue.assignee.is_none();
     let not_started = matches!(
         issue.state.as_ref().and_then(|s| s.state_type),
@@ -157,7 +166,7 @@ pub fn handed_off(store: &mut Store, notes: &mut Notes, launch: &Launch) -> Vec<
     if not_started && let Some(state) = started {
         requests.push(issue::set_status(store, &launch.issue_id, state).into());
     }
-    requests
+    Ok(requests)
 }
 
 #[cfg(test)]
@@ -416,7 +425,7 @@ mod tests {
     /// The requests `handed_off` returns, after handing ENG-42 off in `store`.
     fn hand_off_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
         let launch = launch(store, notes);
-        handed_off(store, notes, &launch)
+        handed_off(store, notes, &launch).unwrap()
     }
 
     /// Once the command has run, the issue is assigned to the user and moves
@@ -550,8 +559,67 @@ mod tests {
             notes: 1,
             ..launch(&store, &notes)
         };
-        handed_off(&mut store, &mut notes, &launch);
+        handed_off(&mut store, &mut notes, &launch).unwrap();
         let left: Vec<&str> = notes.iter().map(|n| n.body.as_str()).collect();
         assert_eq!(left, ["b", "c", "d"]);
+    }
+
+    /// An issue linear-tui does not hold is not handed off.
+    #[test]
+    fn handing_off_an_issue_not_loaded_is_refused() {
+        let store = store_with_eng_42();
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &IssueId::from("elsewhere"),
+                Some("run")
+            ),
+            Err(Refusal::IssueNotLoaded)
+        );
+    }
+
+    /// When linear-tui no longer holds the issue once the command has run,
+    /// nothing in Linear changes and the caller is told; the notes that went
+    /// along are cleared all the same.
+    #[test]
+    fn an_issue_no_longer_held_is_left_alone_and_the_caller_told() {
+        let mut store = store_with_eng_42();
+        let mut notes = notes(&[(Some("ENG-42"), "a")]);
+        let launch = launch(&store, &notes);
+        store.issues[IssueSource::Team].items.clear();
+        assert_eq!(
+            handed_off(&mut store, &mut notes, &launch),
+            Err(Refusal::IssueNotLoaded)
+        );
+        assert!(notes.is_empty());
+    }
+
+    /// Two notes about the issue both go into the prompt, in the order
+    /// written.
+    #[test]
+    fn the_prompt_carries_every_note_about_the_issue() {
+        let notes = notes(&[
+            (Some("ENG-42"), "reproduce with an expired coupon first"),
+            (Some("ENG-42"), "check the webhook too"),
+        ]);
+        let launch = launch(&store_with_eng_42(), &notes);
+        assert_eq!(
+            launch.prompt,
+            "Work on ENG-42: Checkout fails on empty cart\n\
+             https://linear.app/acme/issue/ENG-42\n\
+             \n\
+             My notes:\n\
+             \n\
+             - reproduce with an expired coupon first\n\
+             - check the webhook too\n\
+             \n\
+             (`linear-tui issue show ENG-42` has the description and the comments. \
+             `linear-tui context` shows this view with the row under my cursor; \
+             `linear-tui issue show|comment|status <ID>` and \
+             `linear-tui issue create --team <key> --title <text>` act on Linear.)"
+        );
+        assert_eq!(launch.notes, 2);
     }
 }

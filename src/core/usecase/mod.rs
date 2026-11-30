@@ -209,6 +209,10 @@ pub enum Refusal {
     /// An agent already works on the issue to hand off.
     #[error("An agent is already working on {0}: `g w` goes to it")]
     AgentAlreadyOn(String),
+    /// linear-tui does not hold the issue to hand off, or no longer holds the
+    /// one handed off.
+    #[error("That issue is not loaded")]
+    IssueNotLoaded,
     /// No herdr agent works on the issue named.
     #[error("No herdr agent is working on {0}")]
     NoAgentOn(String),

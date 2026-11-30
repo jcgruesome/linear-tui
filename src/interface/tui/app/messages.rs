@@ -209,12 +209,19 @@ impl App {
                 }
             }
             Message::HandedOff(launch) => {
-                let requests =
-                    usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch);
-                for request in requests {
-                    self.request(request);
+                match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
+                    Ok(requests) => {
+                        for request in requests {
+                            self.request(request);
+                        }
+                        self.set_status(format!("{} handed off", launch.identifier));
+                    }
+                    Err(_) => self.set_status(format!(
+                        "{} handed off, but it is no longer on screen, so it was not \
+                         assigned or started",
+                        launch.identifier
+                    )),
                 }
-                self.set_status(format!("{} handed off", launch.identifier));
             }
             Message::Mutated(what) => {
                 self.set_status(what);
