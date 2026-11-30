@@ -96,3 +96,27 @@ fn the_headless_issue_commands_act_on_the_same_workspace() {
     assert!(created.starts_with("Created "), "{created}");
     tui.press("g e <F5>").expect(&title);
 }
+
+/// Covers: agent::hand_off
+#[test]
+#[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
+fn g_h_in_a_headless_instance_is_held() {
+    let (account, seeded) = a();
+    let tui = Tui::start(&account, "[agent]\nhandoff = \"true\"\n");
+    let id = seeded.issue(FOR_AGENT);
+    tui.open(id);
+    let screen = tui.press("g h");
+    assert_eq!(
+        screen.status(),
+        Some("Hand-off held: nobody is at the desktop")
+    );
+    let held = screen.held();
+    assert!(
+        held.iter()
+            .any(|h| h.starts_with(&format!("would hand {id} off"))),
+        "{held:?}"
+    );
+    // Nothing was started or assigned in Linear.
+    assert_eq!(tui.issue(id)["state"]["name"], "Backlog");
+    assert!(tui.issue(id)["assignee"].is_null());
+}

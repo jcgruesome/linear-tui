@@ -129,6 +129,10 @@ impl Runtime {
                 && let Some((what, done)) = external(&req)
             {
                 self.held.push(what);
+                // Held, so nothing is under way: no `HandedOff` will answer.
+                if matches!(req, Request::Agent(agent::Request::Launch(_))) {
+                    self.app.handing_off = None;
+                }
                 let _ = self.tx.send(Message::Mutated(done));
                 continue;
             }
@@ -330,6 +334,13 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
             format!("would bring herdr pane {pane} to the front"),
             "Switched to the agent",
         )),
+        Request::Agent(agent::Request::Launch(launch)) => Some((
+            format!(
+                "would hand {} off with `{}`",
+                launch.identifier, launch.command
+            ),
+            "Hand-off held: nobody is at the desktop",
+        )),
         _ => None,
     }
 }
@@ -376,10 +387,58 @@ mod tests {
                 "Opened in browser"
             ))
         );
+        let launch = Request::Agent(agent::Request::Launch(crate::core::entity::Launch {
+            command: "run".into(),
+            issue_id: "i1".into(),
+            identifier: "ENG-42".into(),
+            title: "t".into(),
+            url: String::new(),
+            branch: String::new(),
+            prompt: String::new(),
+            notes: 0,
+        }));
+        assert_eq!(
+            external(&launch),
+            Some((
+                "would hand ENG-42 off with `run`".into(),
+                "Hand-off held: nobody is at the desktop"
+            ))
+        );
         let status = Request::Issue(issue::Request::Detail {
             issue_id: "i".into(),
         });
         assert_eq!(external(&status), None);
+    }
+
+    #[tokio::test]
+    async fn a_held_hand_off_is_no_longer_under_way() {
+        let mut app = App::new(&crate::config::Config::default());
+        app.outbox.requests.clear();
+        app.handing_off = Some("i1".into());
+        app.request(Request::Agent(agent::Request::Launch(
+            crate::core::entity::Launch {
+                command: "run".into(),
+                issue_id: "i1".into(),
+                identifier: "ENG-42".into(),
+                title: "t".into(),
+                url: String::new(),
+                branch: String::new(),
+                prompt: String::new(),
+                notes: 0,
+            },
+        )));
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, origin, None);
+        runtime.hold_external();
+        runtime.send_queued(Instant::now());
+        assert!(runtime.app.handing_off.is_none());
+        assert_eq!(runtime.held, ["would hand ENG-42 off with `run`"]);
     }
 
     /// A test terminal the runtime can draw on.

@@ -209,6 +209,7 @@ impl App {
                 }
             }
             Message::HandedOff(launch) => {
+                self.handing_off = None;
                 match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
                     Ok(requests) => {
                         for request in requests {
@@ -245,6 +246,7 @@ impl App {
                 return self.handoff_failed(handoff, error);
             }
             Request::Agent(usecase::agent::Request::Launch(launch)) => {
+                self.handing_off = None;
                 return self.set_error(format!(
                     "Could not hand off {}: {error}\n\nLinear was not changed.",
                     launch.identifier

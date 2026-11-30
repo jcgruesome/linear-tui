@@ -24,6 +24,39 @@ impl App {
         let outcome = usecase::agent::jump(&self.agents, &identifier, self.herdr);
         self.run(outcome);
     }
+
+    /// `g h`: hand the focused issue off to a coding agent, with the
+    /// configured command. One at a time: a second waits for the first.
+    pub fn hand_off(&mut self) {
+        let Some(issue) = self.focused_issue() else {
+            return;
+        };
+        let (id, identifier) = (issue.id.clone(), issue.identifier.clone());
+        let team_id = self.issue_team_id(issue).cloned();
+        if let Some(under_way) = &self.handing_off {
+            let under_way = self
+                .store
+                .issue(under_way)
+                .map_or(identifier, |issue| issue.identifier.clone());
+            self.set_status(format!("A hand-off of {under_way} is under way"));
+            return;
+        }
+        let outcome = usecase::agent::hand_off(
+            &self.store,
+            &self.agents,
+            &self.notes,
+            &id,
+            self.handoff.as_deref(),
+        );
+        if self.run(outcome) {
+            // The team's states are wanted when the command answers.
+            if let Some(team_id) = team_id {
+                self.ensure_team_context(team_id);
+            }
+            self.handing_off = Some(id);
+            self.set_status(format!("Handing {identifier} off…"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -132,5 +165,133 @@ mod tests {
             app.view.error_popup.as_deref(),
             Some("Could not hand off ENG-42: no pane\n\nLinear was not changed.")
         );
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        use crate::interface::tui::keys::handle_key;
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        for c in keys.chars() {
+            handle_key(
+                app,
+                KeyEvent {
+                    code: KeyCode::Char(c),
+                    modifiers: KeyModifiers::NONE,
+                    kind: KeyEventKind::Press,
+                    state: KeyEventState::NONE,
+                },
+            );
+        }
+    }
+
+    /// An app that can hand ENG-42 off: a command, and Linear's answer about
+    /// who the user is.
+    fn app_with_command() -> App {
+        let mut app = app();
+        app.handoff = Some("run".into());
+        app.store.viewer_id = Some("me".into());
+        app
+    }
+
+    fn launches(app: &App) -> usize {
+        app.outbox
+            .requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Agent(crate::core::usecase::agent::Request::Launch(_))
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn g_h_hands_the_focused_issue_off() {
+        let mut app = app_with_command();
+        press(&mut app, "gh");
+        assert_eq!(launches(&app), 1);
+        assert!(matches!(
+            app.outbox.requests.front(),
+            Some(Request::Agent(crate::core::usecase::agent::Request::Launch(l)))
+                if l.identifier == "ENG-42"
+        ));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Handing ENG-42 off…")
+        );
+    }
+
+    #[test]
+    fn g_h_works_in_the_issue_detail_too() {
+        let mut app = app_with_command();
+        app.store.current_issue = app.store.issues[IssueSource::Team].items.first().cloned();
+        app.nav.screen = Screen::IssueDetail;
+        press(&mut app, "gh");
+        assert_eq!(launches(&app), 1);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Handing ENG-42 off…")
+        );
+    }
+
+    #[test]
+    fn g_h_without_a_command_says_how_to_set_one() {
+        let mut app = app_with_command();
+        app.handoff = None;
+        press(&mut app, "gh");
+        assert_eq!(launches(&app), 0);
+        assert!(app.handing_off.is_none());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some(
+                crate::core::usecase::Refusal::NoHandoffCommand
+                    .to_string()
+                    .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn a_second_g_h_waits_for_the_first() {
+        let mut app = app_with_command();
+        press(&mut app, "gh");
+        press(&mut app, "gh");
+        assert_eq!(launches(&app), 1);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("A hand-off of ENG-42 is under way")
+        );
+    }
+
+    #[test]
+    fn a_finished_hand_off_can_be_followed_by_another() {
+        let mut app = app_with_command();
+        press(&mut app, "gh");
+        assert!(app.handing_off.is_some());
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert!(app.handing_off.is_none());
+
+        app.outbox.requests.clear();
+        press(&mut app, "gh");
+        assert!(app.handing_off.is_some());
+        app.handle_message(Message::Failed {
+            request: Box::new(crate::core::usecase::agent::Request::Launch(launch()).into()),
+            error: "no pane".into(),
+        });
+        assert!(app.handing_off.is_none());
+    }
+
+    #[test]
+    fn hand_off_is_offered_outside_herdr() {
+        use crate::interface::tui::keys::{Ctx, commands};
+        let mut app = app_with_command();
+        app.herdr = false;
+        assert!(
+            commands(Ctx::IssueList, false)
+                .iter()
+                .any(|b| b.command.is_some_and(|c| c.title == "Hand off to agent"))
+        );
+        press(&mut app, "gh");
+        assert_eq!(launches(&app), 1);
     }
 }
