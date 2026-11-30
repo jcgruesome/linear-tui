@@ -4,7 +4,7 @@ Status: draft, awaiting approval. Date: 2026-11-30.
 
 ## Intent
 
-James runs most Linear work through Claude Code: one issue, one lane (git
+The user runs most Linear work through Claude Code: one issue, one lane (git
 worktree), one branch, one PR. Today starting that work means leaving
 linear-tui, typing "new lane, work on ENG-42" into a fresh Claude Code
 session in the right profile, and updating the issue by hand. The goal is one
@@ -27,14 +27,14 @@ an agent.
   state.
 - Works for two Linear workspaces that use two Claude Code profiles
   (`CLAUDE_CONFIG_DIR`), chosen by the directory linear-tui runs in.
-- A working recipe for cmux, the terminal James uses for this.
+- A working recipe for cmux, the terminal the user works in.
 
 ## Non-goals (each is a follow-up of its own)
 
 - Handing off a whole project (fan-out over its open issues).
 - Showing agent state on issue rows outside herdr.
 - Inbox, triage, initiatives, and other gaps against the Linear desktop app.
-- Encoding James's issue rules (priority, due date) in `issue create`.
+- Encoding the user's own issue rules (priority, due date) in `issue create`.
 - A prompt template file. The command can reword the prompt itself.
 
 ## Anti-goals
@@ -42,7 +42,7 @@ an agent.
 - linear-tui must not learn about terminals, git worktrees, lanes, Claude
   Code, or profiles. Those stay in the command the user configures, as every
   herdr call stays in the herdr plugin today.
-- Nothing personal (paths, profile names, `new-lane.sh`) lands in the
+- Nothing personal (paths, profile names, the user's worktree helper) lands in the
   repository. The fork should stay upstreamable to k1-c/linear-tui.
 - A hand-off that failed to start must not leave the issue looking picked up.
 
@@ -57,15 +57,15 @@ any agent.
 
 **B. Built-in drivers.** linear-tui creates the worktree and opens panes in
 tmux, Ghostty, and cmux itself. No configuration, but it bakes one person's
-lane conventions and three terminals' quirks into Rust, duplicates
-`new-lane.sh`, and is unlikely to be accepted upstream.
+lane conventions and three terminals' quirks into Rust, duplicates the
+user's own worktree helper, and is unlikely to be accepted upstream.
 
 **C. Generalize the herdr outbox.** Hand-off writes a request file and a
 per-terminal plugin delivers it. Most consistent with the existing herdr
 design, but needs a watcher or plugin per terminal: too much machinery for the
 need.
 
-James picked A, with cmux as the first recipe.
+The user picked A, with cmux as the first recipe.
 
 ## Design
 
@@ -183,13 +183,13 @@ configuration, not in the script:
 [agent]
 handoff = "~/.config/linear-tui/handoff.sh"
 
-[workspaces."~/Projects/reshape"]
-handoff = "CLAUDE_CONFIG_DIR=$HOME/.claude-reshapex ~/.config/linear-tui/handoff.sh"
+[workspaces."~/dev/shop"]
+handoff = "CLAUDE_CONFIG_DIR=path/to/agent-profile ~/.config/linear-tui/handoff.sh"
 ```
 
-James's own copy (outside the repository, set up when this ships) swaps step
-1 for `~/.claude-uprys/scripts/new-lane.sh new <type> <slug>` with the issue
-identifier in the slug, so branches keep naming their issue and herdr-style
+The user's own copy (outside the repository, set up when this ships) swaps
+step 1 for the user's own worktree helper, with the issue identifier in the
+branch name, so branches keep naming their issue and herdr-style
 agent matching keeps working.
 
 ### Documentation

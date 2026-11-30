@@ -17,9 +17,9 @@
 - `src/core/` performs no I/O and reads no screen state.
 - Issue data reaches the command only through environment variables, never spliced into the command text.
 - No new dependency that pulls in `openssl-sys`. Prefer no new dependency at all.
-- Nothing personal in the repository: no home paths, no profile names, no `new-lane.sh`.
+- Nothing personal in the repository: no home paths, no profile names, no personal worktree helper.
 - Gate for every task: `mise run verify` (fmt, clippy `-D warnings`, test, build). Commit with the repository's `conventional-commit` skill, never a hand-written `git commit`.
-- Do this work in a lane `feat/issue-handoff` branched from `docs/issue-handoff-design` (`LANE_BASE=docs/issue-handoff-design ~/.claude-uprys/scripts/new-lane.sh new feat issue-handoff`), not in the primary checkout.
+- Do this work in a lane `feat/issue-handoff` branched from `docs/issue-handoff-design` (made with the user's own worktree helper), not in the primary checkout.
 - Timeout for the command: 30 seconds. Prompt files older than 24 hours are deleted when a new one is written.
 
 ## Review Focus
