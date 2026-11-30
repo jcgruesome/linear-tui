@@ -773,39 +773,41 @@ async fn handoff(
     let Message::HandedOff(launch) = answer else {
         bail!("unexpected answer to a hand-off");
     };
-    let changes = usecase::agent::handed_off(&mut store, &mut notes, &launch)?;
-    let assigned = changes.iter().any(|r| {
-        matches!(
-            r,
-            usecase::Request::Issue(usecase::issue::Request::SetAssignee { .. })
-        )
-    });
-    for change in changes {
-        linear.run(change).await?;
+    let done = usecase::agent::handed_off(&mut store, &mut notes, &launch)?;
+    // The agent is running whatever Linear says now, so every change is
+    // tried, and a failure says so: a caller that retried would start a
+    // second agent.
+    let mut missed = Vec::new();
+    for change in done.requests.iter().cloned() {
+        let what = match &change {
+            usecase::Request::Issue(usecase::issue::Request::SetAssignee { .. }) => {
+                "assigning it to me".to_string()
+            }
+            usecase::Request::Issue(usecase::issue::Request::SetStatus { .. }) => {
+                format!("moving it from {} to {}", done.from, done.to)
+            }
+            _ => "another change".to_string(),
+        };
+        if let Err(error) = linear.run(change).await {
+            missed.push(format!("{what} did not land ({error})"));
+        }
     }
-    let state_name = |issue: Option<&Issue>| {
-        issue
-            .and_then(|i| i.state.as_ref())
-            .map_or("—", |s| s.name.as_str())
-            .to_string()
-    };
-    let from = state_name(Some(&issue));
-    let to = state_name(store.issue(&issue.id));
-    let mut what = Vec::new();
-    if assigned {
-        what.push("assigned to me".to_string());
+    if !missed.is_empty() {
+        bail!(
+            "{} was handed off and the agent is running, but {}. Do not hand it off again.",
+            issue.identifier,
+            missed.join(", and ")
+        );
     }
-    if from != to {
-        what.push(format!("{from} → {to}"));
-    }
-    let markdown = match what.is_empty() {
-        true => format!("{}: handed off", issue.identifier),
-        false => format!("{}: handed off ({})", issue.identifier, what.join(", ")),
-    };
     Ok(output(
         &args,
-        markdown,
-        json!({ "issue": issue.identifier, "assigned": assigned, "from": from, "to": to }),
+        done.summary(),
+        json!({
+            "issue": issue.identifier,
+            "assigned": done.assigned,
+            "from": done.from,
+            "to": done.to,
+        }),
     ))
 }
 
@@ -1110,6 +1112,8 @@ mod tests {
         sent: RefCell<Vec<Request>>,
         /// Whether the hand-off command fails, as one with no pane to open would.
         launch_fails: bool,
+        /// Whether Linear refuses to assign an issue.
+        assign_fails: bool,
     }
 
     impl Linear for FakeLinear {
@@ -1185,6 +1189,12 @@ mod tests {
                     request: Box::new(usecase::agent::Request::Launch(launch).into()),
                     error: "no pane".into(),
                 },
+                Request::Issue(usecase::issue::Request::SetAssignee { .. }) if self.assign_fails => {
+                    Message::Failed {
+                        request: Box::new(request),
+                        error: "refused".into(),
+                    }
+                }
                 Request::Issue(
                     usecase::issue::Request::SetStatus { .. }
                     | usecase::issue::Request::SetAssignee { .. }
@@ -1513,6 +1523,50 @@ mod tests {
             "Failed to hand off: no pane. Linear was not changed."
         );
         assert!(matches!(acts(&linear)[..], [Request::Agent(_)]));
+    }
+
+    /// A change Linear refuses after the command ran does not stop the
+    /// others, and the error says the agent is running and what did not land.
+    #[tokio::test]
+    async fn handoff_tries_every_change_and_says_the_agent_is_running() {
+        let linear = FakeLinear {
+            assign_fails: true,
+            ..FakeLinear::default()
+        };
+        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "WEB-7 was handed off and the agent is running, but assigning it to me did not \
+             land (Failed to update assignee: refused). Do not hand it off again."
+        );
+        assert!(
+            acts(&linear).contains(&Request::Issue(usecase::issue::Request::SetStatus {
+                issue_id: IssueId::new("i1"),
+                state_id: "web-doing".into(),
+            }))
+        );
+    }
+
+    /// In `--json`, the hand-off says whether it assigned the issue and the
+    /// state it moved from and to.
+    #[tokio::test]
+    async fn handoff_json_says_what_it_did() {
+        let linear = FakeLinear::default();
+        let out = handoff(
+            &linear,
+            &args(&["web-7", "--json"]),
+            Some("run".into()),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let json: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            json,
+            json!({ "issue": "WEB-7", "assigned": true, "from": "Todo", "to": "In Progress" })
+        );
     }
 
     /// An issue an agent already works on is not handed off again.

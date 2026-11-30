@@ -5,7 +5,7 @@
 //! [`handed_off`] marks the issue picked up once it has started.
 
 use super::{Refusal, issue, notes::HINT};
-use crate::core::entity::{AgentLink, IssueId, Launch, Notes, StateType};
+use crate::core::entity::{AgentLink, IssueId, Launch, Notes, StateType, WorkflowState};
 use crate::core::store::Store;
 
 /// What the agent use cases ask of herdr, or of the user's own command.
@@ -114,15 +114,62 @@ pub fn hand_off(
     }))
 }
 
+/// What [`handed_off`] did to the issue, and what it asks of Linear.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickedUp {
+    /// `ENG-42`.
+    pub identifier: String,
+    /// The changes to send to Linear, in order.
+    pub requests: Vec<super::Request>,
+    /// Whether the issue was assigned to the user.
+    pub assigned: bool,
+    /// The issue's state before, by name, or a dash when it had none.
+    pub from: String,
+    /// The issue's state after; the same name as `from` when it was kept.
+    pub to: String,
+    /// Whether the state was kept only because its team's states were not
+    /// known yet, though the issue had not started.
+    pub states_unknown: bool,
+}
+
+impl PickedUp {
+    /// The line that says what the hand-off did, the same in the TUI and on
+    /// the command line: `ENG-42: handed off (assigned to me, Todo → In
+    /// Progress)`.
+    pub fn summary(&self) -> String {
+        let mut what = Vec::new();
+        if self.assigned {
+            what.push("assigned to me".to_string());
+        }
+        if self.from != self.to {
+            what.push(format!("{} → {}", self.from, self.to));
+        }
+        if self.states_unknown {
+            what.push(format!(
+                "still {}, as its team's states were not loaded yet",
+                self.from
+            ));
+        }
+        match what.is_empty() {
+            true => format!("{}: handed off", self.identifier),
+            false => format!("{}: handed off ({})", self.identifier, what.join(", ")),
+        }
+    }
+}
+
 /// **A hand-off started.** The command ran, so the issue is picked up.
 ///
 /// An issue with no assignee is assigned to the user; one assigned to
 /// someone else stays theirs. An issue in triage, the backlog, or not yet
 /// started moves to the first started state of its team's workflow; one
 /// already started, completed, or cancelled keeps its state, and so does
-/// one whose team's states are not known. Both changes show at once and are
-/// asked of Linear. The notes that went into the prompt are cleared; any
-/// written since, and notes about anything else, stay.
+/// one whose team's states are not known, which the caller is told so it
+/// can say how to finish. Both changes show at once and are asked of
+/// Linear. The notes that went into the prompt are cleared; any written
+/// since, and notes about anything else, stay.
+///
+/// What was done comes back as one value, the changes to send to Linear
+/// and the words that say what happened, so every caller reports it alike.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -133,7 +180,7 @@ pub fn handed_off(
     store: &mut Store,
     notes: &mut Notes,
     launch: &Launch,
-) -> Result<Vec<super::Request>, Refusal> {
+) -> Result<PickedUp, Refusal> {
     notes.remove_first_about(&launch.identifier, launch.notes);
     let issue = store
         .issue(&launch.issue_id)
@@ -143,30 +190,49 @@ pub fn handed_off(
         issue.state.as_ref().and_then(|s| s.state_type),
         Some(StateType::Triage | StateType::Backlog | StateType::Unstarted)
     );
-    let started = store
+    let from = state_name(issue.state.as_ref());
+    let states = store
         .issue_team_id(issue, None)
         .and_then(|team_id| store.team_contexts.get(team_id))
-        .and_then(|context| {
-            context
-                .states
-                .iter()
-                .filter(|s| s.state_type == Some(StateType::Started))
-                .min_by(|a, b| match (a.position, b.position) {
-                    (Some(a), Some(b)) => a.total_cmp(&b),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                })
-                .cloned()
-        });
+        .map(|context| context.states.as_slice())
+        .filter(|states| !states.is_empty());
+    let started = states.and_then(|states| {
+        states
+            .iter()
+            .filter(|s| s.state_type == Some(StateType::Started))
+            .min_by(|a, b| match (a.position, b.position) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+            .cloned()
+    });
+    let states_unknown = not_started && states.is_none();
     let mut requests = Vec::new();
+    let mut assigned = false;
     if unassigned && let Ok(request) = issue::assign_to_me(store, &launch.issue_id) {
         requests.push(request.into());
+        assigned = true;
     }
+    let mut to = from.clone();
     if not_started && let Some(state) = started {
+        to = state.name.clone();
         requests.push(issue::set_status(store, &launch.issue_id, state).into());
     }
-    Ok(requests)
+    Ok(PickedUp {
+        identifier: launch.identifier.clone(),
+        requests,
+        assigned,
+        from,
+        to,
+        states_unknown,
+    })
+}
+
+/// A state's name as a person reads it, or a dash for none.
+fn state_name(state: Option<&WorkflowState>) -> String {
+    state.map_or("—", |s| s.name.as_str()).to_string()
 }
 
 #[cfg(test)]
@@ -422,10 +488,15 @@ mod tests {
         assert_eq!(notes.len(), 1);
     }
 
-    /// The requests `handed_off` returns, after handing ENG-42 off in `store`.
-    fn hand_off_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
+    /// What `handed_off` did, after handing ENG-42 off in `store`.
+    fn picked_up(store: &mut Store, notes: &mut Notes) -> PickedUp {
         let launch = launch(store, notes);
         handed_off(store, notes, &launch).unwrap()
+    }
+
+    /// The requests `handed_off` returns, after handing ENG-42 off in `store`.
+    fn hand_off_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
+        picked_up(store, notes).requests
     }
 
     /// Once the command has run, the issue is assigned to the user and moves
@@ -514,6 +585,40 @@ mod tests {
         }
     }
 
+    /// What was done comes back as one value: assigned, the state moved
+    /// from and to, and the words that say so.
+    #[test]
+    fn what_a_hand_off_did_comes_back_as_one_value() {
+        let mut store = store_with_eng_42();
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.assigned);
+        assert_eq!(
+            (done.from.as_str(), done.to.as_str()),
+            ("Todo", "In Progress")
+        );
+        assert!(!done.states_unknown);
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off (assigned to me, Todo → In Progress)"
+        );
+    }
+
+    /// An issue already assigned and under way is handed off with nothing
+    /// changed, and the words say only that.
+    #[test]
+    fn a_hand_off_that_changed_nothing_says_only_handed_off() {
+        let mut store = store_with_eng_42();
+        let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
+        store.patch_issue(&eng_42(), |i| {
+            i.assignee = Some(them.clone());
+            i.state.as_mut().unwrap().state_type = Some(StateType::Started);
+        });
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.requests.is_empty());
+        assert_eq!(done.from, done.to);
+        assert_eq!(done.summary(), "ENG-42: handed off");
+    }
+
     /// When the issue's team's states are not known, the issue keeps its
     /// state, and is still assigned.
     #[test]
@@ -542,6 +647,35 @@ mod tests {
                 .into()
             ]
         );
+    }
+
+    /// When the state was kept only because the team's states are not
+    /// known, the caller is told so, in the words too.
+    #[test]
+    fn a_state_kept_for_want_of_the_teams_states_is_reported() {
+        let mut store = store_with_eng_42();
+        store.team_contexts.clear();
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.states_unknown);
+        assert_eq!(done.from, "Todo");
+        assert_eq!(done.to, "Todo");
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off (assigned to me, still Todo, as its team's states were \
+             not loaded yet)"
+        );
+    }
+
+    /// An issue already under way that keeps its state is not reported as
+    /// waiting for its team's states, known or not.
+    #[test]
+    fn a_started_issue_is_not_reported_as_waiting_for_states() {
+        let mut store = store_with_eng_42();
+        store.team_contexts.clear();
+        store.patch_issue(&eng_42(), |i| {
+            i.state.as_mut().unwrap().state_type = Some(StateType::Started)
+        });
+        assert!(!picked_up(&mut store, &mut Notes::default()).states_unknown);
     }
 
     /// Only the notes that went into the prompt are cleared; notes about

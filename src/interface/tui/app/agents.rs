@@ -48,14 +48,18 @@ impl App {
             &id,
             self.handoff.as_deref(),
         );
-        if self.run(outcome) {
-            // The team's states are wanted when the command answers.
-            if let Some(team_id) = team_id {
-                self.ensure_team_context(team_id);
-            }
-            self.handing_off = Some(id);
-            self.set_status(format!("Handing {identifier} off…"));
+        let launch = match outcome {
+            Ok(launch) => launch,
+            Err(refusal) => return self.set_status(refusal.to_string()),
+        };
+        // The team's states are wanted when the command answers. Asked for
+        // first, so they usually arrive before it does.
+        if let Some(team_id) = team_id {
+            self.ensure_team_context(team_id);
         }
+        self.request(launch);
+        self.handing_off = Some(id);
+        self.set_status(format!("Handing {identifier} off…"));
     }
 }
 
@@ -133,8 +137,78 @@ mod tests {
         );
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("ENG-42 handed off")
+            Some("ENG-42: handed off (assigned to me)")
         );
+    }
+
+    /// An app holding ENG-42 (`i1`) unassigned in Todo, in team `t`, whose
+    /// states are loaded only when `states` says so; the user is known.
+    fn app_with_todo_issue(states: bool) -> App {
+        let mut app = app();
+        app.store.viewer_id = Some("me".into());
+        app.store.issues[IssueSource::Team].items = vec![
+            serde_json::from_str(
+                r#"{"id":"i1","identifier":"ENG-42","title":"t","priority":0,
+                    "team":{"id":"t"},
+                    "state":{"id":"todo","name":"Todo","type":"unstarted","position":1}}"#,
+            )
+            .unwrap(),
+        ];
+        if states {
+            app.store.team_contexts.insert(
+                "t".into(),
+                crate::core::store::TeamContext {
+                    states: serde_json::from_str(
+                        r#"[{"id":"todo","name":"Todo","type":"unstarted","position":1},
+                            {"id":"doing","name":"In Progress","type":"started","position":2}]"#,
+                    )
+                    .unwrap(),
+                    members: serde_json::from_str(r#"[{"id":"me","name":"Me"}]"#).unwrap(),
+                },
+            );
+        }
+        app
+    }
+
+    #[test]
+    fn a_hand_off_says_what_it_did_in_the_words_the_cli_uses() {
+        let mut app = app_with_todo_issue(true);
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42: handed off (assigned to me, Todo → In Progress)")
+        );
+    }
+
+    #[test]
+    fn a_hand_off_before_the_teams_states_arrived_says_how_to_finish() {
+        let mut app = app_with_todo_issue(false);
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some(
+                "ENG-42: handed off (assigned to me, still Todo, as its team's states were not \
+                 loaded yet); press s to set its state"
+            )
+        );
+    }
+
+    #[test]
+    fn g_h_asks_for_the_teams_states_before_running_the_command() {
+        let mut app = app_with_todo_issue(false);
+        app.handoff = Some("run".into());
+        press(&mut app, "gh");
+        let kinds: Vec<&str> = app
+            .outbox
+            .requests
+            .iter()
+            .map(|r| match r {
+                Request::Team(crate::core::usecase::team::Request::Context { .. }) => "states",
+                Request::Agent(crate::core::usecase::agent::Request::Launch(_)) => "launch",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["states", "launch"]);
     }
 
     #[test]
@@ -210,11 +284,11 @@ mod tests {
         let mut app = app_with_command();
         press(&mut app, "gh");
         assert_eq!(launches(&app), 1);
-        assert!(matches!(
-            app.outbox.requests.front(),
-            Some(Request::Agent(crate::core::usecase::agent::Request::Launch(l)))
+        assert!(app.outbox.requests.iter().any(|r| matches!(
+            r,
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l))
                 if l.identifier == "ENG-42"
-        ));
+        )));
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("Handing ENG-42 off…")

@@ -147,6 +147,11 @@ another list meanwhile, so linear-tui no longer holds the issue, nothing
 changes in Linear (the notes are still cleared, since the agent has them) and
 the status reads "ENG-42 handed off, but it is no longer on screen, so it was
 not assigned or started". Assign it and move it yourself if you want that.
+When the issue's team's states have not arrived yet (in My Issues or a view
+across teams, with a command that answers fast), the issue is assigned but
+keeps its state, and the status says so: "ENG-42: handed off (assigned to me,
+still Todo, as its team's states were not loaded yet); press s to set its
+state".
 
 If the command fails or does not answer in time, nothing changes in Linear and
 your notes stay. An issue an agent already works on (in herdr) is not handed

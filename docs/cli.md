@@ -338,13 +338,18 @@ rules are judged against the issue as read just before the command runs, and
 the command line always holds that issue, so they apply every time. Prints
 `ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
 changed, or `ENG-42: handed off` when nothing did; `--json` prints
-`{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`.
+`{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`,
+where `from` and `to` are the same name when the state was kept.
 
 It fails, with nothing changed in Linear, when no command is set (the message
 names the setting), when an agent already works on the issue, or when the
 command fails, exits non-zero, or does not return within 30 seconds; the
 message is the first line the command wrote to stderr, or its exit status.
-
+Once the command has run, the agent is running whatever Linear says next: if
+Linear refuses to assign or move the issue, every change is still tried, and
+the command fails with a message that begins `ENG-42 was handed off and the
+agent is running, but ` and names each change that did not land, with its
+error. Do not hand the issue off again then; make the change yourself.
 
 ## `linear-tui project list (--team <key> | --view <name>) [--json]`
 

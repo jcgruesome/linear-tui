@@ -211,11 +211,15 @@ impl App {
             Message::HandedOff(launch) => {
                 self.handing_off = None;
                 match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
-                    Ok(requests) => {
-                        for request in requests {
+                    Ok(done) => {
+                        for request in done.requests.iter().cloned() {
                             self.request(request);
                         }
-                        self.set_status(format!("{} handed off", launch.identifier));
+                        let mut status = done.summary();
+                        if done.states_unknown {
+                            status.push_str("; press s to set its state");
+                        }
+                        self.set_status(status);
                     }
                     Err(_) => self.set_status(format!(
                         "{} handed off, but it is no longer on screen, so it was not \
