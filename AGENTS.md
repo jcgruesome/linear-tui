@@ -56,10 +56,10 @@ wires the two outer layers together, and what every outer layer is handed.
   - `entity/` — what linear-tui is about: entities (with an id: `Issue`,
     `Team`, `User`, `Project`, `Cycle`, `CustomView`, `Favorite`,
     `Instance`) and value objects (`Preset`, `Priority`, `IssueFilter`,
-    `Page`, `Note`, `Handoff`, the view snapshot in `snapshot.rs`), one file
-    per aggregate, `ids.rs` the typed ids. They keep serde derives with
-    Linear's field names, so the API decodes straight into them (see
-    `docs/api-type-guide.md`)
+    `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
+    `snapshot.rs`), one file per aggregate, `ids.rs` the typed ids. They
+    keep serde derives with Linear's field names, so the API decodes
+    straight into them (see `docs/api-type-guide.md`)
   - `store/` — `Store`: everything Linear has told us (teams, team
     contexts, viewer, views, favorites, projects, cycles, each list's rows,
     the open issue) and the rules that keep it consistent (`patch_issue`,

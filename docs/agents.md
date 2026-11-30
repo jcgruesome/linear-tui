@@ -157,8 +157,10 @@ If the command fails or does not answer in time, nothing changes in Linear and
 your notes stay. An issue an agent already works on (in herdr) is not handed
 off a second time: `g` `w` goes to that agent. A second `g` `h` while one
 hand-off is under way is refused ("A hand-off of ENG-42 is under way") until
-the first has answered. A `linear-tui --headless` instance holds
-the hand-off: it runs nothing and changes nothing.
+the first has answered. Switching workspace while a hand-off is under way
+does not stop it: the agent still starts, but linear-tui does not pick the
+issue up or say how the hand-off went. A `linear-tui --headless` instance
+holds the hand-off: it runs nothing and changes nothing.
 
 ## 7. In herdr
 

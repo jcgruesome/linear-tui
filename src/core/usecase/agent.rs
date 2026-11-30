@@ -60,9 +60,8 @@ pub fn jump(agents: &[AgentLink], identifier: &str, herdr: bool) -> Result<Reque
 /// setting to add. Until Linear has said who the user is, nothing is handed
 /// off, since the issue is to be assigned to them. An issue linear-tui does
 /// not hold cannot be handed off: there is nothing to tell the agent about
-/// it. An issue an agent already
-/// works on is not handed off a second time: the user is pointed to that
-/// agent instead.
+/// it. An issue an agent already works on is not handed off a second time:
+/// the user is pointed to that agent instead.
 ///
 /// The agent's first message names the issue and its URL, carries every note
 /// the user wrote about the issue in the order written, and says how to read
