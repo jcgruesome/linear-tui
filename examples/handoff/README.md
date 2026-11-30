@@ -33,7 +33,8 @@ agent needs it later.
   linear-tui waits 30 seconds at most.
 - Exit 0 only when an agent was started. Exit non-zero when nothing was; the
   first line written to stderr is shown to the user, and nothing changes in
-  Linear.
+  Linear. A command killed at the 30 second limit gets no chance to clean up
+  after itself.
 - Refuse an issue it already started, so one issue never gets two agents.
 
 ## cmux.sh
@@ -43,7 +44,8 @@ For a cmux user: makes a git worktree on `LINEAR_TUI_BRANCH` at
 and starts the agent there with the prompt as its first message. It refuses
 when that worktree exists, and removes what it made when cmux fails.
 
-- `LINEAR_TUI_AGENT` names the agent command (default `claude`).
+- `LINEAR_TUI_AGENT` names the agent command (default `claude`): a single command name, with no
+  arguments.
 - `CLAUDE_CONFIG_DIR`, when set, is passed to the agent. Choose a profile per
   repository in `config.toml`:
 

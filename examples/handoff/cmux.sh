@@ -41,18 +41,25 @@ agent="${LINEAR_TUI_AGENT:-claude}"
 command -v cmux >/dev/null 2>&1 || fail "cmux is not on PATH"
 command -v "$agent" >/dev/null 2>&1 || fail "$agent is not on PATH"
 [ -n "${LINEAR_TUI_BRANCH:-}" ] || fail "LINEAR_TUI_BRANCH is empty"
+case "${LINEAR_TUI_ISSUE:-}" in
+'' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEAR_TUI_ISSUE:-}" ;;
+esac
 
 repo="$LINEAR_TUI_WORKSPACE"
 slug="$(printf '%s' "$LINEAR_TUI_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
-[ ! -e "$path" ] || fail "already handed off: $path"
-
-git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" >&2
+[ ! -e "$path" ] || fail "already handed off: $path (remove that worktree to hand it off again)"
 
 undo() {
   git -C "$repo" worktree remove --force "$path" >/dev/null 2>&1 || true
   git -C "$repo" branch -D "$LINEAR_TUI_BRANCH" >/dev/null 2>&1 || true
 }
+
+# Ctrl-C or an ordinary kill mid-run undoes the worktree. SIGKILL, which is
+# how linear-tui ends a command at its time limit, cannot be caught.
+trap 'undo; [ -z "$prompt" ] || rm -f "$prompt"; exit 1' INT TERM HUP
+prompt=""
+git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" >&2
 
 prompt="$(mktemp "${TMPDIR:-/tmp}/linear-tui-prompt.XXXXXX")" || {
   undo
@@ -77,3 +84,4 @@ out="$(CMUX_QUIET=1 cmux new-workspace --name "$LINEAR_TUI_ISSUE" --cwd "$path" 
   rm -f "$prompt"
   fail "cmux could not open a workspace: $out"
 }
+trap - INT TERM HUP
