@@ -134,6 +134,10 @@ wires the two outer layers together, and what every outer layer is handed.
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
     binding marked `.herdr_only()` neither answers nor is listed unless
     `App::herdr` is set
+  - `handoff.rs`: the hand-off to a coding agent: writes the first message
+    to a private file under the state dir and runs the user's `handoff`
+    command with `sh -c`, the issue in `LINEAR_TUI_*` variables, within a
+    time limit
 - `tests/` — `architecture.rs` (the layers depend inwards),
   `usecase_spec.rs` (the use case layer reads as the specification, every
   use case can be done from the command line, and every use case has an
@@ -148,6 +152,8 @@ wires the two outer layers together, and what every outer layer is handed.
   `plugin.json` files when it changes; release-plz does not
 - `herdr-plugin/` — the herdr plugin (`docs/herdr.md`): a manifest and shell
   scripts; every herdr call lives here, never in the Rust code
+- `examples/handoff/`: a worked `handoff` command for cmux
+  (`docs/configuration.md`)
 - `demo/` — the GIFs in `assets/`: `seed.py` fills a throwaway workspace, one
   VHS script per feature (`demo.tape`, `palette.tape`, `resume.tape`,
   `agents.tape`), `record.sh` records them (`docs/development.md#demos`)

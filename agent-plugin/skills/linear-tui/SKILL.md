@@ -40,6 +40,7 @@ the context starts with that issue. Use `--json` when you need exact fields.
 | File under a milestone | `--project "…" --milestone "Beta"` on `create` or `update` |
 | Projects | `linear-tui project list --team ENG`, `project show "…"`, `project create --team ENG --name "…"`, `project update "…" --status "In Progress" --target 2026-12-01`, `project update "…" --content -` (its body; `--description` is the one-line summary), `project delete "…"` |
 | Milestones | `linear-tui milestone list "<project>"`, `milestone create "<project>" --name Beta --target 2026-11-01`, `milestone update "<project>" Beta --name …`, `milestone delete "<project>" Beta` |
+| Hand an issue to another agent | `linear-tui issue handoff ENG-42` starts a coding agent on it and assigns it to the user; only when asked |
 | A team's states, members, labels | `linear-tui team show ENG` (`team list` for the teams) |
 | Cycles, views, favorites | `linear-tui cycle list --team ENG`, `view list`, `favorite list` |
 

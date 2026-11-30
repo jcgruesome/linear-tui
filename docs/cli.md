@@ -325,6 +325,24 @@ and only the issue's is valid for it. An unknown name fails and lists the
 team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 `{ "issue": "ENG-42", "from": "Todo", "to": "Done" }`.
 
+## `linear-tui issue handoff <ID> [--note <text>] [--json]`
+
+Starts a coding agent on the issue with the command set as `handoff` for the
+current directory ([configuration.md](configuration.md#agent)), then picks the
+issue up: an issue with no assignee is assigned to you, and one in triage, the
+backlog, or not yet started moves to its team's first started state. Someone
+else's assignee and any other state stay. `--note` is a note about the issue
+that goes into the agent's first message, as a note written in the TUI would;
+`-` reads it from stdin. Prints
+`ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
+changed, or `ENG-42: handed off` when nothing did; `--json` prints
+`{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`.
+
+It fails, with nothing changed in Linear, when no command is set (the message
+names the setting), when an agent already works on the issue, or when the
+command fails, exits non-zero, or does not return within 30 seconds; the
+message is the first line the command wrote to stderr, or its exit status.
+
 
 ## `linear-tui project list (--team <key> | --view <name>) [--json]`
 

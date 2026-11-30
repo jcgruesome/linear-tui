@@ -109,6 +109,7 @@ agent in the same workspace, anywhere else to the clipboard. See
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent |
 | `g` `w` | Go to the herdr agent working on the issue (inside herdr only) |
+| `g` `h` | Hand the issue off to a coding agent, with the command set as `handoff` ([agents.md](agents.md#6-you-hand-an-issue-to-an-agent)) |
 
 Inside herdr, an issue row also shows the state of the agent working on it:
 `▲` waiting for you, `●` working, `○` idle, `✓` done.
@@ -157,4 +158,4 @@ actions have no meaning here. Where they differ:
 | Double-click to open | click the selected row again | Terminals do not report double-clicks. |
 | `Ctrl+d` (set due date) | half page down | The scrolling convention wins in a terminal. |
 | — | `o`, `t`, `q`, `Tab`, `Ctrl+b`, `1`-`5` | Open in browser, switch team, quit, and sidebar focus have no web-app equivalent. |
-| — | `n`, `Shift+N`, `Ctrl+S`, `g` `w` | Notes for a coding agent, and jumping to one; Linear has no agent beside it. |
+| — | `n`, `Shift+N`, `Ctrl+S`, `g` `w`, `g` `h` | Notes for a coding agent, jumping to one, and handing an issue off to one; Linear has no agent beside it. |
