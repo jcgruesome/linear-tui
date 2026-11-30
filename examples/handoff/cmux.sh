@@ -26,6 +26,9 @@
 #   [workspaces."/path/to/repo"]
 #   handoff = "CLAUDE_CONFIG_DIR=/path/to/profile /path/to/cmux.sh"
 set -eu
+# Byte-wise character ranges and sed, whatever the user's locale.
+LC_ALL=C
+export LC_ALL
 
 fail() {
   echo "$*" >&2
@@ -50,15 +53,25 @@ slug="$(printf '%s' "$LINEAR_TUI_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
 [ ! -e "$path" ] || fail "already handed off: $path (remove that worktree to hand it off again)"
 
+git -C "$repo" rev-parse --verify -q "refs/heads/$LINEAR_TUI_BRANCH" >/dev/null &&
+  fail "branch already exists: $LINEAR_TUI_BRANCH"
+
+prompt=""
+created=""
+
+# Remove only what this run made.
 undo() {
+  [ -z "$prompt" ] || rm -f "$prompt"
+  [ -n "$created" ] || return 0
   git -C "$repo" worktree remove --force "$path" >/dev/null 2>&1 || true
   git -C "$repo" branch -D "$LINEAR_TUI_BRANCH" >/dev/null 2>&1 || true
 }
 
 # Ctrl-C or an ordinary kill mid-run undoes the worktree. SIGKILL, which is
 # how linear-tui ends a command at its time limit, cannot be caught.
-trap 'undo; [ -z "$prompt" ] || rm -f "$prompt"; exit 1' INT TERM HUP
-prompt=""
+trap 'undo; exit 1' INT TERM HUP
+# Neither the path nor the branch exists yet, so from here on both are ours.
+created=1
 git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" >&2
 
 prompt="$(mktemp "${TMPDIR:-/tmp}/linear-tui-prompt.XXXXXX")" || {
@@ -77,11 +90,16 @@ if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
 fi
 cmd="$cmd$(quote "$agent") \"\$(cat $(quote "$prompt"))\"; rm -f $(quote "$prompt")"
 
+# cmux is the point of no return: once it has opened the workspace the agent
+# is running, so a signal arriving during the call must never undo the
+# worktree (a shell runs a trap only after the foreground command returns).
+# Ignore signals here and decide from cmux's exit status alone.
+trap '' INT TERM HUP
 # CMUX_QUIET keeps cmux's deprecation notices out of the error shown to the
 # user, which is the first line this script prints to stderr.
 out="$(CMUX_QUIET=1 cmux new-workspace --name "$LINEAR_TUI_ISSUE" --cwd "$path" --command "$cmd" 2>&1)" || {
   undo
-  rm -f "$prompt"
+  trap - INT TERM HUP
   fail "cmux could not open a workspace: $out"
 }
 trap - INT TERM HUP
