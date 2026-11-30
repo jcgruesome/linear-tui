@@ -69,4 +69,52 @@ mod tests {
             ))
         );
     }
+
+    /// A launch for ENG-42 (`i1`) that took no notes along.
+    fn launch() -> crate::core::entity::Launch {
+        crate::core::entity::Launch {
+            command: "run".into(),
+            issue_id: "i1".into(),
+            identifier: "ENG-42".into(),
+            title: "t".into(),
+            url: String::new(),
+            branch: String::new(),
+            prompt: String::new(),
+            notes: 0,
+        }
+    }
+
+    #[test]
+    fn a_hand_off_that_started_assigns_the_issue_and_says_so() {
+        let mut app = app();
+        app.store.viewer_id = Some("me".into());
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert_eq!(
+            app.outbox.requests.front(),
+            Some(&Request::Issue(
+                crate::core::usecase::issue::Request::SetAssignee {
+                    issue_id: "i1".into(),
+                    assignee_id: Some("me".into())
+                }
+            ))
+        );
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42 handed off")
+        );
+    }
+
+    #[test]
+    fn a_hand_off_that_failed_says_linear_was_not_changed() {
+        let mut app = app();
+        app.handle_message(Message::Failed {
+            request: Box::new(crate::core::usecase::agent::Request::Launch(launch()).into()),
+            error: "no pane".into(),
+        });
+        assert!(app.outbox.requests.is_empty());
+        assert_eq!(
+            app.view.error_popup.as_deref(),
+            Some("Could not hand off ENG-42: no pane\n\nLinear was not changed.")
+        );
+    }
 }

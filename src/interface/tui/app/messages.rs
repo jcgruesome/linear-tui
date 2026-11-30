@@ -208,6 +208,14 @@ impl App {
                     self.queue_detail_fetches();
                 }
             }
+            Message::HandedOff(launch) => {
+                let requests =
+                    usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch);
+                for request in requests {
+                    self.request(request);
+                }
+                self.set_status(format!("{} handed off", launch.identifier));
+            }
             Message::Mutated(what) => {
                 self.set_status(what);
                 // A posted comment clears the cached thread; pull it back in.
@@ -229,7 +237,13 @@ impl App {
             Request::Notes(usecase::notes::Request::Deliver(handoff)) => {
                 return self.handoff_failed(handoff, error);
             }
-            Request::Agent(_) => {
+            Request::Agent(usecase::agent::Request::Launch(launch)) => {
+                return self.set_error(format!(
+                    "Could not hand off {}: {error}\n\nLinear was not changed.",
+                    launch.identifier
+                ));
+            }
+            Request::Agent(usecase::agent::Request::Focus { .. }) => {
                 return self.set_error(format!("Could not reach herdr: {error}"));
             }
             // A palette search that failed is not worth an error over the

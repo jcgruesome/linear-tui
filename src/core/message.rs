@@ -94,6 +94,8 @@ pub enum Message {
         issue_id: IssueId,
         comment: Box<Comment>,
     },
+    /// The hand-off command ran: an agent is starting on the issue.
+    HandedOff(Box<Launch>),
     /// A mutation succeeded; carries the status line to show.
     Mutated(&'static str),
     /// A request failed. Carries the request itself, so the failure can be
@@ -151,6 +153,7 @@ pub fn failure(request: &Request) -> &'static str {
         Request::User(user::Request::Viewer) => "Failed to identify current user",
         Request::Notes(notes::Request::Deliver(_))
         | Request::Agent(agent::Request::Focus { .. }) => "Failed to reach herdr",
+        Request::Agent(agent::Request::Launch(_)) => "Failed to hand off",
     }
 }
 
@@ -423,5 +426,23 @@ mod tests {
         for (request, wording) in cases {
             assert_eq!(failure(&request), wording, "{request:?}");
         }
+    }
+
+    /// A hand-off whose command failed says the hand-off failed, not that
+    /// herdr was out of reach.
+    #[test]
+    fn a_failed_hand_off_says_so() {
+        let launch = Launch {
+            command: "run".into(),
+            issue_id: "i".into(),
+            identifier: "ENG-42".into(),
+            title: String::new(),
+            url: String::new(),
+            branch: String::new(),
+            prompt: String::new(),
+            notes: 0,
+        };
+        let request: Request = agent::Request::Launch(launch).into();
+        assert_eq!(failure(&request), "Failed to hand off");
     }
 }

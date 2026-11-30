@@ -79,6 +79,10 @@ async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Res
             crate::infra::herdr::deliver(&handoff).await?;
             Ok(Message::Mutated(handoff.done()))
         }
+        Request::Agent(agent::Request::Launch(launch)) => {
+            crate::infra::handoff::launch(launch).await?;
+            Ok(Message::HandedOff(Box::new(launch.clone())))
+        }
     }
 }
 

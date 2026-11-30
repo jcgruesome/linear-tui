@@ -27,7 +27,7 @@ pub struct Config {
 /// almost always a typo, which serde would otherwise ignore without a word.
 const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("", &["auth", "ui", "agent", "workspaces"]),
-    ("agent", &["control"]),
+    ("agent", &["control", "handoff"]),
     (
         "auth",
         &["api_key", "oauth_client_id", "oauth_client_secret"],
@@ -50,7 +50,7 @@ pub const MAX_ITEMS_PER_PAGE: u32 = 250;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 18..=48;
 
 /// The keys a `[workspaces."<path>"]` table understands.
-const WORKSPACE_KEYS: &[&str] = &["team"];
+const WORKSPACE_KEYS: &[&str] = &["team", "handoff"];
 
 /// How linear-tui opens in one directory. An entry here wins over the view
 /// remembered for the directory.
@@ -58,6 +58,9 @@ const WORKSPACE_KEYS: &[&str] = &["team"];
 pub struct WorkspaceConfig {
     /// The team to open on, by name or key.
     pub team: Option<String>,
+    /// The hand-off command for this directory, in place of `[agent]`'s.
+    #[serde(default)]
+    pub handoff: Option<String>,
 }
 
 /// How coding agents may work with linear-tui.
@@ -67,11 +70,18 @@ pub struct AgentConfig {
     /// channel (`linear-tui tui …`). On unless turned off.
     #[serde(default = "default_true")]
     pub control: bool,
+    /// The shell command that starts a coding agent on an issue
+    /// (`linear-tui issue handoff`). Unset, there is no hand-off.
+    #[serde(default)]
+    pub handoff: Option<String>,
 }
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self { control: true }
+        Self {
+            control: true,
+            handoff: None,
+        }
     }
 }
 
@@ -354,6 +364,17 @@ impl Config {
         matches(cwd).or_else(|| matches(workspace))
     }
 
+    /// The hand-off command for `workspace` (or `cwd`): the directory's own,
+    /// else the one under `[agent]`. A blank command counts as none.
+    pub fn handoff_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+        fn set(command: &Option<String>) -> Option<&str> {
+            command.as_deref().filter(|c| !c.trim().is_empty())
+        }
+        self.workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.handoff))
+            .or_else(|| set(&self.agent.handoff))
+    }
+
     /// Write the config back. It can hold an API key and a client secret, so
     /// it is written owner-only.
     pub fn save(&self) -> Result<()> {
@@ -413,6 +434,48 @@ mod tests {
         assert!(config.workspace(Path::new("/a"), Path::new("/b")).is_none());
     }
 
+    /// A `handoff` under `[agent]` is the command for every directory.
+    #[test]
+    fn the_agent_handoff_command_applies_everywhere() {
+        let config = Config::parse("[agent]\nhandoff = \"run-agent\"\n").unwrap();
+        assert_eq!(
+            config.handoff_command(Path::new("/r"), Path::new("/r")),
+            Some("run-agent")
+        );
+        assert!(config.warnings.is_empty());
+    }
+
+    /// A workspace's own `handoff` wins over the one under `[agent]`.
+    #[test]
+    fn a_workspaces_handoff_command_wins() {
+        let config =
+            Config::parse("[agent]\nhandoff = \"a\"\n[workspaces.\"/r\"]\nhandoff = \"b\"\n")
+                .unwrap();
+        assert_eq!(
+            config.handoff_command(Path::new("/r"), Path::new("/r")),
+            Some("b")
+        );
+        assert_eq!(
+            config.handoff_command(Path::new("/x"), Path::new("/x")),
+            Some("a")
+        );
+        assert!(config.warnings.is_empty());
+    }
+
+    /// With neither set there is no command, and an empty one counts as none.
+    #[test]
+    fn no_handoff_command_unless_one_is_set() {
+        assert_eq!(
+            Config::default().handoff_command(Path::new("/r"), Path::new("/r")),
+            None
+        );
+        let blank = Config::parse("[agent]\nhandoff = \"  \"\n").unwrap();
+        assert_eq!(
+            blank.handoff_command(Path::new("/r"), Path::new("/r")),
+            None
+        );
+    }
+
     #[test]
     fn a_valid_file_has_no_warnings() {
         let config = Config::parse("[ui]\ntheme = \"light\"\nitems_per_page = 100\n").unwrap();
@@ -432,8 +495,10 @@ mod tests {
             "~/dev/app".into(),
             WorkspaceConfig {
                 team: Some("ENG".into()),
+                handoff: Some("run-agent".into()),
             },
         );
+        config.agent.handoff = Some("run-agent".into());
         let written = toml::to_string(&config).unwrap();
         assert!(Config::parse(&written).unwrap().warnings.is_empty());
         let table: toml::Table = toml::from_str(&written).unwrap();

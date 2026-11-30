@@ -4,6 +4,7 @@
 //! - [`herdr`]: the herdr plugin, for the actions that exist only inside it.
 //! - [`disk`]: what linear-tui keeps in files: the view snapshots.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
+//! - [`handoff`]: the user's hand-off command, which starts a coding agent.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
 //!
 //! It depends on `crate::core`, never on `crate::interface`.
@@ -11,5 +12,6 @@
 pub mod disk;
 pub mod dispatch;
 pub mod editor;
+pub mod handoff;
 pub mod herdr;
 pub mod linear;

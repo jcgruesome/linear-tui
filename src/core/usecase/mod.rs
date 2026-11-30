@@ -12,7 +12,7 @@
 //! | [`favorite`] | a favorite | list, where one leads |
 //! | [`user`] | the signed-in user | know who that is |
 //! | [`notes`] | notes for an agent | write, compose, send, discard |
-//! | [`agent`] | a coding agent beside linear-tui | which one works on an issue, jump to it |
+//! | [`agent`] | a coding agent beside linear-tui | which one works on an issue, jump to it, hand an issue off to a new one |
 //! | [`instance`] | a running linear-tui and the view it records | which to reopen, which an agent reads |
 //! | [`workspace`] | a signed-in Linear workspace | offer, switch, come back to |
 //!
@@ -203,6 +203,12 @@ pub enum Refusal {
     /// The action hands work to herdr, which is not running.
     #[error("Jumping to an agent needs herdr")]
     NeedsHerdr,
+    /// No hand-off command is configured.
+    #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
+    NoHandoffCommand,
+    /// An agent already works on the issue to hand off.
+    #[error("An agent is already working on {0}: `g w` goes to it")]
+    AgentAlreadyOn(String),
     /// No herdr agent works on the issue named.
     #[error("No herdr agent is working on {0}")]
     NoAgentOn(String),
