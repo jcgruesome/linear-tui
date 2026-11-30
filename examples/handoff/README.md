@@ -42,7 +42,9 @@ agent needs it later.
 For a cmux user: makes a git worktree on `LINEAR_TUI_BRANCH` at
 `<repo>-worktrees/<issue>`, opens a cmux workspace named after the issue in it,
 and starts the agent there with the prompt as its first message. It refuses
-when that worktree exists, and removes what it made when cmux fails.
+when that worktree exists, with `already handed off: <path> (remove that
+worktree and its branch to hand it off again)`, and removes what it made when
+git or cmux fails.
 
 - `LINEAR_TUI_AGENT` names the agent command (default `claude`): a single command name, with no
   arguments.

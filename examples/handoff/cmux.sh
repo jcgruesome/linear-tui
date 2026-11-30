@@ -51,7 +51,7 @@ esac
 repo="$LINEAR_TUI_WORKSPACE"
 slug="$(printf '%s' "$LINEAR_TUI_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
-[ ! -e "$path" ] || fail "already handed off: $path (remove that worktree to hand it off again)"
+[ ! -e "$path" ] || fail "already handed off: $path (remove that worktree and its branch to hand it off again)"
 
 git -C "$repo" rev-parse --verify -q "refs/heads/$LINEAR_TUI_BRANCH" >/dev/null &&
   fail "branch already exists: $LINEAR_TUI_BRANCH"
@@ -72,7 +72,10 @@ undo() {
 trap 'undo; exit 1' INT TERM HUP
 # Neither the path nor the branch exists yet, so from here on both are ours.
 created=1
-git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" >&2
+out="$(git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" 2>&1)" || {
+  undo
+  fail "git could not make the worktree: $(printf '%s\n' "$out" | head -n 1)"
+}
 
 prompt="$(mktemp "${TMPDIR:-/tmp}/linear-tui-prompt.XXXXXX")" || {
   undo
