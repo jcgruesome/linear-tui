@@ -58,7 +58,7 @@ for each theme.
 | Key | Default | |
 | --- | --- | --- |
 | `control` | `true` | Whether a running linear-tui takes commands from agents (`linear-tui tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `linear-tui --headless` needs it on. |
-| `handoff` | unset | The shell command that starts a coding agent on an issue: `g` `h`, or `linear-tui issue handoff` ([agents.md](agents.md)). Unset, there is no hand-off. A `handoff` under `[workspaces."<path>"]` wins for that directory. |
+| `handoff` | unset | The shell command that starts a coding agent on an issue: `g` `h`, or `linear-tui issue handoff` ([agents.md](agents.md)). Unset or blank, there is no hand-off. A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. |
 
 ### The hand-off command
 
@@ -100,7 +100,7 @@ to, so one entry covers each worktree.
 | Key | |
 | --- | --- |
 | `team` | Always open on this team, by name or key. |
-| `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank command counts as none. |
+| `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
 
 An entry here wins over the view remembered for that repository.
 

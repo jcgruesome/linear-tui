@@ -333,7 +333,9 @@ issue up: an issue with no assignee is assigned to you, and one in triage, the
 backlog, or not yet started moves to its team's first started state. Someone
 else's assignee and any other state stay. `--note` is a note about the issue
 that goes into the agent's first message, as a note written in the TUI would;
-`-` reads it from stdin. Prints
+`-` reads it from stdin. The
+rules are judged against the issue as read just before the command runs, and
+the command line always holds that issue, so they apply every time. Prints
 `ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
 changed, or `ENG-42: handed off` when nothing did; `--json` prints
 `{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`.

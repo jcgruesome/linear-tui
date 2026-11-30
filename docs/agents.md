@@ -141,10 +141,18 @@ Once the command has run, the issue is picked up:
   started state; any other keeps its state.
 - The notes that went into the first message are cleared.
 
+These rules are judged against the issue as linear-tui holds it when the
+command has run; it is not read again from Linear first. If you moved to
+another list meanwhile, so linear-tui no longer holds the issue, nothing
+changes in Linear (the notes are still cleared, since the agent has them) and
+the status reads "ENG-42 handed off, but it is no longer on screen, so it was
+not assigned or started". Assign it and move it yourself if you want that.
+
 If the command fails or does not answer in time, nothing changes in Linear and
 your notes stay. An issue an agent already works on (in herdr) is not handed
 off a second time: `g` `w` goes to that agent. A second `g` `h` while one
-hand-off is under way waits for it. A `linear-tui --headless` instance holds
+hand-off is under way is refused ("A hand-off of ENG-42 is under way") until
+the first has answered. A `linear-tui --headless` instance holds
 the hand-off: it runs nothing and changes nothing.
 
 ## 7. In herdr
