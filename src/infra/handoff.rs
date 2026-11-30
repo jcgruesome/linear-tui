@@ -7,7 +7,9 @@
 //! `LINEAR_TUI_*` environment variables, never spliced into the command's
 //! text. The command is expected to return once the pane is open.
 
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::Result;
@@ -15,7 +17,12 @@ use anyhow::Result;
 use crate::core::entity::Launch;
 
 /// How long the command gets to open its pane.
+#[cfg(unix)]
 pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// The most of the command's stderr line shown to the user, in characters.
+#[cfg(unix)]
+const SHOWN: usize = 200;
 
 /// How long a prompt file is kept. The command may delete its own sooner.
 #[cfg(unix)]
@@ -83,7 +90,9 @@ async fn launch_in(
             return Err(error).context("could not run sh");
         }
     };
-    let said = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    // Bytes, not text: a message that is not valid UTF-8 is still shown.
+    let said = std::fs::read(&stderr_path).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
     let _ = std::fs::remove_file(&stderr_path);
     let Ok(status) = outcome else {
         bail!(
@@ -97,11 +106,20 @@ async fn launch_in(
         return Ok(());
     }
     if let Some(line) = said.lines().map(str::trim).find(|l| !l.is_empty()) {
-        bail!("{line}");
+        bail!("{}", capped(line));
     }
     match status.code() {
         Some(code) => bail!("the command exited with status {code}"),
         None => bail!("the command was stopped by a signal"),
+    }
+}
+
+/// `line`, cut to its first [`SHOWN`] characters with a `…` when longer.
+#[cfg(unix)]
+fn capped(line: &str) -> String {
+    match line.char_indices().nth(SHOWN) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
     }
 }
 
@@ -238,6 +256,31 @@ mod tests {
         let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
         assert_eq!(error.to_string(), "no pane");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stderr_that_is_not_utf8_is_still_reported() {
+        let dir = scratch("lossy");
+        let launch = launch("printf 'no pane \\377 here\\n' >&2; exit 3");
+        let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
+        assert_eq!(error.to_string(), "no pane \u{FFFD} here");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_long_stderr_line_is_cut_at_200_characters() {
+        let dir = scratch("long");
+        let launch = launch("printf 'é%.0s' $(seq 1 250) >&2; exit 3");
+        let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
+        assert_eq!(error.to_string(), format!("{}…", "é".repeat(200)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_of_200_characters_or_fewer_is_shown_whole() {
+        let line = "x".repeat(200);
+        assert_eq!(capped(&line), line);
+        assert_eq!(capped("short"), "short");
     }
 
     #[tokio::test]
