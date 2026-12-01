@@ -1676,3 +1676,48 @@ fn config_warnings_are_shown_at_startup() {
     );
     assert!(App::new(&Config::default()).view.error_popup.is_none());
 }
+
+/// A click on a link in the issue detail follows it: another issue opens
+/// here, any other page in the browser, and a click elsewhere does nothing.
+#[test]
+fn a_click_on_a_link_in_the_issue_detail_follows_it() {
+    use ratatui::layout::Rect;
+    let mut app = App::new(&Config::default());
+    app.store.teams = vec![team("t", "Core")];
+    app.outbox.requests.clear();
+    app.nav.screen = Screen::IssueDetail;
+    app.store.current_issue = Some(
+        serde_json::from_str(
+            r#"{"id":"i1","identifier":"ENG-1","title":"t","priority":0,
+                "description":"[docs](https://example.com/d) and [ENG-2](<https://linear.app/acme/issue/ENG-2/x>)"}"#,
+        )
+        .unwrap(),
+    );
+    let at = |x| Rect {
+        x,
+        y: 5,
+        width: 4,
+        height: 1,
+    };
+    app.frame.detail_links = vec![(at(10), "docs".into()), (at(20), "ENG-2".into())];
+
+    app.click(40, 5);
+    assert!(app.outbox.requests.is_empty());
+
+    app.click(11, 5);
+    assert_eq!(
+        app.outbox.requests.pop_front(),
+        Some(Request::Issue(usecase::issue::Request::OpenInBrowser(
+            "https://example.com/d".into()
+        )))
+    );
+
+    app.click(21, 5);
+    assert_eq!(
+        app.store
+            .current_issue
+            .as_ref()
+            .map(|i| i.identifier.as_str()),
+        Some("ENG-2")
+    );
+}

@@ -32,6 +32,9 @@ pub struct FrameState {
     pub popup_area: Rect,
     /// First popup entry on screen, when the list scrolls.
     pub popup_offset: usize,
+    /// Where the issue detail drew each link, with the text shown there, so a
+    /// click can follow it.
+    pub detail_links: Vec<(Rect, String)>,
     /// Rendered height of the detail body, so scrolling can clamp.
     pub detail_lines: u16,
     pub detail_viewport: u16,

@@ -11,7 +11,8 @@
 //! **One issue.** [`open`] reads it with its thread, and [`take_detail`]
 //! takes what Linear sends; [`ensure_thread`] keeps the thread in view and
 //! [`refresh`] reads it again. [`copy`] and [`open_url`] take its
-//! identifier, URL, or branch name elsewhere.
+//! identifier, URL, or branch name elsewhere, and [`follow_link`] goes
+//! where a link in its text leads.
 //!
 //! **Changes.** [`set_status`], [`set_priority`], [`set_assignee`],
 //! [`assign_to_me`], and [`update`] for any of its fields at once — title,
@@ -792,6 +793,110 @@ pub fn copy(issue: Option<&Issue>, field: CopyField) -> Result<String, Refusal> 
 pub fn open_url(url: Option<String>) -> Result<Request, Refusal> {
     url.map(Request::OpenInBrowser)
         .ok_or(Refusal::NothingToOpen)
+}
+
+/// Where a link in an issue leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    /// Another issue, by identifier: it opens here.
+    Issue(String),
+    /// Any other page, by URL: it opens in the browser ([`open_url`]).
+    Page(String),
+}
+
+/// **Follow a link in an issue** (click).
+///
+/// `text` is the link as shown; `sources` are the Markdown texts it may come
+/// from, the description and the comments. The link is the first one with
+/// that text, or, when a long link was wrapped over two lines, the first
+/// whose text holds it. A bare URL is its own link. A link to an issue on
+/// linear.app opens that issue here; any other opens in the desktop's
+/// browser. Text that belongs to no link opens nothing.
+pub fn follow_link(sources: &[&str], text: &str) -> Result<Link, Refusal> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(Refusal::NothingToOpen);
+    }
+    let links: Vec<(String, String)> = sources.iter().flat_map(|s| links_in(s)).collect();
+    let url = links
+        .iter()
+        .find(|(label, _)| label == text)
+        .or_else(|| links.iter().find(|(label, _)| label.contains(text)))
+        .map(|(_, url)| url.clone())
+        .ok_or(Refusal::NothingToOpen)?;
+    Ok(match issue_in(&url) {
+        Some(identifier) => Link::Issue(identifier),
+        None => Link::Page(url),
+    })
+}
+
+/// The links of a Markdown text, as `(text shown, URL)`: `[text](url)`,
+/// Linear's `[text](<url>)`, and bare `http(s)://` URLs.
+fn links_in(source: &str) -> Vec<(String, String)> {
+    let mut links = Vec::new();
+    let mut rest = source;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find("](") else {
+            break;
+        };
+        let label = &after[..close];
+        let target = &after[close + 2..];
+        match target.find(')') {
+            // A label never spans a line, and never holds another `[`.
+            Some(end) if !label.contains('\n') && !label.contains('[') => {
+                let url = target[..end].trim().trim_matches(|c| c == '<' || c == '>');
+                if !url.is_empty() {
+                    links.push((label.to_string(), url.to_string()));
+                }
+                rest = &target[end + 1..];
+            }
+            _ => rest = after,
+        }
+    }
+    links.extend(
+        bare_urls(source)
+            .into_iter()
+            .map(|url| (url.to_string(), url.to_string())),
+    );
+    links
+}
+
+/// The `http(s)://` URLs written out in `text`, each up to the next space or
+/// closing bracket, without the punctuation that ends a sentence.
+pub(crate) fn bare_urls(text: &str) -> Vec<&str> {
+    let mut urls = Vec::new();
+    let mut from = 0;
+    while let Some(at) = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| text[from..].find(scheme))
+        .min()
+    {
+        let start = from + at;
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"'))
+            .unwrap_or(text.len() - start);
+        let url = text[start..start + len].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        urls.push(url);
+        from = start + len.max(1);
+    }
+    urls
+}
+
+/// The issue a linear.app URL names (`…/issue/ENG-42/…`), if it names one.
+fn issue_in(url: &str) -> Option<String> {
+    let path = url
+        .strip_prefix("https://linear.app/")
+        .or_else(|| url.strip_prefix("http://linear.app/"))?;
+    let mut parts = path.split('/');
+    let (_workspace, kind, identifier) = (parts.next()?, parts.next()?, parts.next()?);
+    let (key, number) = identifier.split_once('-')?;
+    let named = kind == "issue"
+        && !key.is_empty()
+        && key.chars().all(|c| c.is_ascii_alphanumeric())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit());
+    named.then(|| identifier.to_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -1868,5 +1973,65 @@ mod tests {
             changes: Changes::default(),
         };
         assert_eq!(update.changed_issue(), Some(&issue_id()));
+    }
+
+    // ------------------------------------------------------- follow link
+
+    const TEXT: &str = "See [the docs](https://example.com/docs) and \
+                        [WEB-1605](<https://linear.app/acme/issue/WEB-1605/audit-the-redesign>).\n\
+                        Raw: https://example.com/raw, done.";
+
+    /// A link that is not an issue opens in the browser.
+    #[test]
+    fn a_link_opens_in_the_browser() {
+        assert_eq!(
+            follow_link(&[TEXT], "the docs"),
+            Ok(Link::Page("https://example.com/docs".into()))
+        );
+    }
+
+    /// A link to an issue on linear.app opens that issue here, whatever
+    /// brackets Linear wrote around the URL.
+    #[test]
+    fn a_link_to_an_issue_opens_it_here() {
+        assert_eq!(
+            follow_link(&[TEXT], "WEB-1605"),
+            Ok(Link::Issue("WEB-1605".into()))
+        );
+    }
+
+    /// A URL written out is its own link.
+    #[test]
+    fn a_bare_url_is_its_own_link() {
+        assert_eq!(
+            follow_link(&[TEXT], "https://example.com/raw"),
+            Ok(Link::Page("https://example.com/raw".into()))
+        );
+    }
+
+    /// Part of a link that was wrapped over two lines still leads to it.
+    #[test]
+    fn part_of_a_wrapped_link_still_leads_to_it() {
+        assert_eq!(
+            follow_link(&["intro", TEXT], "the"),
+            Ok(Link::Page("https://example.com/docs".into()))
+        );
+    }
+
+    /// Text that belongs to no link opens nothing.
+    #[test]
+    fn text_that_is_no_link_opens_nothing() {
+        assert_eq!(follow_link(&[TEXT], "nowhere"), Err(Refusal::NothingToOpen));
+        assert_eq!(follow_link(&[TEXT], "  "), Err(Refusal::NothingToOpen));
+    }
+
+    /// A linear.app URL that names no issue opens in the browser.
+    #[test]
+    fn a_linear_page_that_is_no_issue_opens_in_the_browser() {
+        let text = "[the project](https://linear.app/acme/project/launch-1a2b)";
+        assert!(matches!(
+            follow_link(&[text], "the project"),
+            Ok(Link::Page(_))
+        ));
     }
 }

@@ -84,6 +84,7 @@ pub fn draw(f: &mut Frame, app: &mut App, memo: &mut Memo, area: Rect) {
         app.view.detail_scroll as usize,
         body_area.height as usize,
     );
+    app.frame.detail_links = links_drawn(&in_view, body_area, &th);
     f.render_widget(Paragraph::new(in_view), body_area);
 
     if app.frame.detail_lines > app.frame.detail_viewport {
@@ -115,6 +116,44 @@ pub fn draw(f: &mut Frame, app: &mut App, memo: &mut Memo, area: Rect) {
     if comment_mode {
         draw_comment_editor(f, app, rows[1]);
     }
+}
+
+/// Where each link of `lines` lands on screen when they are drawn at the top
+/// left of `area`, with its text. A link is what the Markdown renderer
+/// styles as one: underlined, in the accent colour.
+fn links_drawn(lines: &[Line<'static>], area: Rect, th: &Theme) -> Vec<(Rect, String)> {
+    use ratatui::style::Modifier;
+    let mut links: Vec<(Rect, String)> = Vec::new();
+    for (row, line) in lines.iter().enumerate().take(area.height as usize) {
+        let mut col: u16 = 0;
+        // The link the last span continued, when it was one.
+        let mut open = false;
+        for span in &line.spans {
+            let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+            let is_link = span.style.add_modifier.contains(Modifier::UNDERLINED)
+                && span.style.fg == Some(th.accent);
+            if is_link && col < area.width {
+                match links.last_mut().filter(|_| open) {
+                    Some((rect, text)) => {
+                        rect.width = rect.width.saturating_add(width);
+                        text.push_str(&span.content);
+                    }
+                    None => links.push((
+                        Rect {
+                            x: area.x + col,
+                            y: area.y + row as u16,
+                            width,
+                            height: 1,
+                        },
+                        span.content.to_string(),
+                    )),
+                }
+            }
+            open = is_link;
+            col = col.saturating_add(width);
+        }
+    }
+    links
 }
 
 fn draw_comment_editor(f: &mut Frame, app: &App, area: Rect) {
@@ -850,4 +889,50 @@ fn compact_properties(issue: &Issue, width: u16, th: &Theme) -> Vec<Line<'static
         out.push(Line::from(chips));
     }
     out
+}
+
+#[cfg(test)]
+mod link_tests {
+    use ratatui::style::{Modifier, Style};
+
+    use super::*;
+
+    /// A link is recorded where it is drawn, with its text; plain text and
+    /// lines below the area are not.
+    #[test]
+    fn links_are_recorded_where_they_are_drawn() {
+        let th = Theme::from_name(crate::config::ThemeName::Default);
+        let link = Style::default()
+            .fg(th.accent)
+            .add_modifier(Modifier::UNDERLINED);
+        let lines = vec![
+            Line::from(vec![
+                Span::raw("see "),
+                Span::styled("the ", link),
+                Span::styled("docs", link),
+                Span::raw(" and "),
+                Span::styled("more", link),
+            ]),
+            Line::from(vec![Span::styled("below", link)]),
+        ];
+        let area = Rect {
+            x: 10,
+            y: 3,
+            width: 40,
+            height: 1,
+        };
+        let at = |x, width| Rect {
+            x,
+            y: 3,
+            width,
+            height: 1,
+        };
+        assert_eq!(
+            links_drawn(&lines, area, &th),
+            [
+                (at(14, 8), "the docs".to_string()),
+                (at(27, 4), "more".to_string())
+            ]
+        );
+    }
 }

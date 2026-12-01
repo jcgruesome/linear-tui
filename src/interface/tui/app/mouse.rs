@@ -65,6 +65,10 @@ impl App {
             return;
         }
 
+        if self.nav.screen == Screen::IssueDetail {
+            self.click_link(x, y);
+            return;
+        }
         if !contains(self.frame.list_area, x, y) {
             return;
         }
@@ -101,6 +105,36 @@ impl App {
                 self.open_selected();
             }
             Screen::IssueDetail => {}
+        }
+    }
+
+    /// A click in the issue detail: follow the link under the pointer, if
+    /// there is one. Another issue opens here; any other page in the browser.
+    fn click_link(&mut self, x: u16, y: u16) {
+        let Some(text) = self
+            .frame
+            .detail_links
+            .iter()
+            .find(|(area, _)| contains(*area, x, y))
+            .map(|(_, text)| text.clone())
+        else {
+            return;
+        };
+        let Some(issue) = self.store.current_issue.as_ref() else {
+            return;
+        };
+        let mut sources: Vec<&str> = issue.description.as_deref().into_iter().collect();
+        if let Some(comments) = &issue.comments {
+            sources.extend(comments.nodes.iter().map(|c| c.body.as_str()));
+        }
+        match usecase::issue::follow_link(&sources, &text) {
+            Ok(usecase::issue::Link::Issue(identifier)) => {
+                self.open_issue_by_identifier(&identifier);
+            }
+            Ok(usecase::issue::Link::Page(url)) => {
+                self.run(usecase::issue::open_url(Some(url)));
+            }
+            Err(refusal) => self.set_status(refusal.to_string()),
         }
     }
 
