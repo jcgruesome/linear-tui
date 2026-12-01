@@ -4,7 +4,7 @@
 //! pane to the front. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started.
 
-use super::{Refusal, issue, notes::HINT};
+use super::{Refusal, issue};
 use crate::core::entity::{AgentLink, IssueId, Launch, Notes, StateType, WorkflowState};
 use crate::core::store::Store;
 
@@ -64,11 +64,12 @@ pub fn jump(agents: &[AgentLink], identifier: &str, herdr: bool) -> Result<Reque
 /// the user is pointed to that agent instead.
 ///
 /// The agent's first message names the issue and its URL, carries every note
-/// the user wrote about the issue in the order written, and says how to read
-/// more with linear-tui. Notes about other issues or about the view stay
-/// behind. Nothing changes yet, neither the issue nor the notes: that waits
-/// until the command has run ([`handed_off`]), so a hand-off that fails to
-/// start leaves everything as it was.
+/// the user wrote about the issue in the order written, and says in one
+/// sentence where linear-tui has the description and the comments. Notes
+/// about other issues or about the view stay behind. Nothing changes yet,
+/// neither the issue nor the notes: that waits until the command has run
+/// ([`handed_off`]), so a hand-off that fails to start leaves everything as
+/// it was.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -98,7 +99,7 @@ pub fn hand_off(
         prompt.push_str(&format!("My notes:\n\n{}\n\n", about.join("\n")));
     }
     prompt.push_str(&format!(
-        "(`linear-tui issue show {}` has the description and the comments. {HINT})",
+        "(`linear-tui issue show {}` has the description and the comments.)",
         issue.identifier
     ));
     Ok(Request::Launch(Launch {
@@ -431,10 +432,7 @@ mod tests {
              \n\
              - reproduce with an expired coupon first\n  then fix\n\
              \n\
-             (`linear-tui issue show ENG-42` has the description and the comments. \
-             `linear-tui context` shows this view with the row under my cursor; \
-             `linear-tui issue show|comment|status <ID>` and \
-             `linear-tui issue create --team <key> --title <text>` act on Linear.)"
+             (`linear-tui issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 1);
         assert!(!launch.prompt.contains("unrelated"));
@@ -447,13 +445,10 @@ mod tests {
         let launch = launch(&store_with_eng_42(), &Notes::default());
         assert_eq!(
             launch.prompt,
-            format!(
-                "Work on ENG-42: Checkout fails on empty cart\n\
+            "Work on ENG-42: Checkout fails on empty cart\n\
                  https://linear.app/acme/issue/ENG-42\n\
                  \n\
-                 (`linear-tui issue show ENG-42` has the description and the comments. {})",
-                crate::core::usecase::notes::HINT
-            )
+                 (`linear-tui issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 0);
     }
@@ -748,10 +743,7 @@ mod tests {
              - reproduce with an expired coupon first\n\
              - check the webhook too\n\
              \n\
-             (`linear-tui issue show ENG-42` has the description and the comments. \
-             `linear-tui context` shows this view with the row under my cursor; \
-             `linear-tui issue show|comment|status <ID>` and \
-             `linear-tui issue create --team <key> --title <text>` act on Linear.)"
+             (`linear-tui issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 2);
     }
