@@ -445,9 +445,10 @@ of <project>`. A deleted milestone's issues stay in the project.
 
 ## `linear-tui team list [--json]`, `linear-tui team show <key> [--json]`
 
-The teams you are in; and one team's workflow states (in board order, with
-their category), members (with email), and labels (the team's and the
-workspace's) — what `issue update` and `issue status` resolve names against.
+The teams you are in, sub-teams indented under their parent (in JSON, each
+team names its `parent` by key, or `null`); and one team's workflow states
+(in board order, with their category), members (with email), and labels (the
+team's and the workspace's) — what `issue update` and `issue status` resolve names against.
 
 ## `linear-tui cycle list --team <key> [--json]`
 

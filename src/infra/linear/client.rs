@@ -289,7 +289,7 @@ impl LinearClient {
     pub async fn teams(&self) -> Result<Vec<Team>, ApiError> {
         let (teams, _) = self
             .connection(
-                "query Teams { teams(first: 100) { nodes { id name key color cyclesEnabled } } }",
+                "query Teams { teams(first: 100) { nodes { id name key color cyclesEnabled parent { id } } } }",
                 Value::Null,
                 "/teams",
             )

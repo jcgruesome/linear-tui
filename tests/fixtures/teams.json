@@ -2,7 +2,7 @@
   "teams": {
     "nodes": [
       { "id": "team-001", "name": "Engineering", "key": "ENG" },
-      { "id": "team-002", "name": "Design", "key": "DES" }
+      { "id": "team-002", "name": "Design", "key": "DES", "parent": { "id": "team-001" } }
     ]
   }
 }

@@ -22,6 +22,7 @@ impl App {
     fn fold_message(&mut self, msg: Message) {
         match msg {
             Message::Teams(teams) => {
+                let teams = usecase::team::nest(teams);
                 let remembered = self.restored_team_id().cloned();
                 let preferred = usecase::team::pick_initial(
                     &teams,

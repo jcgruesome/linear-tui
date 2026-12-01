@@ -181,7 +181,7 @@ fn draw_team_select(f: &mut Frame, app: &mut App) {
             numbered_item(
                 num(i),
                 vec![Span::styled("\u{25cf} ", Style::default().fg(color))],
-                &format!("{}  {}", team.name, team.key),
+                &format!("{}{}  {}", "  ".repeat(team.depth), team.name, team.key),
                 i == app.nav.team,
                 &th,
             )

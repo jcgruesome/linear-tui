@@ -261,7 +261,7 @@ pub async fn teams(linear: &impl Linear) -> Result<Vec<Team>> {
     let Message::Teams(teams) = linear.run(usecase::team::load()).await? else {
         bail!("unexpected answer to a teams request");
     };
-    Ok(teams)
+    Ok(usecase::team::nest(teams))
 }
 
 /// A team by key or name.

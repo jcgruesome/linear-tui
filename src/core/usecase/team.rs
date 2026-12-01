@@ -4,8 +4,9 @@
 //! [`pick_initial`] chooses the team at startup and [`switch`] moves to
 //! another. [`ensure_context`] fetches a team's states and members — what
 //! its issues can be moved to and assigned to — and [`context_arrived`] /
-//! [`context_failed`] follow the answer. [`load`] asks for the teams, and
-//! [`load_labels`] for the labels a team's issues can carry.
+//! [`context_failed`] follow the answer. [`load`] asks for the teams,
+//! [`nest`] lists sub-teams under their parent, and [`load_labels`] asks for
+//! the labels a team's issues can carry.
 
 use crate::core::entity::{Team, TeamId, User, WorkflowState};
 use crate::core::store::{IssueSource, Store, TeamContext};
@@ -26,6 +27,58 @@ pub enum Request {
 /// every team page waits on the answer.
 pub fn load() -> Request {
     Request::Teams
+}
+
+/// **List sub-teams under their parent.**
+///
+/// Linear answers with a flat list. Here a sub-team follows the team it
+/// belongs to, one step deeper, and its own sub-teams follow it in turn, as
+/// in Linear's sidebar. Teams side by side keep the order Linear gave them.
+/// A sub-team whose parent the user is not in stands at the top level, since
+/// there is nothing to list it under. No team is ever dropped, even if the
+/// parents Linear names run in a circle.
+pub fn nest(teams: Vec<Team>) -> Vec<Team> {
+    let known: Vec<TeamId> = teams.iter().map(|t| t.id.clone()).collect();
+    let parent_of = |team: &Team| {
+        team.parent
+            .as_ref()
+            .map(|p| &p.id)
+            .filter(|id| known.contains(id))
+            .cloned()
+    };
+    let mut left: Vec<Option<Team>> = teams.into_iter().map(Some).collect();
+    let parents: Vec<Option<TeamId>> = left
+        .iter()
+        .map(|t| parent_of(t.as_ref().expect("not taken yet")))
+        .collect();
+    let mut nested = Vec::with_capacity(left.len());
+    // Depth first: the next team to place, and how deep.
+    let mut stack: Vec<(usize, usize)> = (0..left.len())
+        .rev()
+        .filter(|&i| parents[i].is_none())
+        .map(|i| (i, 0))
+        .collect();
+    loop {
+        while let Some((index, depth)) = stack.pop() {
+            let Some(mut team) = left[index].take() else {
+                continue;
+            };
+            team.depth = depth;
+            let id = team.id.clone();
+            nested.push(team);
+            stack.extend(
+                (0..left.len())
+                    .rev()
+                    .filter(|&i| left[i].is_some() && parents[i].as_ref() == Some(&id))
+                    .map(|i| (i, depth + 1)),
+            );
+        }
+        // Only teams in a circle of parents are left: start one at the top.
+        match left.iter().position(Option::is_some) {
+            Some(index) => stack.push((index, 0)),
+            None => return nested,
+        }
+    }
 }
 
 /// **Know the labels a team's issues can carry**: the team's own, and the
@@ -120,6 +173,68 @@ mod tests {
 
     fn teams() -> Vec<Team> {
         vec![team("t1", "Core", "COR"), team("t2", "Design", "DES")]
+    }
+
+    fn sub(id: &str, key: &str, parent: &str) -> Team {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","name":"{key}","key":"{key}","parent":{{"id":"{parent}"}}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn keys(teams: &[Team]) -> Vec<(&str, usize)> {
+        teams.iter().map(|t| (t.key.as_str(), t.depth)).collect()
+    }
+
+    /// A sub-team follows its parent, one step deeper, wherever Linear put it.
+    #[test]
+    fn a_sub_team_follows_its_parent() {
+        let nested = nest(vec![
+            sub("s1", "SAL", "g"),
+            team("d", "Dev", "DEV"),
+            team("g", "Gtm", "GTM"),
+            sub("s2", "MKT", "g"),
+            sub("p", "PLA", "d"),
+        ]);
+        assert_eq!(
+            keys(&nested),
+            [("DEV", 0), ("PLA", 1), ("GTM", 0), ("SAL", 1), ("MKT", 1)]
+        );
+    }
+
+    /// A sub-team of a sub-team sits two steps deep.
+    #[test]
+    fn sub_teams_nest_as_deep_as_they_go() {
+        let nested = nest(vec![
+            sub("c", "C", "b"),
+            sub("b", "B", "a"),
+            team("a", "A", "A"),
+        ]);
+        assert_eq!(keys(&nested), [("A", 0), ("B", 1), ("C", 2)]);
+    }
+
+    /// A sub-team whose parent is not in the list stands at the top level.
+    #[test]
+    fn a_sub_team_without_its_parent_stands_at_the_top() {
+        let nested = nest(vec![team("a", "A", "A"), sub("s", "S", "elsewhere")]);
+        assert_eq!(keys(&nested), [("A", 0), ("S", 0)]);
+    }
+
+    /// Teams whose parents run in a circle are still all listed.
+    #[test]
+    fn a_circle_of_parents_drops_no_team() {
+        let nested = nest(vec![
+            sub("a", "A", "b"),
+            sub("b", "B", "a"),
+            team("c", "C", "C"),
+        ]);
+        assert_eq!(keys(&nested), [("C", 0), ("A", 0), ("B", 1)]);
+    }
+
+    /// Without sub-teams the list is as Linear gave it.
+    #[test]
+    fn a_flat_list_keeps_its_order() {
+        assert_eq!(keys(&nest(teams())), [("COR", 0), ("DES", 0)]);
     }
 
     /// The teams are asked of Linear.

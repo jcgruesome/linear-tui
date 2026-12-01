@@ -27,6 +27,19 @@ pub struct Team {
     /// no Cycles entry in the sidebar, exactly as in Linear.
     #[serde(default = "default_true", rename = "cyclesEnabled")]
     pub cycles_enabled: bool,
+    /// The team this one is a sub-team of, when it has one.
+    #[serde(default)]
+    pub parent: Option<TeamParent>,
+    /// How many teams stand above this one in the list, once the list is
+    /// nested (`usecase::team::nest`). Not from Linear.
+    #[serde(skip)]
+    pub depth: usize,
+}
+
+/// The team a sub-team sits under.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TeamParent {
+    pub id: TeamId,
 }
 
 fn default_true() -> bool {
