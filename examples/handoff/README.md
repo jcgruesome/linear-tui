@@ -57,3 +57,30 @@ handoff = "CLAUDE_CONFIG_DIR=/path/to/profile /path/to/cmux.sh"
 ```
 
 Check it with `shellcheck -x examples/handoff/cmux.sh`.
+
+## Seeing and reaching the agents: `cmux-agents.sh`, `cmux-show.sh`
+
+Once agents run in cmux, two more scripts let linear-tui mark the issues that
+have one and bring an agent beside it:
+
+```toml
+[agent]
+agents = "/path/to/cmux-agents.sh"
+show = "/path/to/cmux-show.sh"
+```
+
+- `cmux-agents.sh` lists the cmux terminals that run the agent (`claude`, or
+  `LINEAR_TUI_AGENT`) in a checkout whose branch names an issue. cmux does
+  not say whether an agent is working or waiting, so each is listed with the
+  status `unknown`.
+- `cmux-show.sh` is run by `g` `w`. It moves the agent's terminal into a split
+  to the right of linear-tui, or, when it is already there, back to a
+  workspace named after the issue. Nothing is restarted. Set
+  `LINEAR_TUI_DOCK_FOCUS=true` to move the keyboard to the agent as it docks.
+
+Both need `jq`, and `cmux-show.sh` must be run from a terminal cmux owns,
+which is the case when linear-tui runs in one. They use `cmux tree`,
+`join-pane`, `split-off`, `break-pane`, and `rename-workspace`.
+
+Check them with `shellcheck examples/handoff/cmux-agents.sh
+examples/handoff/cmux-show.sh`.
