@@ -26,6 +26,8 @@
 //!   `issue show` reads it whole every time
 //! - `issue::created` — puts a new issue at the top of the list on screen;
 //!   `issue create` prints it
+//! - `issue::follow_link` — a click on a link in the issue on screen; from
+//!   the command line the URL is in `issue show`
 //! - `issue::change_refused` — takes back on screen a change Linear refused;
 //!   a command reports the refusal
 //! - `team::pick_initial`, `team::switch` — which team the TUI shows; a

@@ -133,6 +133,7 @@ Inside herdr, an issue row also shows the state of the agent working on it:
 | Click a sidebar entry | Go there; a folder folds, the team row opens the team switcher |
 | Click a preset chip, tab, or group header | Switch preset or tab / fold the group |
 | Click a popup or palette entry | Choose it; click outside to close |
+| Click a link in an issue | Follow it: a link to another Linear issue opens that issue here, any other opens in the browser. Links are underlined; a URL written out is one too |
 | Wheel | Scroll whatever is under the pointer |
 
 ## Text fields

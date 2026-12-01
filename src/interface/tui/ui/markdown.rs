@@ -274,6 +274,25 @@ pub fn inline(text: &str, base: Style, th: &Theme) -> Vec<(String, Style)> {
             continue;
         }
 
+        // A URL written out is a link too, shown as it is.
+        if c == 'h' && !is_word(prev) {
+            let rest: String = chars[i..].iter().collect();
+            if let Some(url) = crate::core::usecase::issue::bare_urls(&rest)
+                .first()
+                .filter(|url| rest.starts_with(**url))
+            {
+                flush(&mut buf, &mut out, style_of(bold, italic, strike));
+                out.push((
+                    (*url).to_string(),
+                    style_of(bold, italic, strike)
+                        .fg(th.accent)
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                i += url.chars().count();
+                continue;
+            }
+        }
+
         // Bold (** or __) and strikethrough (~~).
         if (c == '*' && next == Some('*')) || (c == '_' && next == Some('_') && !is_word(prev)) {
             flush(&mut buf, &mut out, style_of(bold, italic, strike));
@@ -521,6 +540,18 @@ mod tests {
     fn arithmetic_stars_survive() {
         let lines = render("5 * 3 = 15", 80, &[], &th());
         assert_eq!(plain(&lines), ["5 * 3 = 15"]);
+    }
+
+    /// A URL written out is styled as a link and kept whole.
+    #[test]
+    fn a_bare_url_is_a_link() {
+        let runs = inline("see https://example.com/a_b. Then", Style::default(), &th());
+        let link = runs
+            .iter()
+            .find(|(_, style)| style.add_modifier.contains(Modifier::UNDERLINED))
+            .expect("a link run");
+        assert_eq!(link.0, "https://example.com/a_b");
+        assert_eq!(runs.last().map(|r| r.0.as_str()), Some(". Then"));
     }
 
     #[test]
