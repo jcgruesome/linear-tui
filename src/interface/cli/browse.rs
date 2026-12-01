@@ -24,7 +24,7 @@ pub async fn team(args: &[String], linear: &impl Linear) -> Result<String> {
 
 /// `team list`.
 ///
-/// Covers: team::load
+/// Covers: team::load, team::nest
 async fn teams(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
     args.positionals::<0>("linear-tui team list [--json]")?;
@@ -36,9 +36,27 @@ async fn teams(linear: &impl Linear, args: &[String]) -> Result<String> {
         } else {
             " (no cycles)"
         };
-        out.push_str(&format!("- {} {}{cycles}\n", team.key, team.name));
+        out.push_str(&format!(
+            "{}- {} {}{cycles}\n",
+            "  ".repeat(team.depth),
+            team.key,
+            team.name
+        ));
     }
-    let json: Vec<_> = teams.iter().map(team_json).collect();
+    let json: Vec<_> = teams
+        .iter()
+        .map(|team| {
+            // The parent by key, as every other command names a team.
+            let parent = team
+                .parent
+                .as_ref()
+                .and_then(|p| teams.iter().find(|t| t.id == p.id))
+                .map(|t| t.key.as_str());
+            let mut json = team_json(team);
+            json["parent"] = json!(parent);
+            json
+        })
+        .collect();
     Ok(output(&args, out, json!(json)))
 }
 

@@ -23,6 +23,15 @@ fn deserialize_teams() {
     let resp: Resp = serde_json::from_str(&fixture("teams.json")).unwrap();
     assert_eq!(resp.teams.nodes.len(), 2);
     assert_eq!(resp.teams.nodes[0].key, "ENG");
+    // A team without a parent, and a sub-team naming its own.
+    assert!(resp.teams.nodes[0].parent.is_none());
+    assert_eq!(
+        resp.teams.nodes[1]
+            .parent
+            .as_ref()
+            .map(|p| p.id.to_string()),
+        Some("team-001".to_string())
+    );
 }
 
 #[test]

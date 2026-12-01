@@ -23,6 +23,7 @@
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `issue::change_refused` — needs Linear to refuse a change linear-tui allows
 //! - `team::context_failed` — needs Linear to fail a request
+//! - `team::nest` — needs sub-teams, which the test workspaces do not have
 //! - `project::next_page`, `cycle::next_page` — need more than 100 projects or cycles
 //! - `workspace::signed_in`, `workspace::open_switcher`, `workspace::pick`,
 //!   `workspace::leave`, `workspace::view_on_return` — the switcher offers
