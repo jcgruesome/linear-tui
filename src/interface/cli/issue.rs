@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use super::args::{Args, text_or_stdin};
 use super::resolve;
 use super::{Host, Linear};
-use crate::core::entity::{AgentLink, IssueId, ProjectId, User, UserId, WorkflowState};
+use crate::core::entity::{
+    AgentLink, IssueId, ProjectId, User, UserId, WorkflowState, is_identifier,
+};
 use crate::core::entity::{Comment, Issue, IssueFilter, Milestone, Page, Preset, Priority};
 use crate::core::entity::{Notes, Subject};
 use crate::core::message::Message;
@@ -848,18 +850,6 @@ pub fn issue_key(arg: &str) -> Result<String> {
         return Ok(arg.to_string());
     }
     bail!("not an issue identifier: {arg} (expected something like ENG-123)")
-}
-
-/// `ENG-123`: a team key, a dash, a number.
-pub fn is_identifier(text: &str) -> bool {
-    let Some((team, number)) = text.split_once('-') else {
-        return false;
-    };
-    !team.is_empty()
-        && team.chars().all(|c| c.is_ascii_alphanumeric())
-        && team.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The state called `name` in the team's workflow, ignoring case.

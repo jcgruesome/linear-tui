@@ -30,6 +30,7 @@
 //!   the command line the URL is in `issue show`
 //! - `issue::change_refused` — takes back on screen a change Linear refused;
 //!   a command reports the refusal
+//! - `agent::start`, `agent::stop`, `agent::list`: covered by `agent …` (next commit)
 //! - `team::pick_initial`, `team::switch` — which team the TUI shows; a
 //!   command names its team with `--team`
 //! - `team::context_failed` — lets the TUI ask again; a command reports the

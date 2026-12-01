@@ -4,10 +4,6 @@
 //! a build without it says how to get one.
 
 /// What every agent command says in a build without the feature.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the agent commands say it from a later task")
-)]
 pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a release binary, \
      or build with `--features agent-terminal`)";
 

@@ -96,6 +96,18 @@ pub enum Message {
     },
     /// The hand-off command ran: an agent is starting on the issue.
     HandedOff(Box<Launch>),
+    /// The host started an agent.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the agent host calls it from a later task")
+    )]
+    HostStarted(Box<HostStart>),
+    /// The host stopped the agent on this issue.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the agent host calls it from a later task")
+    )]
+    HostStopped(String),
     /// The show command ran: an agent was brought beside linear-tui, or
     /// sent back.
     AgentShown,
@@ -158,6 +170,8 @@ pub fn failure(request: &Request) -> &'static str {
         | Request::Agent(agent::Request::Focus { .. }) => "Failed to reach herdr",
         Request::Agent(agent::Request::Launch(_)) => "Failed to hand off",
         Request::Agent(agent::Request::Show(_)) => "Failed to show the agent",
+        Request::Agent(agent::Request::StartHost(_)) => "Failed to start the agent",
+        Request::Agent(agent::Request::StopHost { .. }) => "Failed to stop the agent",
     }
 }
 
@@ -448,5 +462,23 @@ mod tests {
         };
         let request: Request = agent::Request::Launch(launch).into();
         assert_eq!(failure(&request), "Failed to hand off");
+    }
+
+    /// Starting and stopping a hosted agent have words of their own.
+    #[test]
+    fn a_failed_host_request_says_what_failed() {
+        let start = HostStart {
+            identifier: "ENG-42".into(),
+            cwd: "/work".into(),
+            command: vec!["claude".into()],
+            organization: None,
+        };
+        let request: Request = agent::Request::StartHost(start).into();
+        assert_eq!(failure(&request), "Failed to start the agent");
+        let request: Request = agent::Request::StopHost {
+            identifier: "ENG-42".into(),
+        }
+        .into();
+        assert_eq!(failure(&request), "Failed to stop the agent");
     }
 }

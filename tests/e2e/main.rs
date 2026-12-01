@@ -20,6 +20,7 @@
 //!
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
+//! - `agent::start`, `agent::stop`, `agent::list`: covered by `agent …` (next commit)
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `issue::follow_link` — needs a pointer, and opens a browser
 //! - `issue::change_refused` — needs Linear to refuse a change linear-tui allows

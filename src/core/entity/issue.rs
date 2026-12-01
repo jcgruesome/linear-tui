@@ -9,6 +9,18 @@ use super::page::{Connection, Ref};
 use super::project::Project;
 use super::team::User;
 
+/// `ENG-123`: a team key, a dash, a number.
+pub fn is_identifier(text: &str) -> bool {
+    let Some((team, number)) = text.split_once('-') else {
+        return false;
+    };
+    !team.is_empty()
+        && team.chars().all(|c| c.is_ascii_alphanumeric())
+        && team.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
 /// Priority levels from the Linear API (0=None, 1=Urgent, 2=High, 3=Medium, 4=Low).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Priority {

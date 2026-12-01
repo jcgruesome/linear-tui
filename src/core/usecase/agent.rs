@@ -1,12 +1,18 @@
-//! Coding agents working on issues, as herdr's plugin or the user's own
-//! command reports them.
+//! Coding agents working on issues, as herdr's plugin, the user's own
+//! command, or a host process of linear-tui's own report them.
 //!
 //! [`agent_for`] says which agent works on an issue; [`jump`] brings its
 //! pane to the front. [`hand_off`] starts a new agent on an issue, and
-//! [`handed_off`] marks the issue picked up once it has started.
+//! [`handed_off`] marks the issue picked up once it has started. [`start`],
+//! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
+
+use std::path::Path;
 
 use super::{Refusal, issue};
-use crate::core::entity::{AgentLink, IssueId, Launch, Notes, Show, StateType, WorkflowState};
+use crate::core::entity::{
+    AgentLink, AgentSource, AgentStatus, HostStart, Hosted, IssueId, Launch, Notes, Show,
+    StateType, WorkflowState, is_identifier,
+};
 use crate::core::store::Store;
 
 /// What the agent use cases ask of herdr, or of the user's own command.
@@ -19,6 +25,23 @@ pub enum Request {
     /// Run the user's show command, which brings an agent beside linear-tui
     /// or sends it back.
     Show(Show),
+    /// Ask the host process to start an agent.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the agent host calls it from a later task")
+    )]
+    StartHost(HostStart),
+    /// Ask the host process to stop the agent on an issue.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the agent host calls it from a later task")
+    )]
+    StopHost { identifier: String },
+}
+
+/// Whether a link is a hosted agent still running.
+fn is_running_hosted(agent: &AgentLink) -> bool {
+    agent.source == AgentSource::Host && agent.status != AgentStatus::Done
 }
 
 /// **See which agent works on an issue.**
@@ -27,7 +50,8 @@ pub enum Request {
 /// the branch spells the identifier in. When several agents work on one
 /// issue, the one shown is the one that needs the user most: an agent
 /// waiting for an answer comes before one at work, which comes before one
-/// that is done or idle.
+/// that is done or idle. An agent hosted by linear-tui itself that is still
+/// running is the exception: it is shown before any other on the issue.
 pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a AgentLink> {
     agents
         .iter()
@@ -36,7 +60,7 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
                 .as_deref()
                 .is_some_and(|i| i.eq_ignore_ascii_case(identifier))
         })
-        .min_by_key(|a| a.status.rank())
+        .min_by_key(|a| (!is_running_hosted(a), a.status.rank()))
 }
 
 /// **Jump to the agent working on an issue** (`g w`).
@@ -87,7 +111,8 @@ pub fn jump(
 /// about other issues or about the view stay behind. Nothing changes yet,
 /// neither the issue nor the notes: that waits until the command has run
 /// ([`handed_off`]), so a hand-off that fails to start leaves everything as
-/// it was.
+/// it was. A hosted agent that has exited does not count as working on the
+/// issue, so the issue can be handed off again.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -100,7 +125,12 @@ pub fn hand_off(
         return Err(Refusal::ViewerNotLoaded);
     }
     let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
-    if agent_for(agents, &issue.identifier).is_some() {
+    let working: Vec<AgentLink> = agents
+        .iter()
+        .filter(|a| !(a.source == AgentSource::Host && a.status == AgentStatus::Done))
+        .cloned()
+        .collect();
+    if agent_for(&working, &issue.identifier).is_some() {
         return Err(Refusal::AgentAlreadyOn(issue.identifier.clone()));
     }
     let url = issue.url.clone().unwrap_or_default();
@@ -130,6 +160,82 @@ pub fn hand_off(
         prompt,
         notes: about.len(),
     }))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the agent host calls it from a later task")
+)]
+/// **Start a hosted agent** (`linear-tui agent start`).
+///
+/// The host process of linear-tui runs the agent in `cwd`, which must exist,
+/// with `command`, which must not be empty. The issue is named by its
+/// identifier, such as ENG-123, in whatever case; the host is asked with it in
+/// upper case. A name that does not read as an identifier is refused. There
+/// is one agent per issue: while a hosted agent still runs on the issue a
+/// second start is refused, and the user is pointed to `g w`. A hosted agent
+/// that has exited is replaced by the new one.
+pub fn start(
+    hosted: &[Hosted],
+    identifier: &str,
+    cwd: &Path,
+    cwd_exists: bool,
+    command: &[String],
+    organization: Option<&str>,
+) -> Result<Request, Refusal> {
+    if !is_identifier(identifier) {
+        return Err(Refusal::NotAnIdentifier(identifier.into()));
+    }
+    let identifier = identifier.to_ascii_uppercase();
+    if command.is_empty() {
+        return Err(Refusal::NoCommand);
+    }
+    if !cwd_exists {
+        return Err(Refusal::NoSuchDirectory(cwd.display().to_string()));
+    }
+    if hosted
+        .iter()
+        .any(|h| h.identifier == identifier && h.status != AgentStatus::Done)
+    {
+        return Err(Refusal::AgentAlreadyOn(identifier));
+    }
+    Ok(Request::StartHost(HostStart {
+        identifier,
+        cwd: cwd.to_path_buf(),
+        command: command.to_vec(),
+        organization: organization.map(str::to_string),
+    }))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the agent host calls it from a later task")
+)]
+/// **Stop a hosted agent** (`linear-tui agent stop`).
+///
+/// The host of that issue is asked to stop its agent, whatever case names the
+/// issue; it is asked with the identifier in upper case. When no hosted agent
+/// works on the issue, the user is told so and nothing is sent.
+pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
+    let identifier = identifier.to_ascii_uppercase();
+    if !hosted.iter().any(|h| h.identifier == identifier) {
+        return Err(Refusal::NoHostedAgentOn(identifier));
+    }
+    Ok(Request::StopHost { identifier })
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the agent host calls it from a later task")
+)]
+/// **List hosted agents** (`linear-tui agent list`).
+///
+/// Every agent the host runs, running or exited, in order of their
+/// identifiers.
+pub fn list(hosted: &[Hosted]) -> Vec<&Hosted> {
+    let mut all: Vec<&Hosted> = hosted.iter().collect();
+    all.sort_by(|a, b| a.identifier.cmp(&b.identifier));
+    all
 }
 
 /// What [`handed_off`] did to the issue, and what it asks of Linear.
@@ -800,5 +906,163 @@ mod tests {
              (`linear-tui issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 2);
+    }
+
+    // ----------------------------------------------------- hosted agents
+
+    use crate::core::entity::{AgentSource, AgentStatus, HostStart, Hosted};
+    use std::path::{Path, PathBuf};
+
+    fn hosted(identifier: &str, status: AgentStatus) -> Hosted {
+        Hosted {
+            identifier: identifier.into(),
+            organization: Some("org".into()),
+            command: vec!["/usr/bin/claude".into()],
+            cwd: PathBuf::from("/work"),
+            status,
+            title: String::new(),
+            showable: true,
+        }
+    }
+
+    fn claude() -> Vec<String> {
+        vec!["claude".into()]
+    }
+
+    /// A start is asked of the host with the identifier in upper case.
+    #[test]
+    fn an_identifier_is_folded_to_upper_case() {
+        assert_eq!(
+            start(
+                &[],
+                "eng-42",
+                Path::new("/work"),
+                true,
+                &claude(),
+                Some("org")
+            ),
+            Ok(Request::StartHost(HostStart {
+                identifier: "ENG-42".into(),
+                cwd: PathBuf::from("/work"),
+                command: claude(),
+                organization: Some("org".into()),
+            }))
+        );
+    }
+
+    /// A name that does not read as an issue identifier is refused.
+    #[test]
+    fn a_start_needs_an_issue_identifier() {
+        assert_eq!(
+            start(&[], "../x", Path::new("/work"), true, &claude(), None),
+            Err(Refusal::NotAnIdentifier("../x".into()))
+        );
+    }
+
+    /// The directory the agent starts in must exist.
+    #[test]
+    fn a_start_needs_a_directory_that_exists() {
+        assert_eq!(
+            start(&[], "ENG-42", Path::new("/nope"), false, &claude(), None),
+            Err(Refusal::NoSuchDirectory("/nope".into()))
+        );
+    }
+
+    /// An agent needs a command.
+    #[test]
+    fn a_start_needs_a_command() {
+        assert_eq!(
+            start(&[], "ENG-42", Path::new("/work"), true, &[], None),
+            Err(Refusal::NoCommand)
+        );
+    }
+
+    /// One agent per issue: a second start is refused and names `g w`.
+    #[test]
+    fn a_second_agent_on_an_issue_is_refused() {
+        let running = [hosted("ENG-42", AgentStatus::Working)];
+        let refusal = start(
+            &running,
+            "eng-42",
+            Path::new("/work"),
+            true,
+            &claude(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::AgentAlreadyOn("ENG-42".into()));
+        assert!(refusal.to_string().contains("`g w`"));
+    }
+
+    /// An agent that has exited is replaced by a new start.
+    #[test]
+    fn an_exited_agent_is_replaced() {
+        let exited = [hosted("ENG-42", AgentStatus::Done)];
+        assert!(matches!(
+            start(&exited, "ENG-42", Path::new("/work"), true, &claude(), None),
+            Ok(Request::StartHost(_))
+        ));
+    }
+
+    /// Stopping asks the host of that issue, whatever case names it.
+    #[test]
+    fn stopping_asks_that_issues_host() {
+        let running = [hosted("ENG-42", AgentStatus::Working)];
+        assert_eq!(
+            stop(&running, "eng-42"),
+            Ok(Request::StopHost {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// With no hosted agent on the issue, the user is told so.
+    #[test]
+    fn stopping_an_issue_nobody_hosts_says_so() {
+        let running = [hosted("ENG-42", AgentStatus::Working)];
+        assert_eq!(
+            stop(&running, "ENG-7"),
+            Err(Refusal::NoHostedAgentOn("ENG-7".into()))
+        );
+    }
+
+    /// Hosted agents list in order of their identifiers.
+    #[test]
+    fn hosted_agents_list_by_identifier() {
+        let all = [
+            hosted("ENG-9", AgentStatus::Idle),
+            hosted("ABC-1", AgentStatus::Working),
+            hosted("ENG-10", AgentStatus::Done),
+        ];
+        let listed: Vec<&str> = list(&all).iter().map(|h| h.identifier.as_str()).collect();
+        assert_eq!(listed, ["ABC-1", "ENG-10", "ENG-9"]);
+    }
+
+    /// A running hosted agent is the one shown, before any other on the issue.
+    #[test]
+    fn a_running_hosted_agent_shows_before_any_other() {
+        let mut links = agents();
+        links[1].status = AgentStatus::Blocked;
+        links.push(hosted("ENG-42", AgentStatus::Working).link());
+        assert_eq!(
+            agent_for(&links, "ENG-42").unwrap().source,
+            AgentSource::Host
+        );
+    }
+
+    /// A hosted agent that has exited does not stop a hand-off.
+    #[test]
+    fn an_exited_hosted_agent_does_not_stop_a_hand_off() {
+        let exited = vec![hosted("ENG-42", AgentStatus::Done).link()];
+        assert!(
+            hand_off(
+                &store_with_eng_42(),
+                &exited,
+                &Notes::default(),
+                &eng_42(),
+                Some("run"),
+            )
+            .is_ok()
+        );
     }
 }

@@ -87,6 +87,9 @@ async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Res
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)
         }
+        Request::Agent(agent::Request::StartHost(_) | agent::Request::StopHost { .. }) => {
+            anyhow::bail!(crate::infra::agent_host::NO_TERMINAL)
+        }
     }
 }
 
