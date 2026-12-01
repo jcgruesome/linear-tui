@@ -162,6 +162,12 @@ does not stop it: the agent still starts, but linear-tui does not pick the
 issue up or say how the hand-off went. A `linear-tui --headless` instance
 holds the hand-off: it runs nothing and changes nothing.
 
+While a hand-off is under way linear-tui tells the terminal so, and when it
+ends it sends a desktop notification saying how it went, which terminals show
+when linear-tui is not the pane in front. Ghostty (and so cmux) and WezTerm
+show the progress in the tab or title bar; other terminals get only the
+notification, and ignore it if they do not know it.
+
 ## 7. Agents beside linear-tui, outside herdr
 
 Two more commands of your own let linear-tui see and reach the agents your

@@ -16,3 +16,4 @@ pub mod editor;
 pub mod handoff;
 pub mod herdr;
 pub mod linear;
+pub mod terminal;

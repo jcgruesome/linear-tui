@@ -464,6 +464,11 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
     loop {
         // There is a terminal to lend $EDITOR, in every session.
         runtime.app.external_editor = true;
+        let progress = infra::terminal::shows_progress(
+            std::env::var("TERM_PROGRAM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+        );
+        let mut handing_off = runtime.app.handing_off.is_some();
         loop {
             runtime.send_queued(Instant::now());
             draw_whole_frames(runtime, &mut terminal)?;
@@ -475,6 +480,15 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
             if let Some(text) = runtime.app.outbox.clipboard.take() {
                 copy_to_clipboard(&text)?;
             }
+            // Tell the terminal when a hand-off starts and how it ended.
+            let now_handing_off = runtime.app.handing_off.is_some();
+            let signals = infra::terminal::hand_off_signals(
+                handing_off,
+                now_handing_off,
+                runtime.app.view.status_message.as_deref(),
+            );
+            handing_off = now_handing_off;
+            tell_terminal(&signals, progress)?;
 
             moved |= event::poll_and_handle(&mut runtime.app)?;
             moved |= runtime.serve_control();
@@ -549,6 +563,19 @@ async fn run_headless(
 /// This goes through the terminal rather than a platform clipboard API, so it
 /// also works over SSH. Terminals that disable OSC 52 will simply ignore it,
 /// and tmux needs `set -g set-clipboard on`.
+/// Write `signals` to the terminal.
+fn tell_terminal(signals: &[infra::terminal::Signal], progress: bool) -> Result<()> {
+    if signals.is_empty() {
+        return Ok(());
+    }
+    let mut stdout = io::stdout();
+    for signal in signals {
+        write!(stdout, "{}", infra::terminal::encode(signal, progress))?;
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
 fn copy_to_clipboard(text: &str) -> Result<()> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut stdout = io::stdout();
