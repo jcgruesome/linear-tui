@@ -14,6 +14,13 @@ pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a re
 )]
 pub mod protocol;
 
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the host and the client use it from later tasks")
+)]
+pub mod files;
+
 /// The emulator version pinned in `Cargo.toml`.
 #[cfg(all(unix, feature = "agent-terminal"))]
 #[cfg_attr(
