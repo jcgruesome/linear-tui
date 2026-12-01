@@ -146,6 +146,11 @@ impl Runtime {
         }
     }
 
+    /// Whether the next [`Runtime::draw`] will draw a frame.
+    pub fn will_draw(&self) -> bool {
+        self.dirty
+    }
+
     /// Draw a frame if anything changed since the last one.
     pub fn draw<B>(&mut self, terminal: &mut Terminal<B>) -> Result<()>
     where
