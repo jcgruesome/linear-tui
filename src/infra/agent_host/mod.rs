@@ -21,6 +21,16 @@ pub mod protocol;
 )]
 pub mod files;
 
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the host reports its agent's state from a later task"
+    )
+)]
+pub mod state;
+
 /// The emulator version pinned in `Cargo.toml`.
 #[cfg(all(unix, feature = "agent-terminal"))]
 #[cfg_attr(
