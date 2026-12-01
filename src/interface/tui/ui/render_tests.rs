@@ -301,7 +301,7 @@ fn every_documented_binding_appears_in_the_help_overlay() {
     // A herdr-only row is listed only inside herdr.
     for binding in crate::interface::tui::keys::BINDINGS
         .iter()
-        .filter(|b| b.shown(app.herdr))
+        .filter(|b| b.shown(app.reaches_agents()))
     {
         let Some(help) = binding.help else { continue };
         let row = format!("  {:<9}  {}", help.keys, help.text);

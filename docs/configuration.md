@@ -24,6 +24,8 @@ group_by = "status"
 [agent]
 control = true                          # let agents work a running linear-tui
 # handoff = "path/to/cmux.sh"           # the command `g h` runs to start an agent
+# agents = "path/to/cmux-agents.sh"     # lists the agents at work, outside herdr
+# show = "path/to/cmux-show.sh"         # the command `g w` runs, outside herdr
 
 # Always open on a team in one directory, instead of where you left off there.
 [workspaces."~/dev/storefront"]
@@ -59,6 +61,8 @@ for each theme.
 | --- | --- | --- |
 | `control` | `true` | Whether a running linear-tui takes commands from agents (`linear-tui tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `linear-tui --headless` needs it on. |
 | `handoff` | unset | The shell command that starts a coding agent on an issue: `g` `h`, or `linear-tui issue handoff` ([agents.md](agents.md)). Unset or blank, there is no hand-off. A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. |
+| `agents` | unset | Outside herdr, the shell command that lists the agents at work, so issue rows can mark them. It prints JSON in the shape of the herdr plugin's `agents.json` (`{"version":1,"agents":[{"pane":…,"agent":…,"status":…,"issue":"ENG-42"}]}`). linear-tui runs it with `sh -c` in the repository when it starts, every 10 seconds, and after a hand-off or `g` `w`; a run gets 5 seconds. A failure, or output that does not parse, counts as no agents and is noted in the log. |
+| `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside linear-tui, or to send it back. It is run like `handoff`, with `LINEAR_TUI_ISSUE`, `LINEAR_TUI_PANE` (the agent's `pane` from `agents`), and `LINEAR_TUI_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
 
 ### The hand-off command
 
@@ -100,6 +104,7 @@ to, so one entry covers each worktree.
 | Key | |
 | --- | --- |
 | `team` | Always open on this team, by name or key. |
+| `agents`, `show` | This directory's own commands, in place of `[agent]`'s. A blank value is ignored. |
 | `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
 
 An entry here wins over the view remembered for that repository.

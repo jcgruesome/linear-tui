@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::core::entity::Origin;
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
+use crate::infra::agents::CommandWatch;
 use crate::infra::disk::snapshot::{Recorder, timestamp_now};
 use crate::infra::dispatch;
 use crate::infra::herdr::AgentWatch;
@@ -44,6 +45,8 @@ pub struct Runtime {
     recorder: Option<Recorder>,
     /// What the herdr plugin says its agents work on; only inside herdr.
     agents: Option<AgentWatch>,
+    /// What the user's own command says the agents work on; outside herdr.
+    listed: Option<CommandWatch>,
     last_tick: Instant,
     /// Whether the next [`Runtime::draw`] has anything new to show.
     dirty: bool,
@@ -65,6 +68,11 @@ impl Runtime {
         let (tx, rx) = mpsc::unbounded_channel();
         // Only the herdr plugin writes the agents file.
         let agents = app.herdr.then(AgentWatch::new).flatten();
+        // Elsewhere the user's own command lists them, when one is set.
+        let listed = (!app.herdr)
+            .then(|| app.agents_command.clone())
+            .flatten()
+            .map(|command| CommandWatch::start(command, origin.workspace.clone()));
         Self {
             app,
             cache: ui::Cache::default(),
@@ -74,6 +82,7 @@ impl Runtime {
             origin,
             recorder,
             agents,
+            listed,
             last_tick: Instant::now(),
             dirty: true,
             control: None,
@@ -291,6 +300,15 @@ impl Runtime {
             self.app.set_agents(list);
             self.dirty = true;
         }
+        if let Some(watch) = &mut self.listed {
+            if std::mem::take(&mut self.app.outbox.agents_changed) {
+                watch.ask();
+            }
+            if let Some(list) = watch.poll() {
+                self.app.set_agents(list);
+                self.dirty = true;
+            }
+        }
 
         if self.app.loading() && self.last_tick.elapsed() >= TICK {
             self.app.tick_spinner();
@@ -333,6 +351,13 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
         Request::Agent(agent::Request::Focus { pane }) => Some((
             format!("would bring herdr pane {pane} to the front"),
             "Switched to the agent",
+        )),
+        Request::Agent(agent::Request::Show(show)) => Some((
+            format!(
+                "would show the agent on {} with `{}`",
+                show.identifier, show.command
+            ),
+            "Agent not moved: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::Launch(launch)) => Some((
             format!(

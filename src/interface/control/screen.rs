@@ -84,14 +84,14 @@ pub fn report(app: &App, lines: Vec<String>, size: (u16, u16), held: Vec<String>
         error: app.view.error_popup.clone(),
         loading: app.loading(),
         notes: app.notes.len(),
-        keys: keys::hints(ctx, app.herdr)
+        keys: keys::hints(ctx, app.reaches_agents())
             .into_iter()
             .map(|h| KeyHint {
                 keys: h.keys.to_string(),
                 does: h.what.to_string(),
             })
             .collect(),
-        commands: keys::commands(ctx, app.herdr)
+        commands: keys::commands(ctx, app.reaches_agents())
             .into_iter()
             .filter_map(|b| {
                 let command = b.command?;

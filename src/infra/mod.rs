@@ -9,6 +9,7 @@
 //!
 //! It depends on `crate::core`, never on `crate::interface`.
 
+pub mod agents;
 pub mod disk;
 pub mod dispatch;
 pub mod editor;

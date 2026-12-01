@@ -200,9 +200,10 @@ pub enum Refusal {
     /// Nothing here has a page on linear.app.
     #[error("Nothing to open here")]
     NothingToOpen,
-    /// The action hands work to herdr, which is not running.
-    #[error("Jumping to an agent needs herdr")]
-    NeedsHerdr,
+    /// Nothing can reach an agent: herdr is not running and no `show`
+    /// command is configured.
+    #[error("Reaching an agent needs herdr, or `show` under `[agent]` in config.toml")]
+    NoShowCommand,
     /// No hand-off command is configured.
     #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
     NoHandoffCommand,
@@ -214,7 +215,7 @@ pub enum Refusal {
     #[error("That issue is not loaded")]
     IssueNotLoaded,
     /// No herdr agent works on the issue named.
-    #[error("No herdr agent is working on {0}")]
+    #[error("No agent is working on {0}")]
     NoAgentOn(String),
     /// There are no notes to send.
     #[error("No notes yet")]

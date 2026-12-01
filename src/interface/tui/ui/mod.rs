@@ -411,7 +411,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         )];
         spans.extend(input_spans(&app.list().search, th));
         let mut tail = format!("   {} matches", app.visible_issues().len());
-        for h in keys::hints(keys::Ctx::Search, app.herdr) {
+        for h in keys::hints(keys::Ctx::Search, app.reaches_agents()) {
             tail.push_str(&format!(" \u{00b7} {} {}", h.keys, h.what));
         }
         spans.push(Span::styled(tail, Style::default().fg(th.muted)));
@@ -433,7 +433,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
             format!(" {chord} \u{2026} "),
             Style::default().fg(th.accent).add_modifier(Modifier::BOLD),
         )];
-        for h in keys::hints(keys::Ctx::GoTo, app.herdr) {
+        for h in keys::hints(keys::Ctx::GoTo, app.reaches_agents()) {
             spans.extend(hint(h.keys, h.what, th));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -452,7 +452,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         spans.extend(hint("^S", "send", th));
     }
     spans.extend(
-        keys::hints(keys::context(app), app.herdr)
+        keys::hints(keys::context(app), app.reaches_agents())
             .into_iter()
             .flat_map(|h| hint(h.keys, h.what, th)),
     );
@@ -529,7 +529,7 @@ fn draw_help(f: &mut Frame, app: &mut App) {
 
     let mut help_text = Vec::new();
     for heading in keys::Section::ALL {
-        let mut rows = keys::help_rows(heading, app.herdr).peekable();
+        let mut rows = keys::help_rows(heading, app.reaches_agents()).peekable();
         if rows.peek().is_none() {
             continue;
         }

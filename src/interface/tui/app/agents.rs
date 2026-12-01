@@ -15,13 +15,21 @@ impl App {
         usecase::agent::agent_for(&self.agents, identifier)
     }
 
-    /// `g w`: bring the pane of the agent working on the focused issue to
-    /// the front.
+    /// Whether `g w` can reach an agent here: inside herdr, or wherever a
+    /// show command is configured.
+    pub fn reaches_agents(&self) -> bool {
+        self.herdr || self.show.is_some()
+    }
+
+    /// `g w`: reach the agent working on the focused issue. herdr brings its
+    /// pane to the front; elsewhere the show command brings it beside
+    /// linear-tui, or sends it back.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
-        let outcome = usecase::agent::jump(&self.agents, &identifier, self.herdr);
+        let outcome =
+            usecase::agent::jump(&self.agents, &identifier, self.herdr, self.show.as_deref());
         self.run(outcome);
     }
 
@@ -87,7 +95,7 @@ mod tests {
         assert!(app.outbox.requests.is_empty());
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("No herdr agent is working on ENG-42")
+            Some("No agent is working on ENG-42")
         );
 
         app.set_agents(
@@ -105,6 +113,48 @@ mod tests {
                 }
             ))
         );
+    }
+
+    /// Outside herdr, `g w` runs the show command for the issue's agent, and
+    /// without one says which setting to add.
+    #[test]
+    fn g_w_outside_herdr_runs_the_show_command() {
+        let mut app = app();
+        app.herdr = false;
+        app.set_agents(
+            serde_json::from_str::<Vec<AgentLink>>(
+                r#"[{"pane":"surface:7","agent":"claude","status":"working","issue":"ENG-42"}]"#,
+            )
+            .unwrap(),
+        );
+        app.jump_to_agent();
+        assert!(app.outbox.requests.is_empty());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Reaching an agent needs herdr, or `show` under `[agent]` in config.toml")
+        );
+
+        app.show = Some("dock".into());
+        app.jump_to_agent();
+        assert_eq!(
+            app.outbox.requests.front(),
+            Some(&Request::Agent(crate::core::usecase::agent::Request::Show(
+                crate::core::entity::Show {
+                    command: "dock".into(),
+                    identifier: "ENG-42".into(),
+                    pane: "surface:7".into(),
+                }
+            )))
+        );
+    }
+
+    /// Once the show command has run, the list of agents is read again.
+    #[test]
+    fn a_shown_agent_asks_for_the_agents_again() {
+        let mut app = app();
+        app.handle_message(crate::core::message::Message::AgentShown);
+        assert!(app.outbox.agents_changed);
+        assert_eq!(app.view.status_message.as_deref(), Some("Moved the agent"));
     }
 
     /// A launch for ENG-42 (`i1`) that took no notes along.

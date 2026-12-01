@@ -14,6 +14,9 @@ pub struct Outbox {
     pub clipboard: Option<String>,
     /// A description the main loop should open in `$EDITOR`.
     pub editor: Option<super::EditorJob>,
+    /// An agent was started or moved: the list of agents should be read
+    /// again.
+    pub agents_changed: bool,
 }
 
 impl Outbox {

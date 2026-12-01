@@ -27,7 +27,7 @@ pub struct Config {
 /// almost always a typo, which serde would otherwise ignore without a word.
 const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("", &["auth", "ui", "agent", "workspaces"]),
-    ("agent", &["control", "handoff"]),
+    ("agent", &["control", "handoff", "agents", "show"]),
     (
         "auth",
         &["api_key", "oauth_client_id", "oauth_client_secret"],
@@ -50,7 +50,7 @@ pub const MAX_ITEMS_PER_PAGE: u32 = 250;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 18..=48;
 
 /// The keys a `[workspaces."<path>"]` table understands.
-const WORKSPACE_KEYS: &[&str] = &["team", "handoff"];
+const WORKSPACE_KEYS: &[&str] = &["team", "handoff", "agents", "show"];
 
 /// How linear-tui opens in one directory. An entry here wins over the view
 /// remembered for the directory.
@@ -61,6 +61,12 @@ pub struct WorkspaceConfig {
     /// The hand-off command for this directory, in place of `[agent]`'s.
     #[serde(default)]
     pub handoff: Option<String>,
+    /// The command that lists the agents, in place of `[agent]`'s.
+    #[serde(default)]
+    pub agents: Option<String>,
+    /// The command that shows an agent, in place of `[agent]`'s.
+    #[serde(default)]
+    pub show: Option<String>,
 }
 
 /// How coding agents may work with linear-tui.
@@ -74,6 +80,15 @@ pub struct AgentConfig {
     /// (`linear-tui issue handoff`). Unset, there is no hand-off.
     #[serde(default)]
     pub handoff: Option<String>,
+    /// The shell command that prints the agents at work, as JSON in the
+    /// shape of the herdr plugin's `agents.json`. Outside herdr it is how
+    /// linear-tui knows which issues have an agent.
+    #[serde(default)]
+    pub agents: Option<String>,
+    /// The shell command that brings an agent beside linear-tui, or sends
+    /// it back (`g w` outside herdr).
+    #[serde(default)]
+    pub show: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -81,6 +96,8 @@ impl Default for AgentConfig {
         Self {
             control: true,
             handoff: None,
+            agents: None,
+            show: None,
         }
     }
 }
@@ -121,6 +138,11 @@ impl Default for UiConfig {
             group_by: GroupByName::default(),
         }
     }
+}
+
+/// A command as configured; a blank one counts as none.
+fn set(command: &Option<String>) -> Option<&str> {
+    command.as_deref().filter(|c| !c.trim().is_empty())
 }
 
 fn unknown_keys(table: &toml::Table) -> Vec<String> {
@@ -367,12 +389,23 @@ impl Config {
     /// The hand-off command for `workspace` (or `cwd`): the directory's own,
     /// else the one under `[agent]`. A blank command counts as none.
     pub fn handoff_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
-        fn set(command: &Option<String>) -> Option<&str> {
-            command.as_deref().filter(|c| !c.trim().is_empty())
-        }
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.handoff))
             .or_else(|| set(&self.agent.handoff))
+    }
+
+    /// The command that lists the agents, chosen as the hand-off command is.
+    pub fn agents_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+        self.workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.agents))
+            .or_else(|| set(&self.agent.agents))
+    }
+
+    /// The command that shows an agent, chosen as the hand-off command is.
+    pub fn show_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+        self.workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.show))
+            .or_else(|| set(&self.agent.show))
     }
 
     /// Write the config back. It can hold an API key and a client secret, so
@@ -476,6 +509,24 @@ mod tests {
         );
     }
 
+    /// The commands that list and show agents are chosen as the hand-off
+    /// command is: the directory's own wins, and a blank one counts as none.
+    #[test]
+    fn the_agents_and_show_commands_follow_the_hand_off_rules() {
+        let config = Config::parse(
+            "[agent]\nagents = \"list\"\nshow = \"show\"\n\
+             [workspaces.\"/r\"]\nagents = \"list-here\"\nshow = \" \"\n",
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        let (r, other) = (Path::new("/r"), Path::new("/other"));
+        assert_eq!(config.agents_command(r, r), Some("list-here"));
+        assert_eq!(config.agents_command(other, other), Some("list"));
+        // A blank entry for the directory falls through to `[agent]`.
+        assert_eq!(config.show_command(r, r), Some("show"));
+        assert_eq!(Config::default().show_command(r, r), None);
+    }
+
     #[test]
     fn a_valid_file_has_no_warnings() {
         let config = Config::parse("[ui]\ntheme = \"light\"\nitems_per_page = 100\n").unwrap();
@@ -496,9 +547,13 @@ mod tests {
             WorkspaceConfig {
                 team: Some("ENG".into()),
                 handoff: Some("run-agent".into()),
+                agents: Some("list-agents".into()),
+                show: Some("show-agent".into()),
             },
         );
         config.agent.handoff = Some("run-agent".into());
+        config.agent.agents = Some("list-agents".into());
+        config.agent.show = Some("show-agent".into());
         let written = toml::to_string(&config).unwrap();
         assert!(Config::parse(&written).unwrap().warnings.is_empty());
         let table: toml::Table = toml::from_str(&written).unwrap();

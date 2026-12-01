@@ -108,7 +108,7 @@ agent in the same workspace, anywhere else to the clipboard. See
 | `n` | Note on the issue under the cursor (`Ctrl+Enter` to add) |
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent |
-| `g` `w` | Go to the herdr agent working on the issue (inside herdr only) |
+| `g` `w` | Go to the agent working on the issue: inside herdr its pane comes to the front; elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#7-agents-beside-linear-tui-outside-herdr)) |
 | `g` `h` | Hand the issue off to a coding agent, with the command set as `handoff` ([agents.md](agents.md#6-you-hand-an-issue-to-an-agent)) |
 
 Inside herdr, an issue row also shows the state of the agent working on it:

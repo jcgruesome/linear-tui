@@ -61,6 +61,15 @@ impl AgentStatus {
     }
 }
 
+/// What the user's `show` command is told: the agent to bring beside
+/// linear-tui, or to send back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Show {
+    pub command: String,
+    pub identifier: String,
+    pub pane: String,
+}
+
 /// What linear-tui asks the plugin to do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

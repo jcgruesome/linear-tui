@@ -361,7 +361,8 @@ pub struct Binding {
     pub help: Option<Help>,
     pub hint: Option<Hint>,
     pub command: Option<Command>,
-    /// Only inside herdr: elsewhere it neither answers nor is listed.
+    /// Only where an agent can be reached (`App::reaches_agents`): elsewhere
+    /// it neither answers nor is listed.
     pub herdr_only: bool,
 }
 
@@ -615,8 +616,9 @@ pub static BINDINGS: &[Binding] = &[
     .hint(0, "c", "cycles")
     .command("Go to cycles", &["sprint"])
     .on(NORMAL),
-    // Inside herdr: the pane of the agent working on the issue. Linear has
-    // no agents beside it, and no `g w`.
+    // The agent working on the issue: herdr brings its pane to the front,
+    // and elsewhere the user's `show` command brings it beside linear-tui.
+    // Linear has no agents beside it, and no `g w`.
     bind(&[plain('w')], &[GoTo], App::jump_to_agent)
         .help(
             Section::Agent,
@@ -626,7 +628,7 @@ pub static BINDINGS: &[Binding] = &[
         .hint(0, "w", "agent")
         .command(
             "Go to the agent working on this issue",
-            &["herdr", "pane", "workspace"],
+            &["herdr", "pane", "workspace", "dock", "show"],
         )
         .on(ISSUE_SCREENS)
         .herdr_only(),
@@ -1098,7 +1100,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
     if let Some(binding) = BINDINGS
         .iter()
-        .find(|b| b.shown(app.herdr) && b.applies_in(ctx) && b.matches(&key))
+        .find(|b| b.shown(app.reaches_agents()) && b.applies_in(ctx) && b.matches(&key))
     {
         (binding.action)(app);
         return;
