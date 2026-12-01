@@ -1,11 +1,12 @@
-//! Coding agents working on issues, as herdr's plugin reports them.
+//! Coding agents working on issues, as herdr's plugin or the user's own
+//! command reports them.
 //!
 //! [`agent_for`] says which agent works on an issue; [`jump`] brings its
 //! pane to the front. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started.
 
 use super::{Refusal, issue};
-use crate::core::entity::{AgentLink, IssueId, Launch, Notes, StateType, WorkflowState};
+use crate::core::entity::{AgentLink, IssueId, Launch, Notes, Show, StateType, WorkflowState};
 use crate::core::store::Store;
 
 /// What the agent use cases ask of herdr, or of the user's own command.
@@ -15,6 +16,9 @@ pub enum Request {
     Focus { pane: String },
     /// Run the user's hand-off command, which starts an agent on an issue.
     Launch(Launch),
+    /// Run the user's show command, which brings an agent beside linear-tui
+    /// or sends it back.
+    Show(Show),
 }
 
 /// **See which agent works on an issue.**
@@ -37,15 +41,29 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 
 /// **Jump to the agent working on an issue** (`g w`).
 ///
-/// herdr brings that agent's pane to the front. This only works inside
-/// herdr, and only when an agent works on the issue; otherwise the user is
-/// told which of the two is missing.
-pub fn jump(agents: &[AgentLink], identifier: &str, herdr: bool) -> Result<Request, Refusal> {
-    if !herdr {
-        return Err(Refusal::NeedsHerdr);
+/// Inside herdr, herdr brings that agent's pane to the front. Elsewhere the
+/// user's own `show` command does it, told the issue and the agent's pane:
+/// it brings the agent beside linear-tui, or sends back one already there.
+/// Without herdr and without a `show` command the user is told which
+/// setting to add. When no agent works on the issue, the user is told so.
+pub fn jump(
+    agents: &[AgentLink],
+    identifier: &str,
+    herdr: bool,
+    show: Option<&str>,
+) -> Result<Request, Refusal> {
+    if !herdr && show.is_none() {
+        return Err(Refusal::NoShowCommand);
     }
     let agent =
         agent_for(agents, identifier).ok_or_else(|| Refusal::NoAgentOn(identifier.into()))?;
+    if let (false, Some(command)) = (herdr, show) {
+        return Ok(Request::Show(Show {
+            command: command.to_string(),
+            identifier: identifier.to_string(),
+            pane: agent.pane.clone(),
+        }));
+    }
     Ok(Request::Focus {
         pane: agent.pane.clone(),
     })
@@ -267,7 +285,7 @@ mod tests {
     #[test]
     fn jumping_focuses_that_agents_pane() {
         assert_eq!(
-            jump(&agents(), "ENG-42", true),
+            jump(&agents(), "ENG-42", true, None),
             Ok(Request::Focus {
                 pane: "w2:p1".into()
             })
@@ -278,15 +296,51 @@ mod tests {
     #[test]
     fn jumping_to_an_issue_nobody_works_on_says_so() {
         assert_eq!(
-            jump(&agents(), "ENG-7", true),
+            jump(&agents(), "ENG-7", true, None),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
 
-    /// Outside herdr there are no panes to jump to.
+    /// Outside herdr and without a show command, the user is told which
+    /// setting to add.
     #[test]
-    fn jumping_needs_herdr() {
-        assert_eq!(jump(&agents(), "ENG-42", false), Err(Refusal::NeedsHerdr));
+    fn jumping_needs_herdr_or_a_show_command() {
+        assert_eq!(
+            jump(&agents(), "ENG-42", false, None),
+            Err(Refusal::NoShowCommand)
+        );
+    }
+
+    /// Outside herdr, the user's show command is told the issue and the
+    /// pane of the agent shown.
+    #[test]
+    fn outside_herdr_the_show_command_reaches_the_agent() {
+        assert_eq!(
+            jump(&agents(), "ENG-42", false, Some("dock")),
+            Ok(Request::Show(Show {
+                command: "dock".into(),
+                identifier: "ENG-42".into(),
+                pane: "w2:p1".into(),
+            }))
+        );
+    }
+
+    /// Inside herdr, herdr is asked even when a show command is set.
+    #[test]
+    fn inside_herdr_herdr_reaches_the_agent() {
+        assert!(matches!(
+            jump(&agents(), "ENG-42", true, Some("dock")),
+            Ok(Request::Focus { .. })
+        ));
+    }
+
+    /// With a show command but no agent on the issue, the user is told so.
+    #[test]
+    fn the_show_command_is_not_run_for_an_issue_nobody_works_on() {
+        assert_eq!(
+            jump(&agents(), "ENG-7", false, Some("dock")),
+            Err(Refusal::NoAgentOn("ENG-7".into()))
+        );
     }
 
     // --------------------------------------------------------- hand off

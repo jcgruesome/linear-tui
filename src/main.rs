@@ -241,6 +241,12 @@ fn new_app(
     app.handoff = config
         .handoff_command(&origin.workspace, &origin.cwd)
         .map(String::from);
+    app.agents_command = config
+        .agents_command(&origin.workspace, &origin.cwd)
+        .map(String::from);
+    app.show = config
+        .show_command(&origin.workspace, &origin.cwd)
+        .map(String::from);
     app.workspaces = workspace_entries(token_store);
     if let Some(snapshot) = restored {
         tracing::info!(updated_at = %snapshot.updated_at, "restoring the last view");

@@ -32,7 +32,7 @@ pub fn run_command(app: &mut App, title: &str) -> Result<(), String> {
             .to_lowercase()
     };
     let wanted = normal(title);
-    let offered: Vec<&'static Binding> = keys::commands(keys::context(app), app.herdr);
+    let offered: Vec<&'static Binding> = keys::commands(keys::context(app), app.reaches_agents());
     let title_of = |b: &Binding| b.command.map_or("", |c| c.title);
     let exact: Vec<&'static Binding> = offered
         .iter()
@@ -135,7 +135,7 @@ fn command_entry(binding: &'static Binding, positions: Vec<usize>) -> Option<Ent
 fn commands(app: &App, query: &str) -> Vec<Entry<'static>> {
     // The palette does not change the input mode, screen, or sidebar focus,
     // so this is the context it was opened from.
-    let mut commands = keys::commands(keys::context(app), app.herdr);
+    let mut commands = keys::commands(keys::context(app), app.reaches_agents());
 
     if query.is_empty() {
         let recent = &app.view.palette.recent;

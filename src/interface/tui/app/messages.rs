@@ -209,8 +209,13 @@ impl App {
                     self.queue_detail_fetches();
                 }
             }
+            Message::AgentShown => {
+                self.outbox.agents_changed = true;
+                self.set_status("Moved the agent");
+            }
             Message::HandedOff(launch) => {
                 self.handing_off = None;
+                self.outbox.agents_changed = true;
                 match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
                     Ok(done) => {
                         for request in done.requests.iter().cloned() {

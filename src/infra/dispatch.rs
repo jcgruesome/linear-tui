@@ -83,6 +83,10 @@ async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Res
             crate::infra::handoff::launch(launch).await?;
             Ok(Message::HandedOff(Box::new(launch.clone())))
         }
+        Request::Agent(agent::Request::Show(show)) => {
+            crate::infra::handoff::show(show).await?;
+            Ok(Message::AgentShown)
+        }
     }
 }
 

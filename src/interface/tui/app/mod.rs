@@ -201,6 +201,11 @@ pub struct App {
     /// The command that hands an issue off to a coding agent in this
     /// workspace, if one is configured.
     pub handoff: Option<String>,
+    /// The command that lists the agents at work, outside herdr.
+    pub agents_command: Option<String>,
+    /// The command that brings an agent beside linear-tui or sends it back,
+    /// outside herdr.
+    pub show: Option<String>,
     /// The issue whose hand-off is under way: its command has not answered.
     pub handing_off: Option<IssueId>,
     /// A snapshot being reopened, while it still has steps to take.
@@ -231,6 +236,8 @@ impl App {
             agents: Vec::new(),
             notes: Default::default(),
             handoff: None,
+            agents_command: None,
+            show: None,
             handing_off: None,
             restore: None,
             workspaces: Vec::new(),

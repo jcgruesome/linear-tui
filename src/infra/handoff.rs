@@ -51,10 +51,7 @@ async fn launch_in(
     workspace: &Path,
     limit: Duration,
 ) -> Result<()> {
-    use std::process::Stdio;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    use anyhow::{Context, bail};
 
     let dir = state_dir.join("handoff");
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
@@ -62,6 +59,57 @@ async fn launch_in(
     let prompt = dir.join(format!("{name}.md"));
     crate::private_file::write(&prompt, launch.prompt.as_bytes())?;
     clear_old(&dir);
+    let envs: [(&str, &std::ffi::OsStr); 6] = [
+        ("LINEAR_TUI_ISSUE", launch.identifier.as_ref()),
+        ("LINEAR_TUI_TITLE", launch.title.as_ref()),
+        ("LINEAR_TUI_URL", launch.url.as_ref()),
+        ("LINEAR_TUI_BRANCH", launch.branch.as_ref()),
+        ("LINEAR_TUI_PROMPT_FILE", prompt.as_ref()),
+        ("LINEAR_TUI_WORKSPACE", workspace.as_ref()),
+    ];
+    run(&launch.command, &envs, &dir, &name, workspace, limit).await
+}
+
+/// Run the show command for `show`: it brings an agent beside linear-tui,
+/// or sends it back. Returns once it has exited.
+#[cfg(unix)]
+pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::infra::disk::snapshot;
+    let dir = snapshot::state_dir()?.join("handoff");
+    let workspace = snapshot::workspace_of(&std::env::current_dir()?);
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let name = format!("{}-show-{millis}", show.identifier);
+    let envs: [(&str, &std::ffi::OsStr); 3] = [
+        ("LINEAR_TUI_ISSUE", show.identifier.as_ref()),
+        ("LINEAR_TUI_PANE", show.pane.as_ref()),
+        ("LINEAR_TUI_WORKSPACE", workspace.as_ref()),
+    ];
+    run(&show.command, &envs, &dir, &name, &workspace, LIMIT).await
+}
+
+/// Run the show command for `show`.
+#[cfg(not(unix))]
+pub async fn show(_show: &crate::core::entity::Show) -> Result<()> {
+    anyhow::bail!("showing an agent needs a Unix shell")
+}
+
+/// Run `command` with `sh -c` in `workspace`, `envs` set, and wait for it up
+/// to `limit`. A failure carries the first line the command wrote to stderr.
+#[cfg(unix)]
+async fn run(
+    command: &str,
+    envs: &[(&str, &std::ffi::OsStr)],
+    dir: &Path,
+    name: &str,
+    workspace: &Path,
+    limit: Duration,
+) -> Result<()> {
+    use std::process::Stdio;
+
+    use anyhow::{Context, bail};
+
     // What the command says on stderr goes to a file rather than a pipe: a
     // process the command leaves running in the background would hold a
     // pipe open, and a pane that opened would look like a command that hung.
@@ -70,14 +118,9 @@ async fn launch_in(
         .with_context(|| format!("could not create {}", stderr_path.display()))?;
     let child = tokio::process::Command::new("sh")
         .arg("-c")
-        .arg(&launch.command)
+        .arg(command)
         .current_dir(workspace)
-        .env("LINEAR_TUI_ISSUE", &launch.identifier)
-        .env("LINEAR_TUI_TITLE", &launch.title)
-        .env("LINEAR_TUI_URL", &launch.url)
-        .env("LINEAR_TUI_BRANCH", &launch.branch)
-        .env("LINEAR_TUI_PROMPT_FILE", &prompt)
-        .env("LINEAR_TUI_WORKSPACE", workspace)
+        .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr)
