@@ -162,7 +162,30 @@ does not stop it: the agent still starts, but linear-tui does not pick the
 issue up or say how the hand-off went. A `linear-tui --headless` instance
 holds the hand-off: it runs nothing and changes nothing.
 
-## 7. In herdr
+## 7. Agents beside linear-tui, outside herdr
+
+Two more commands of your own let linear-tui see and reach the agents your
+terminal runs, without knowing the terminal:
+
+```toml
+[agent]
+agents = "path/to/cmux-agents.sh"
+show = "path/to/cmux-show.sh"
+```
+
+- `agents` lists the agents at work. Issue rows then mark the issues that
+  have one, and an issue with an agent is not handed off a second time.
+- `show` is what `g` `w` runs on such an issue. With the cmux recipe it moves
+  the agent's terminal into a split beside linear-tui; `g` `w` again sends it
+  back to a workspace of its own, and showing another agent sends the first
+  back. The agent keeps running throughout, and outlives linear-tui.
+
+Without `show`, `g` `w` says which setting to add. A `linear-tui --headless`
+instance holds it: nothing is moved. The recipes are in
+[examples/handoff](../examples/handoff/README.md); the settings are in
+[configuration.md](configuration.md).
+
+## 8. In herdr
 
 The [herdr plugin](herdr.md) puts linear-tui in a pane next to your agents, and
 adds what only a workspace manager can:

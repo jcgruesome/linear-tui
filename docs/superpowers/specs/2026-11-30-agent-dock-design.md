@@ -1,6 +1,6 @@
 # See and reach agents from linear-tui, outside herdr
 
-Status: draft, awaiting approval. Date: 2026-11-30.
+Status: approved and built. Date: 2026-11-30.
 
 ## Intent
 
@@ -53,9 +53,9 @@ agent through the user's own command and works anywhere.
 
 - `agents`: a command that prints the live agents as JSON, in the shape of
   the herdr plugin's `agents.json`. Outside herdr, linear-tui runs it when it
-  starts, after each hand-off and each `g w`, and every 10 seconds while it
-  has focus. (My call: polling is simple and the command is cheap.) Output
-  that does not parse shows one warning and counts as no agents.
+  starts, after each hand-off and each `g w`, and every 10 seconds. (My
+  call: polling is simple and the command is cheap.) Output that does not
+  parse counts as no agents and is noted in the log.
 - `show`: a command run for `g w`, with `LINEAR_TUI_ISSUE`, the agent's
   `LINEAR_TUI_PANE` (the `pane` from `agents`), and `LINEAR_TUI_WORKSPACE`.
   It toggles: it docks the agent, or sends a docked one back. Same rules as
@@ -66,8 +66,9 @@ agent through the user's own command and works anywhere.
 `agent::jump` changes: inside herdr it stays as it is. Outside herdr it is
 refused when no `show` command is configured (the refusal names the
 setting) or no agent works on the issue; otherwise it asks for the `show`
-command to be run. The CLI gets `linear-tui issue agent <ID>`, which does
-the same, so the rule is reachable headless.
+command to be run. As built, it stays listed under "Not from the command
+line": moving a terminal beside linear-tui means nothing without a
+linear-tui on screen.
 
 ### The cmux recipe (`examples/handoff/`)
 
@@ -97,7 +98,5 @@ the same, so the rule is reachable headless.
 
 ## Left open
 
-- **Agent status.** herdr reports working / waiting / idle. The cmux recipe
-  can only say "an agent is here" unless cmux exposes more; rows would show
-  one neutral marker. To confirm while building.
-- The exact marker and the name of the CLI command.
+- **Agent status.** herdr reports working / waiting / idle. cmux does not,
+  so the recipe reports every agent as `unknown`.
