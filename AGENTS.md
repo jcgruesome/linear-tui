@@ -24,11 +24,16 @@ cargo test                                 # test
 cargo build                                # build
 ```
 
-Run all four, in that order, after any implementation task.
+Run all four, in that order, after any implementation task. Code behind the
+`agent-terminal` feature also gets `mise run verify:agent-terminal` (clippy,
+test, and build with `--features agent-terminal`).
 
 Nothing outside the toolchain is required — TLS goes through rustls, so there is
 no system OpenSSL or `pkg-config` to install. Keep it that way: a dependency that
-drags in `openssl-sys` puts a C toolchain back in every contributor's path.
+drags in `openssl-sys` puts a C toolchain back in every contributor's path. The
+default build still needs nothing else. Only `--features agent-terminal` asks for
+more: Rust 1.96, and the network on the first build (macOS downloads a prebuilt
+emulator library) or Zig 0.17 (Linux builds it).
 
 Without mise, a rustup stable toolchain works the same; `mise.toml` only governs
 local work, and CI installs its own through `dtolnay/rust-toolchain` with an

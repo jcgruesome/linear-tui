@@ -56,3 +56,11 @@ run = [
     "cargo test",
     "cargo build",
 ]
+
+[tasks."verify:agent-terminal"]
+description = "Lint, test, and build with the agent-terminal feature"
+run = [
+    "cargo clippy --all-targets --features agent-terminal -- -D warnings",
+    "cargo test --features agent-terminal",
+    "cargo build --features agent-terminal",
+]

@@ -29,7 +29,16 @@ struct Layer {
 }
 
 /// Crates for drawing, the terminal, the network, and the runtime.
-const OUTER_CRATES: &[&str] = &["ratatui", "crossterm", "reqwest", "tokio", "open"];
+const OUTER_CRATES: &[&str] = &[
+    "ratatui",
+    "crossterm",
+    "reqwest",
+    "tokio",
+    "open",
+    "ghostty_vt",
+    "portable_pty",
+    "rustix",
+];
 
 const LAYERS: &[Layer] = &[
     Layer {
@@ -258,4 +267,8 @@ fn the_checker_reads_paths_and_skips_comments() {
     assert!(!uses_crate("// ratatui::style::Color", "ratatui"));
     assert!(!uses_crate("use crate::my_tokio::x;", "tokio"));
     assert!(!uses_crate("use crate::core::entity;", "core"));
+    assert!(uses_crate("use ghostty_vt::Terminal;", "ghostty_vt"));
+    assert!(OUTER_CRATES.contains(&"ghostty_vt"));
+    assert!(OUTER_CRATES.contains(&"portable_pty"));
+    assert!(OUTER_CRATES.contains(&"rustix"));
 }
