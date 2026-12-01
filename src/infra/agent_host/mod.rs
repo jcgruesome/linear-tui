@@ -31,6 +31,29 @@ pub mod files;
 )]
 pub mod state;
 
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the agent commands run the host from a later task"
+    )
+)]
+pub mod host;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the agent commands and the pane use it from later tasks"
+    )
+)]
+pub mod client;
+
+#[cfg(all(test, unix, feature = "agent-terminal"))]
+mod scratch;
+
 /// The emulator version pinned in `Cargo.toml`.
 #[cfg(all(unix, feature = "agent-terminal"))]
 #[cfg_attr(

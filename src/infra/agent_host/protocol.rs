@@ -115,6 +115,24 @@ fn empty(body: &[u8], what: &str) -> Result<()> {
 }
 
 impl Frame {
+    /// The frame's name, for errors: a snapshot's bytes are no use in a message.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ClientHello(_) => "a client hello",
+            Self::HostHello(_) => "a host hello",
+            Self::Stop => "a stop",
+            Self::State(_) => "a state",
+            Self::Input(_) => "input",
+            Self::Resize { .. } => "a resize",
+            Self::Snapshot(_) => "a snapshot",
+            Self::Output(_) => "output",
+            Self::Size { .. } => "a size",
+            Self::Title(_) => "a title",
+            Self::Exited => "an exit",
+            Self::Refused(_) => "a refusal",
+        }
+    }
+
     /// The frame as it goes on the wire.
     pub fn encode(&self) -> Vec<u8> {
         let (tag, body): (u8, Vec<u8>) = match self {

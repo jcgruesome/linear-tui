@@ -1,0 +1,748 @@
+//! The host against stub agents on real PTYs, and the attach invariant.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream as StdStream;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ghostty_vt::render::{CellIterator, RowIterator};
+use ghostty_vt::{RenderState, Terminal, snapshot};
+use proptest::prelude::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+use super::*;
+use crate::core::entity::{AgentStatus, HostStart};
+use crate::infra::agent_host::client::{self, Attached};
+use crate::infra::agent_host::protocol::{
+    ClientHello, Frame, HostHello, PROTOCOL, Purpose, read_frame, write_frame,
+};
+use crate::infra::agent_host::scratch::{Scratch, scratch};
+
+/// How long any one wait in these tests may take before it fails.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A short limit for the client calls.
+const ASK_LIMIT: Duration = Duration::from_secs(2);
+
+// ---------------------------------------------------------------- helpers
+
+/// The terminal's viewport as text, one line per row, through the render
+/// state, as a pane would read it.
+pub(crate) fn screen(term: &Terminal) -> String {
+    let mut state = RenderState::new().unwrap();
+    let mut rows = RowIterator::new().unwrap();
+    let mut cells = CellIterator::new().unwrap();
+    let snapshot = state.update(term).unwrap();
+    let mut lines = Vec::new();
+    let mut row_iter = rows.update(&snapshot).unwrap();
+    while let Some(row) = row_iter.next() {
+        let mut line = String::new();
+        let mut cell_iter = cells.update(row).unwrap();
+        while let Some(cell) = cell_iter.next() {
+            let before = line.len();
+            cell.graphemes_utf8(&mut line).unwrap();
+            if line.len() == before {
+                line.push(' ');
+            }
+        }
+        lines.push(line.trim_end().to_owned());
+    }
+    lines.join("\n")
+}
+
+/// Feed `bytes` to `term` and throw away what it would answer: only the
+/// host answers the agent.
+fn feed(term: &mut Terminal, bytes: &[u8]) {
+    term.vt_write(bytes);
+    term.events().for_each(drop);
+}
+
+/// A host running on a thread of its own. Dropping it stops the host and
+/// its agent, whether the test passed or not.
+struct Running {
+    socket: PathBuf,
+    thread: Option<JoinHandle<Result<()>>>,
+    scratch: Scratch,
+}
+
+impl Running {
+    /// Wait for `serve` to return, and give its result.
+    fn finish(&mut self) -> Result<()> {
+        let thread = self.thread.take().expect("the host is still running");
+        let deadline = Instant::now() + PATIENCE;
+        while !thread.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the host did not return within {PATIENCE:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        thread.join().expect("the host thread panicked")
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // Blocking on purpose: a drop cannot await. Ask the host to stop,
+        // then wait for it to close the connection.
+        if let Ok(mut stream) = StdStream::connect(&self.socket) {
+            let hello = Frame::ClientHello(ClientHello {
+                protocol: PROTOCOL,
+                emulator: EMULATOR.into(),
+                purpose: Purpose::Ask,
+            });
+            let mut bytes = hello.encode();
+            bytes.extend(Frame::Stop.encode());
+            if stream.write_all(&bytes).is_ok() {
+                stream.set_read_timeout(Some(PATIENCE)).unwrap();
+                let mut sink = Vec::new();
+                let _ = stream.read_to_end(&mut sink);
+            }
+        }
+        let deadline = Instant::now() + PATIENCE;
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !thread.is_finished() && !std::thread::panicking() {
+            panic!("the host did not stop within {PATIENCE:?}");
+        }
+    }
+}
+
+fn config_for(scratch: &Path, script: &str) -> HostConfig {
+    let start = HostStart {
+        identifier: "ENG-42".into(),
+        cwd: scratch.to_path_buf(),
+        command: vec!["sh".into(), "-c".into(), script.into()],
+        organization: Some("acme".into()),
+    };
+    let mut config = HostConfig::new(scratch.join("state"), start);
+    config.linger = Duration::from_secs(30);
+    config.kill_after = Duration::from_secs(2);
+    config
+}
+
+/// Start a host on a `sh -c script` stub and wait until it is ready.
+fn start(name: &str, script: &str) -> Running {
+    start_with(name, script, |_| {})
+}
+
+fn start_with(name: &str, script: &str, tweak: impl FnOnce(&mut HostConfig)) -> Running {
+    let scratch = scratch(name);
+    let mut config = config_for(&scratch, script);
+    tweak(&mut config);
+    let socket = scratch.join("state/agents/ENG-42.sock");
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        serve(config, move |ready| {
+            tx.send(ready).unwrap();
+        })
+    });
+    let mut running = Running {
+        socket,
+        thread: Some(thread),
+        scratch,
+    };
+    match rx.recv_timeout(PATIENCE) {
+        Ok(Ok(())) => running,
+        Ok(Err(reason)) => {
+            let result = running.finish();
+            panic!("the host did not start: {reason} ({result:?})")
+        }
+        Err(error) => panic!("the host did not say it was ready: {error}"),
+    }
+}
+
+/// Ask until `done` holds for the answer, or fail at the deadline.
+async fn ask_until(socket: &Path, what: &str, done: impl Fn(&HostHello) -> bool) -> HostHello {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let hello = client::ask(socket, ASK_LIMIT).await.unwrap();
+        if done(&hello) {
+            return hello;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what} did not happen within {PATIENCE:?}; the host says {hello:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// An attached client with its own terminal, kept as the host's mirror.
+struct Mirror {
+    attached: Attached,
+    term: Terminal,
+    sizes: Vec<(u16, u16)>,
+    exited: bool,
+}
+
+impl Mirror {
+    async fn attach(socket: &Path, cols: u16, rows: u16) -> Self {
+        let attached = client::attach(socket, cols, rows, None, None)
+            .await
+            .unwrap();
+        let term = snapshot::Decoder::from_slice(&attached.snapshot)
+            .decode()
+            .unwrap();
+        Self {
+            attached,
+            term,
+            sizes: Vec::new(),
+            exited: false,
+        }
+    }
+
+    fn screen(&self) -> String {
+        screen(&self.term)
+    }
+
+    /// Apply frames until `done` holds for the screen, or fail at the deadline.
+    async fn until(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !done(&self.screen()) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let frame = tokio::time::timeout(left, self.attached.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{what} did not show within {PATIENCE:?}; the screen is:\n{}",
+                        self.screen()
+                    )
+                })
+                .unwrap();
+            self.apply(frame);
+        }
+    }
+
+    fn apply(&mut self, frame: Frame) {
+        match frame {
+            Frame::Output(bytes) => feed(&mut self.term, &bytes),
+            Frame::Size { cols, rows } => {
+                self.term.resize(cols, rows, 0, 0).unwrap();
+                self.sizes.push((cols, rows));
+            }
+            Frame::Exited => self.exited = true,
+            Frame::State(_) | Frame::Title(_) => {}
+            other => panic!("a client was sent {other:?}"),
+        }
+    }
+}
+
+fn count(haystack: &str, needle: &str) -> usize {
+    haystack.matches(needle).count()
+}
+
+fn hello(protocol: u32, purpose: Purpose) -> Frame {
+    Frame::ClientHello(ClientHello {
+        protocol,
+        emulator: EMULATOR.into(),
+        purpose,
+    })
+}
+
+// ------------------------------------------------------------------ tests
+
+/// A start is ready once the command runs, and says what it runs.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_says_what_it_runs() {
+    let host = start("host-says", "cat");
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!(hello.command, ["sh", "-c", "cat"]);
+    assert_eq!(hello.cwd, *host.scratch);
+    assert_eq!(hello.organization.as_deref(), Some("acme"));
+    assert_eq!((hello.cols, hello.rows), (100, 30));
+    assert_eq!(hello.protocol, PROTOCOL);
+    assert_eq!(hello.emulator, EMULATOR);
+    assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// A command that cannot start fails the start, with the reason.
+#[test]
+fn a_command_that_cannot_start_fails_the_start() {
+    let scratch = scratch("host-nostart");
+    let mut config = config_for(&scratch, "");
+    config.start.command = vec!["/no/such/agent".into()];
+    let mut said = None;
+    let result = serve(config, |ready| said = Some(ready));
+    let reason = said.expect("ready was called").unwrap_err();
+    assert!(reason.contains("/no/such/agent"), "{reason}");
+    assert!(result.is_err());
+    assert!(!scratch.join("state/agents/ENG-42.sock").exists());
+    assert!(!scratch.join("state/agents/ENG-42.lock").exists());
+}
+
+/// A start in a directory that does not exist fails, rather than starting
+/// the agent somewhere else.
+#[test]
+fn a_start_in_a_missing_directory_fails() {
+    let scratch = scratch("host-nodir");
+    let mut config = config_for(&scratch, "cat");
+    config.start.cwd = scratch.join("gone");
+    let mut said = None;
+    let result = serve(config, |ready| said = Some(ready));
+    let reason = said.expect("ready was called").unwrap_err();
+    assert!(reason.contains("gone"), "{reason}");
+    assert!(result.is_err());
+}
+
+/// A second host on the same issue is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_host_on_an_issue_is_refused() {
+    let host = start("host-second", "cat");
+    let config = config_for(&host.scratch, "cat");
+    // Its own thread: `serve` makes and drops a runtime, which this test's
+    // runtime may not do.
+    let (said, result) = std::thread::spawn(move || {
+        let mut said = None;
+        let result = serve(config, |ready| said = Some(ready));
+        (said, result)
+    })
+    .join()
+    .unwrap();
+    let reason = said.expect("ready was called").unwrap_err();
+    assert!(reason.contains("ENG-42 already has an agent"), "{reason}");
+    assert!(result.is_err());
+    // The first host runs on, socket and all.
+    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+}
+
+/// An attacher gets what the agent already printed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attacher_sees_what_was_printed_before_it_came() {
+    let host = start("host-before", "printf 'hello\\n'; cat");
+    // The words may still be on their way to the host: wait for them in the
+    // snapshot or the stream after it.
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror.until("hello", |s| s.contains("hello")).await;
+}
+
+/// Input reaches the agent, and its answer reaches the attacher.
+#[tokio::test(flavor = "current_thread")]
+async fn input_reaches_the_agent() {
+    let host = start("host-input", "cat");
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror
+        .attached
+        .send(&Frame::Input(b"ping\n".to_vec()))
+        .await
+        .unwrap();
+    // Once from the terminal's echo, once from `cat`.
+    mirror.until("ping twice", |s| count(s, "ping") == 2).await;
+}
+
+/// The agent sees the attacher's size.
+#[tokio::test(flavor = "current_thread")]
+async fn the_agent_takes_the_attachers_size() {
+    // The stub waits for a line, so it asks for its size only after the
+    // attach, however slow the machine.
+    let host = start("host-size", "read x; stty size; cat");
+    let mut mirror = Mirror::attach(&host.socket, 80, 24).await;
+    let hello = &mirror.attached.hello;
+    assert_eq!((hello.cols, hello.rows), (80, 24));
+    mirror
+        .attached
+        .send(&Frame::Input(b"\n".to_vec()))
+        .await
+        .unwrap();
+    mirror.until("24 80", |s| s.contains("24 80")).await;
+}
+
+/// A second attacher sees the same output, and the first is told the new size.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_attacher_sees_the_same_output() {
+    let host = start("host-two", "cat");
+    let mut first = Mirror::attach(&host.socket, 80, 24).await;
+    let mut second = Mirror::attach(&host.socket, 90, 20).await;
+    second
+        .attached
+        .send(&Frame::Input(b"marker\n".to_vec()))
+        .await
+        .unwrap();
+    first.until("marker", |s| count(s, "marker") == 2).await;
+    second.until("marker", |s| count(s, "marker") == 2).await;
+    assert_eq!(first.sizes, [(90, 20)]);
+    assert!(second.sizes.is_empty(), "{:?}", second.sizes);
+    assert_eq!(first.screen(), second.screen());
+}
+
+/// The agent's environment names the issue and hides the outer terminal.
+#[tokio::test(flavor = "current_thread")]
+async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
+    let host = start_with(
+        "host-env",
+        "echo \"$LINEAR_TUI_ISSUE|$TERM|$COLORTERM|${TMUX:-none}|${TERM_PROGRAM:-none}|$KEPT\"; cat",
+        |config| {
+            config.env.retain(|(key, _)| key != "TERM_PROGRAM");
+            config
+                .env
+                .push(("TMUX".into(), "/tmp/tmux-1/default,1,0".into()));
+            config.env.push(("TMUX_PANE".into(), "%1".into()));
+            config.env.push(("TERM_PROGRAM".into(), "tmux".into()));
+            config.env.push(("TERM".into(), "screen".into()));
+            config.env.push(("KEPT".into(), "kept".into()));
+        },
+    );
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror
+        .until("the environment", |s| {
+            s.contains("ENG-42|xterm-256color|truecolor|none|none|kept")
+        })
+        .await;
+}
+
+/// A client that stops reading is dropped, and the agent runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
+    let host = start_with("host-slow", "yes", |config| config.client_queue = 4);
+    let mut stalled = client::attach(&host.socket, 100, 30, None, None)
+        .await
+        .unwrap();
+    // Never read: the host's queue for this client fills and it is dropped.
+    // Meanwhile the host still answers.
+    let started = Instant::now();
+    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // The stalled client's stream ends once it reads what was already sent.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, stalled.next()).await {
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) => break,
+            Err(_) => panic!("the stalled client was not dropped within {PATIENCE:?}"),
+        }
+    }
+    // And the agent runs on.
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// Asking never resizes the agent.
+#[tokio::test(flavor = "current_thread")]
+async fn asking_does_not_resize() {
+    let host = start("host-asksize", "cat");
+    let mut mirror = Mirror::attach(&host.socket, 80, 24).await;
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!((hello.cols, hello.rows), (80, 24));
+    // Prove the stream is live past the ask, then that no size came.
+    mirror
+        .attached
+        .send(&Frame::Input(b"after\n".to_vec()))
+        .await
+        .unwrap();
+    mirror.until("after", |s| count(s, "after") == 2).await;
+    assert!(mirror.sizes.is_empty(), "{:?}", mirror.sizes);
+}
+
+/// Another version can ask and stop, but not attach.
+#[tokio::test(flavor = "current_thread")]
+async fn another_version_can_ask_and_stop_but_not_attach() {
+    let mut host = start("host-version", "cat");
+
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    write_frame(&mut stream, &hello(999, Purpose::Ask))
+        .await
+        .unwrap();
+    let Frame::HostHello(answer) = read_frame(&mut stream).await.unwrap() else {
+        panic!("no host hello");
+    };
+    assert_eq!(answer.command, ["sh", "-c", "cat"]);
+
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    let attach = Purpose::Attach {
+        cols: 80,
+        rows: 24,
+        fg: None,
+        bg: None,
+    };
+    write_frame(&mut stream, &hello(999, attach)).await.unwrap();
+    assert!(matches!(
+        read_frame(&mut stream).await.unwrap(),
+        Frame::HostHello(_)
+    ));
+    assert_eq!(
+        read_frame(&mut stream).await.unwrap(),
+        Frame::Refused(
+            "ENG-42's agent runs on, but was started by another version of linear-tui: \
+             stop it and start it again to show it here"
+                .into()
+        )
+    );
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.is_empty());
+
+    // The refused attach did not resize the agent.
+    let hello_now = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!((hello_now.cols, hello_now.rows), (100, 30));
+
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    write_frame(&mut stream, &hello(999, Purpose::Ask))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_frame(&mut stream).await.unwrap(),
+        Frame::HostHello(_)
+    ));
+    write_frame(&mut stream, &Frame::Stop).await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut rest))
+        .await
+        .expect("the host did not close the connection")
+        .unwrap();
+    assert!(rest.is_empty());
+    host.finish().unwrap();
+    assert!(!host.socket.exists());
+}
+
+/// Stopping ends the agent's children too.
+#[tokio::test(flavor = "current_thread")]
+async fn stopping_ends_the_agents_children_too() {
+    let host = start("host-children", "sleep 300 & echo $! > pidfile; wait");
+    let pidfile = host.scratch.join("pidfile");
+    let deadline = Instant::now() + PATIENCE;
+    let pid = loop {
+        if let Some(pid) = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+        {
+            break rustix::process::Pid::from_raw(pid).unwrap();
+        }
+        assert!(Instant::now() < deadline, "the stub wrote no pid");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(rustix::process::test_kill_process(pid).is_ok());
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the agent's child outlived the stop"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// An agent that ignores the hang-up is killed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_agent_that_ignores_the_hang_up_is_killed() {
+    let mut host = start_with(
+        "host-ignores",
+        "trap '' HUP; echo trapped; sleep 300",
+        |config| {
+            config.kill_after = Duration::from_millis(200);
+        },
+    );
+    // Stop only once the trap is set, so the hang-up is really ignored.
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror.until("the trap", |s| s.contains("trapped")).await;
+    let started = Instant::now();
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    host.finish().unwrap();
+}
+
+/// After the agent exits, its last screen is kept for the linger, then the host goes.
+#[tokio::test(flavor = "current_thread")]
+async fn the_last_screen_is_kept_for_the_linger() {
+    let mut host = start_with("host-linger", "printf bye", |config| {
+        config.linger = Duration::from_secs(3);
+    });
+    ask_until(&host.socket, "the exit", |h| h.status == AgentStatus::Done).await;
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror.until("bye", |s| s.contains("bye")).await;
+    host.finish().unwrap();
+    assert!(!host.socket.exists());
+    assert!(!host.scratch.join("state/agents/ENG-42.lock").exists());
+}
+
+/// An agent that rings the bell is waiting for you.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bell_makes_the_agent_wait_for_you() {
+    let host = start("host-bell", "printf '\\a'; cat");
+    ask_until(&host.socket, "the bell", |h| {
+        h.status == AgentStatus::Blocked
+    })
+    .await;
+}
+
+/// A client that sends garbage is dropped, and the host runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_sends_garbage_is_dropped() {
+    let host = start("host-garbage", "cat");
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    stream.write_all(b"\xff\xff\xff\xff").await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut rest))
+        .await
+        .expect("the host kept a client that sent garbage")
+        .unwrap();
+    assert!(rest.is_empty());
+    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+}
+
+/// The socket is private to the user.
+#[tokio::test(flavor = "current_thread")]
+async fn the_socket_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = start("host-private", "cat");
+    let mode = std::fs::metadata(&host.socket)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+// -------------------------------------------------------------- invariant
+
+/// Feed `bytes` to a host terminal up to `join`, attach a client there from
+/// a snapshot, then feed both the rest, in chunks of the sizes in `cuts`
+/// (cycled). Gives the host's terminal and the client's.
+pub(crate) fn mirror(bytes: &[u8], join: usize, cuts: &[usize]) -> (Terminal, Terminal) {
+    let mut sizes = cuts.iter().copied().cycle();
+    let mut chunks = |data: &[u8]| -> Vec<std::ops::Range<usize>> {
+        let mut ranges = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let end = (at + sizes.next().unwrap()).min(data.len());
+            ranges.push(at..end);
+            at = end;
+        }
+        ranges
+    };
+    let mut host = new_terminal().unwrap();
+    let (before, after) = bytes.split_at(join);
+    for range in chunks(before) {
+        feed(&mut host, &before[range]);
+    }
+    let snapshot = snapshot::encode(&host).unwrap();
+    let mut client = snapshot::Decoder::from_slice(&snapshot).decode().unwrap();
+    for range in chunks(after) {
+        feed(&mut host, &after[range.clone()]);
+        feed(&mut client, &after[range]);
+    }
+    (host, client)
+}
+
+fn piece() -> impl Strategy<Value = Vec<u8>> {
+    let text = prop_oneof![
+        "[a-z ]{1,12}".prop_map(String::into_bytes),
+        Just("日本語".as_bytes().to_vec()),
+        Just("😀👍🏽".as_bytes().to_vec()),
+        Just("e\u{301}".as_bytes().to_vec()),
+        Just(b"\r\n".to_vec()),
+        Just(b"\t".to_vec()),
+    ];
+    let sgr = prop_oneof![
+        Just(b"\x1b[0m".to_vec()),
+        Just(b"\x1b[1;31m".to_vec()),
+        (0u8..=255).prop_map(|n| format!("\x1b[38;5;{n}m").into_bytes()),
+        (any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(r, g, b)| format!("\x1b[48;2;{r};{g};{b}m").into_bytes()),
+    ];
+    let cursor = prop_oneof![
+        (1u8..40, 1u8..120).prop_map(|(r, c)| format!("\x1b[{r};{c}H").into_bytes()),
+        (1u8..10).prop_map(|n| format!("\x1b[{n}A").into_bytes()),
+        (1u8..10).prop_map(|n| format!("\x1b[{n}C").into_bytes()),
+        Just(b"\x1bD".to_vec()),
+        Just(b"\x1bM".to_vec()),
+        Just(b"\x1b7".to_vec()),
+        Just(b"\x1b8".to_vec()),
+    ];
+    let erase = prop_oneof![
+        Just(b"\x1b[2J".to_vec()),
+        Just(b"\x1b[K".to_vec()),
+        Just(b"\x1b[1J".to_vec()),
+    ];
+    let modes = prop_oneof![
+        Just(b"\x1b[?1049h".to_vec()),
+        Just(b"\x1b[?1049l".to_vec()),
+        Just(b"\x1b[?2026h".to_vec()),
+        Just(b"\x1b[?2026l".to_vec()),
+        (1u8..15, 15u8..30).prop_map(|(t, b)| format!("\x1b[{t};{b}r").into_bytes()),
+        Just(b"\x1b[r".to_vec()),
+    ];
+    let osc = prop_oneof![
+        "[a-z ]{0,20}".prop_map(|t| format!("\x1b]2;{t}\x07").into_bytes()),
+        "[a-z ]{0,20}".prop_map(|t| format!("\x1b]0;{t}\x1b\\").into_bytes()),
+        // Whole sequences stay within the continuation limit: a snapshot
+        // inside a longer one is refused (see the tests below).
+        "[a-z/]{0,40}".prop_map(|u| {
+            format!("\x1b]8;;https://x.y/{u}\x1b\\link\x1b]8;;\x1b\\").into_bytes()
+        }),
+    ];
+    prop_oneof![4 => text, 2 => sgr, 2 => cursor, 1 => erase, 1 => modes, 1 => osc]
+}
+
+/// A snapshot cannot be taken inside an escape sequence longer than the
+/// continuation the host keeps; once the sequence ends, it can.
+#[test]
+fn a_snapshot_inside_a_sequence_longer_than_the_continuation_fails() {
+    let mut term = new_terminal().unwrap();
+    feed(&mut term, b"\x1b]2;");
+    feed(&mut term, &[b'a'; CONTINUATION_MAX]);
+    assert!(snapshot::encode(&term).is_err());
+    feed(&mut term, b"\x07");
+    snapshot::encode(&term).unwrap();
+}
+
+/// An attach while the agent is inside an escape sequence too long to copy
+/// is refused, with words that say so, and the agent runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attach_inside_a_long_escape_sequence_is_refused() {
+    let title = "a".repeat(100);
+    let script = format!(
+        "printf '\\033]2;{title}'; while [ ! -e go ]; do sleep 0.05; done; printf '\\007'; cat"
+    );
+    let host = start("host-longseq", &script);
+    let deadline = Instant::now() + PATIENCE;
+    let refusal = loop {
+        // Until the host has read the unfinished title, attaching works.
+        match client::attach(&host.socket, 100, 30, None, None).await {
+            Ok(_) => assert!(Instant::now() < deadline, "no attach was refused"),
+            Err(error) => break format!("{error:#}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        refusal.contains("middle of an escape sequence"),
+        "{refusal}"
+    );
+    std::fs::write(host.scratch.join("go"), b"").unwrap();
+    let hello = ask_until(&host.socket, "the title", |h| h.title == title).await;
+    assert_ne!(hello.status, AgentStatus::Done);
+    Mirror::attach(&host.socket, 100, 30).await;
+}
+
+proptest! {
+    /// Whatever the agent prints and wherever an attacher joins, even inside
+    /// an escape sequence or a character, the attacher's screen equals the
+    /// host's.
+    #[test]
+    fn an_attacher_ends_with_the_hosts_screen(
+        pieces in prop::collection::vec(piece(), 1..200),
+        cuts in prop::collection::vec(1usize..64, 1..50),
+        join in any::<prop::sample::Index>(),
+    ) {
+        let bytes = pieces.concat();
+        let join = join.index(bytes.len() + 1);
+        let (host, client) = mirror(&bytes, join, &cuts);
+        prop_assert_eq!(screen(&host), screen(&client));
+        prop_assert_eq!(
+            (host.cursor_x().unwrap(), host.cursor_y().unwrap()),
+            (client.cursor_x().unwrap(), client.cursor_y().unwrap())
+        );
+        prop_assert_eq!(host.active_screen().unwrap(), client.active_screen().unwrap());
+    }
+}

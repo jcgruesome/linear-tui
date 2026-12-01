@@ -208,33 +208,9 @@ fn remove_if_present(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
     use super::*;
-
-    /// A scratch directory that removes itself, even when a test fails.
-    struct Scratch(PathBuf);
-
-    impl std::ops::Deref for Scratch {
-        type Target = PathBuf;
-        fn deref(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// A short directory under `/tmp`, so socket paths fit.
-    fn scratch(name: &str) -> Scratch {
-        let dir = PathBuf::from(format!("/tmp/lt-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
+    use crate::infra::agent_host::scratch::{Scratch, scratch};
 
     fn open(name: &str) -> (Agents, Scratch) {
         let state = scratch(name);
