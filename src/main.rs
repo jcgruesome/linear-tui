@@ -437,6 +437,24 @@ where
     Ok(runtime.app.should_quit)
 }
 
+/// Draw a frame, asking the terminal to show it only once it is complete
+/// (synchronized output, mode 2026), so a large redraw never shows half
+/// drawn. A terminal that does not know the mode ignores the request.
+fn draw_whole_frames(
+    runtime: &mut Runtime,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+) -> Result<()> {
+    use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+    if !runtime.will_draw() {
+        return Ok(());
+    }
+    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+    let drawn = runtime.draw(terminal);
+    // Ended even when drawing failed: a terminal left waiting shows nothing.
+    execute!(io::stdout(), EndSynchronizedUpdate)?;
+    drawn
+}
+
 /// The TUI in this terminal, until the user quits.
 async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Result<()> {
     let guard = TerminalGuard::enter()?;
@@ -448,7 +466,7 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
         runtime.app.external_editor = true;
         loop {
             runtime.send_queued(Instant::now());
-            runtime.draw(&mut terminal)?;
+            draw_whole_frames(runtime, &mut terminal)?;
             runtime.answer_waiting(Instant::now());
 
             // Drain completed requests without blocking.
