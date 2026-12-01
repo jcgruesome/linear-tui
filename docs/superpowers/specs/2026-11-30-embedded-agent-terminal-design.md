@@ -1,7 +1,7 @@
 # An agent's terminal inside linear-tui
 
-Status: approved 2026-11-30, then revised after a second review; the
-revision awaits approval. Issue: UPR-168.
+Status: approved 2026-12-01, after a second review. Issue: UPR-168.
+First plan: [the host and its commands](../plans/2026-12-01-agent-host.md).
 
 ## Intent
 
