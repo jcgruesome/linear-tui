@@ -112,7 +112,57 @@ My notes on what I am looking at in linear-tui (Engineering › Issues):
 Outside herdr the prompt is copied to the clipboard, to paste into whichever
 agent you use. Inside herdr it goes to the agent in the same workspace.
 
-## 6. In herdr
+## 6. You hand an issue to an agent
+
+`g` `h` on an issue, in the list or the detail view, starts a coding agent on
+it. linear-tui does not start the agent itself: it runs a command you set, and
+that command opens a terminal pane and starts the agent there, in its own
+checkout. Without a command, `g` `h` says which setting to add. From the
+command line it is `linear-tui issue handoff ENG-42 [--note <text>]`.
+
+```toml
+[agent]
+handoff = "path/to/cmux.sh"
+```
+
+The agent's first message names the issue and its URL, carries the notes you
+wrote about that issue in the order you wrote them, and says how to read more
+with `linear-tui`. Notes about other issues or about the whole view stay
+behind. The command gets the issue's details in environment variables; the
+variables, the 30 second limit, and what the command must do are in
+[configuration.md](configuration.md#agent), and a worked recipe for cmux is in
+[examples/handoff](../examples/handoff/README.md).
+
+Once the command has run, the issue is picked up:
+
+- An issue with no assignee is assigned to you; one assigned to someone else
+  stays theirs.
+- An issue in triage, the backlog, or not yet started moves to its team's first
+  started state; any other keeps its state.
+- The notes that went into the first message are cleared.
+
+These rules are judged against the issue as linear-tui holds it when the
+command has run; it is not read again from Linear first. If you moved to
+another list meanwhile, so linear-tui no longer holds the issue, nothing
+changes in Linear (the notes are still cleared, since the agent has them) and
+the status reads "ENG-42 handed off, but it is no longer on screen, so it was
+not assigned or started". Assign it and move it yourself if you want that.
+When the issue's team's states have not arrived yet (in My Issues or a view
+across teams, with a command that answers fast), the issue is assigned but
+keeps its state, and the status says so: "ENG-42: handed off (assigned to me,
+still Todo, as its team's states were not loaded yet); press s to set its
+state".
+
+If the command fails or does not answer in time, nothing changes in Linear and
+your notes stay. An issue an agent already works on (in herdr) is not handed
+off a second time: `g` `w` goes to that agent. A second `g` `h` while one
+hand-off is under way is refused ("A hand-off of ENG-42 is under way") until
+the first has answered. Switching workspace while a hand-off is under way
+does not stop it: the agent still starts, but linear-tui does not pick the
+issue up or say how the hand-off went. A `linear-tui --headless` instance
+holds the hand-off: it runs nothing and changes nothing.
+
+## 7. In herdr
 
 The [herdr plugin](herdr.md) puts linear-tui in a pane next to your agents, and
 adds what only a workspace manager can:

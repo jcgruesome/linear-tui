@@ -257,3 +257,60 @@ fn a_project_and_its_milestones_are_made_changed_and_deleted() {
     let gone = tui.cli(&["project", "show", &name]).unwrap_err();
     assert!(gone.contains("no project"), "{gone}");
 }
+
+/// A directory of the scenario's own, for what the hand-off command writes.
+fn handoff_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "linear-tui-e2e-handoff-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+    dir
+}
+
+/// Covers: agent::hand_off, agent::handed_off
+#[test]
+#[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
+fn handing_an_issue_off_runs_the_command_and_picks_it_up() {
+    let (account, seeded) = a();
+    let id = seeded.issue(FOR_HANDOFF);
+    let dir = handoff_dir("ran");
+    let command = format!(
+        "env | grep ^LINEAR_TUI_ > {dir}/env; cat \"$LINEAR_TUI_PROMPT_FILE\" > {dir}/prompt",
+        dir = dir.display()
+    );
+    let tui = Tui::start(&account, &format!("[agent]\nhandoff = {command:?}\n"));
+
+    let out = run(&tui, &["issue", "handoff", id]);
+    assert!(out.starts_with(&format!("{id}: handed off")), "{out}");
+    let env = std::fs::read_to_string(dir.join("env")).expect("the command ran");
+    assert!(env.contains(&format!("LINEAR_TUI_ISSUE={id}")), "{env}");
+    let prompt = std::fs::read_to_string(dir.join("prompt")).expect("the prompt was readable");
+    assert!(prompt.starts_with(&format!("Work on {id}: ")), "{prompt}");
+
+    let issue = tui.issue(id);
+    assert_eq!(issue["assignee"], seeded.viewer_name.as_str());
+    assert_eq!(issue["state"]["type"], "started");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Covers: agent::hand_off, agent::handed_off
+#[test]
+#[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
+fn a_hand_off_that_fails_leaves_the_issue_alone() {
+    let (account, seeded) = a();
+    let id = seeded.issue(FOR_FAILED_HANDOFF);
+    let tui = Tui::start(
+        &account,
+        "[agent]\nhandoff = 'echo \"no pane\" >&2; exit 3'\n",
+    );
+    let before = tui.issue(id);
+
+    let error = tui.cli(&["issue", "handoff", id]).unwrap_err();
+    assert!(error.contains("no pane"), "{error}");
+
+    let after = tui.issue(id);
+    assert!(after["assignee"].is_null(), "{after}");
+    assert_eq!(after["state"]["name"], before["state"]["name"]);
+}

@@ -163,8 +163,8 @@ herdr-only bindings follow `App::herdr`, which `main` sets from
 `HERDR_BIN_PATH`; tests build an `App` outside herdr unless they set it, so
 the environment they run in does not matter.
 
-The shell scripts of the plugins are checked with
-`shellcheck -x -P SCRIPTDIR herdr-plugin/*.sh agent-plugin/hooks/*.sh`, and the
+The shell scripts of the plugins and examples are checked with
+`shellcheck -x -P SCRIPTDIR herdr-plugin/*.sh agent-plugin/hooks/*.sh examples/handoff/*.sh`, and the
 agent plugin with `claude plugin validate .` and
 `claude plugin validate agent-plugin`.
 

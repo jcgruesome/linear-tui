@@ -198,6 +198,11 @@ pub struct App {
     pub agents: Vec<crate::core::entity::AgentLink>,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
+    /// The command that hands an issue off to a coding agent in this
+    /// workspace, if one is configured.
+    pub handoff: Option<String>,
+    /// The issue whose hand-off is under way: its command has not answered.
+    pub handing_off: Option<IssueId>,
     /// A snapshot being reopened, while it still has steps to take.
     restore: Option<restore::Restore>,
     /// The signed-in Linear workspaces, as the main loop read them.
@@ -225,6 +230,8 @@ impl App {
             external_editor: false,
             agents: Vec::new(),
             notes: Default::default(),
+            handoff: None,
+            handing_off: None,
             restore: None,
             workspaces: Vec::new(),
             switch_to: None,

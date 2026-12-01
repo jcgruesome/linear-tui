@@ -630,6 +630,21 @@ pub static BINDINGS: &[Binding] = &[
         )
         .on(ISSUE_SCREENS)
         .herdr_only(),
+    // Hand the issue to a coding agent, which the user's own command starts.
+    // Linear has no `g h`; it works outside herdr too, wherever a command is
+    // configured.
+    bind(&[plain('h')], &[GoTo], App::hand_off)
+        .help(
+            Section::Agent,
+            "g h",
+            "Hand the issue off to a coding agent",
+        )
+        .hint(0, "h", "hand off")
+        .command(
+            "Hand off to agent",
+            &["claude", "delegate", "start", "work"],
+        )
+        .on(ISSUE_SCREENS),
     // vim: gg
     bind(&[plain('g')], &[GoTo], first).hint(0, "g", "top"),
     // Destination jumps by number, a TUI shorthand for the sidebar. Linear has

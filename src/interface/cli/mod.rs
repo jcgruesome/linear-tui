@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{Instance, Organization};
+use crate::core::entity::{AgentLink, Instance, Organization};
 
 mod args;
 mod browse;
@@ -85,6 +85,13 @@ pub trait Host {
 
     /// Seconds since the Unix epoch, now.
     fn now(&self) -> u64;
+
+    /// The hand-off command configured for `cwd`, if any.
+    fn handoff_command(&self, cwd: &Path) -> Option<String>;
+
+    /// The coding agents known to work on issues: herdr's, inside herdr;
+    /// none anywhere else.
+    fn agents(&self) -> Vec<AgentLink>;
 }
 
 pub const USAGE: &str = "\
@@ -131,6 +138,8 @@ For agents and scripts (Markdown by default, --json for JSON):
   linear-tui issue comment edit <ID> <comment-id> <body> [--json]
   linear-tui issue comment delete <ID> <comment-id> [--json]
   linear-tui issue status <ID> <state> [--json]
+  linear-tui issue handoff <ID> [--note <text>] [--json]
+                                 Start a coding agent on an issue, then pick it up
   linear-tui project list (--team <key> | --view <name>)
   linear-tui project show <project>
   linear-tui project create --team <key>... --name <text> [--description <text>]

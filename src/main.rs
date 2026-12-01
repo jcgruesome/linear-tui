@@ -129,7 +129,7 @@ async fn main() -> Result<()> {
     });
 
     let client = LinearClient::new(auth.into_credentials(token_store.clone()));
-    let app = new_app(&config, &token_store, restored, open.as_deref());
+    let app = new_app(&config, &token_store, &origin, restored, open.as_deref());
     let workspace = origin.workspace.clone();
     let mut runtime = Runtime::new(app, client, origin.clone(), recorder);
 
@@ -230,6 +230,7 @@ fn reopen(
 fn new_app(
     config: &Config,
     token_store: &TokenStore,
+    origin: &entity::Origin,
     restored: Option<entity::snapshot::ViewSnapshot>,
     open: Option<&str>,
 ) -> App {
@@ -237,6 +238,9 @@ fn new_app(
     let mut app = App::new(config);
     // Inside herdr, the actions that hand work to its plugin are offered.
     app.herdr = herdr::available();
+    app.handoff = config
+        .handoff_command(&origin.workspace, &origin.cwd)
+        .map(String::from);
     app.workspaces = workspace_entries(token_store);
     if let Some(snapshot) = restored {
         tracing::info!(updated_at = %snapshot.updated_at, "restoring the last view");
@@ -310,7 +314,13 @@ impl Switcher {
                             .and_then(|s| reopen(s, origin, Some(&target)))
                     },
                 );
-                let app = new_app(&self.config, &self.token_store, restored, None);
+                let app = new_app(
+                    &self.config,
+                    &self.token_store,
+                    &self.origin,
+                    restored,
+                    None,
+                );
                 runtime.restart(app, client);
             }
             Err(e) => {

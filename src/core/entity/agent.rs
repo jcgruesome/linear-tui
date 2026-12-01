@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::IssueId;
+
 /// A herdr agent, and the issue it works on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AgentLink {
@@ -84,6 +86,26 @@ impl Handoff {
             Self::Focus { .. } => "Switched to the agent",
         }
     }
+}
+
+/// What starting a coding agent on an issue takes: the command the user
+/// configured, and what it is told about the issue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    /// The shell command that starts the agent.
+    pub command: String,
+    pub issue_id: IssueId,
+    /// `ENG-42`.
+    pub identifier: String,
+    pub title: String,
+    /// The issue's page on linear.app, or empty when Linear gave none.
+    pub url: String,
+    /// The branch name Linear suggests, or empty when it gave none.
+    pub branch: String,
+    /// The agent's first message.
+    pub prompt: String,
+    /// How many of the user's notes went into the prompt.
+    pub notes: usize,
 }
 
 #[cfg(test)]

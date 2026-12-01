@@ -23,10 +23,12 @@ group_by = "status"
 
 [agent]
 control = true                          # let agents work a running linear-tui
+# handoff = "path/to/cmux.sh"           # the command `g h` runs to start an agent
 
 # Always open on a team in one directory, instead of where you left off there.
 [workspaces."~/dev/storefront"]
 team = "WEB"
+# handoff = "path/to/cmux.sh"           # this directory's own hand-off command
 ```
 
 ## `[ui]`
@@ -56,6 +58,33 @@ for each theme.
 | Key | Default | |
 | --- | --- | --- |
 | `control` | `true` | Whether a running linear-tui takes commands from agents (`linear-tui tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `linear-tui --headless` needs it on. |
+| `handoff` | unset | The shell command that starts a coding agent on an issue: `g` `h`, or `linear-tui issue handoff` ([agents.md](agents.md)). Unset or blank, there is no hand-off. A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. |
+
+### The hand-off command
+
+linear-tui runs the command with `sh -c` in the repository's directory, and
+gives it the issue in these environment variables. Treat all of them as
+untrusted text: a title can contain quotes, `$(...)`, or newlines.
+
+| Variable | |
+| --- | --- |
+| `LINEAR_TUI_ISSUE` | The identifier, such as `ENG-42` |
+| `LINEAR_TUI_TITLE` | The title |
+| `LINEAR_TUI_URL` | The issue's linear.app URL |
+| `LINEAR_TUI_BRANCH` | The branch name Linear suggests |
+| `LINEAR_TUI_PROMPT_FILE` | Path of the agent's first message, a file only you can read |
+| `LINEAR_TUI_WORKSPACE` | The repository's path |
+
+The command should return once the agent is started, not when it finishes:
+linear-tui waits 30 seconds, then stops it and reports that whether a pane
+opened is unknown. Exit 0 only when an agent was started. On a non-zero exit
+the first line written to stderr is shown and nothing changes in Linear. Its
+stdout and stdin are discarded.
+
+Prompt files are written to `handoff/` in the state directory, named after the
+issue and the time. linear-tui deletes those older than a day each time it
+starts a hand-off; the command may delete its own sooner. A recipe for cmux is
+in [examples/handoff](../examples/handoff/README.md).
 
 ## `[auth]`
 
@@ -71,6 +100,7 @@ to, so one entry covers each worktree.
 | Key | |
 | --- | --- |
 | `team` | Always open on this team, by name or key. |
+| `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
 
 An entry here wins over the view remembered for that repository.
 
@@ -100,6 +130,7 @@ The record is a small JSON file per running instance under
 | `~/.config/linear-tui/debug.log` | The log |
 | `~/.local/state/linear-tui/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |
 | `~/.local/state/linear-tui/herdr/` | Hand-off files for the herdr plugin ([herdr.md](herdr.md)) |
+| `~/.local/state/linear-tui/handoff/` | The first messages of agents you handed an issue to, kept a day |
 
 On macOS the config directory is `~/Library/Application Support/linear-tui`
 and the state directory is the same one.

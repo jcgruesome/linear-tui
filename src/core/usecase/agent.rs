@@ -1,16 +1,20 @@
 //! Coding agents working on issues, as herdr's plugin reports them.
 //!
 //! [`agent_for`] says which agent works on an issue; [`jump`] brings its
-//! pane to the front.
+//! pane to the front. [`hand_off`] starts a new agent on an issue, and
+//! [`handed_off`] marks the issue picked up once it has started.
 
-use super::Refusal;
-use crate::core::entity::AgentLink;
+use super::{Refusal, issue, notes::HINT};
+use crate::core::entity::{AgentLink, IssueId, Launch, Notes, StateType, WorkflowState};
+use crate::core::store::Store;
 
-/// What the agent use cases ask of herdr.
+/// What the agent use cases ask of herdr, or of the user's own command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Bring an agent's pane to the front.
     Focus { pane: String },
+    /// Run the user's hand-off command, which starts an agent on an issue.
+    Launch(Launch),
 }
 
 /// **See which agent works on an issue.**
@@ -45,6 +49,189 @@ pub fn jump(agents: &[AgentLink], identifier: &str, herdr: bool) -> Result<Reque
     Ok(Request::Focus {
         pane: agent.pane.clone(),
     })
+}
+
+/// **Hand an issue off to a coding agent** (`g h`, or `linear-tui issue
+/// handoff`).
+///
+/// The user's own command starts the agent, in a new terminal pane and its
+/// own checkout; linear-tui only runs it, with the issue's identifier, title,
+/// URL, and branch. Without a configured command the user is told which
+/// setting to add. Until Linear has said who the user is, nothing is handed
+/// off, since the issue is to be assigned to them. An issue linear-tui does
+/// not hold cannot be handed off: there is nothing to tell the agent about
+/// it. An issue an agent already works on is not handed off a second time:
+/// the user is pointed to that agent instead.
+///
+/// The agent's first message names the issue and its URL, carries every note
+/// the user wrote about the issue in the order written, and says how to read
+/// more with linear-tui. Notes about other issues or about the view stay
+/// behind. Nothing changes yet, neither the issue nor the notes: that waits
+/// until the command has run ([`handed_off`]), so a hand-off that fails to
+/// start leaves everything as it was.
+pub fn hand_off(
+    store: &Store,
+    agents: &[AgentLink],
+    notes: &Notes,
+    issue_id: &IssueId,
+    command: Option<&str>,
+) -> Result<Request, Refusal> {
+    let command = command.ok_or(Refusal::NoHandoffCommand)?;
+    if store.viewer_id.is_none() {
+        return Err(Refusal::ViewerNotLoaded);
+    }
+    let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
+    if agent_for(agents, &issue.identifier).is_some() {
+        return Err(Refusal::AgentAlreadyOn(issue.identifier.clone()));
+    }
+    let url = issue.url.clone().unwrap_or_default();
+    let about: Vec<String> = notes
+        .about(&issue.identifier)
+        .map(|note| format!("- {}", note.body.replace('\n', "\n  ")))
+        .collect();
+    let mut prompt = format!("Work on {}: {}\n", issue.identifier, issue.title);
+    if !url.is_empty() {
+        prompt.push_str(&format!("{url}\n"));
+    }
+    prompt.push('\n');
+    if !about.is_empty() {
+        prompt.push_str(&format!("My notes:\n\n{}\n\n", about.join("\n")));
+    }
+    prompt.push_str(&format!(
+        "(`linear-tui issue show {}` has the description and the comments. {HINT})",
+        issue.identifier
+    ));
+    Ok(Request::Launch(Launch {
+        command: command.to_string(),
+        issue_id: issue_id.clone(),
+        identifier: issue.identifier.clone(),
+        title: issue.title.clone(),
+        url,
+        branch: issue.branch_name.clone().unwrap_or_default(),
+        prompt,
+        notes: about.len(),
+    }))
+}
+
+/// What [`handed_off`] did to the issue, and what it asks of Linear.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickedUp {
+    /// `ENG-42`.
+    pub identifier: String,
+    /// The changes to send to Linear, in order.
+    pub requests: Vec<super::Request>,
+    /// Whether the issue was assigned to the user.
+    pub assigned: bool,
+    /// The issue's state before, by name, or a dash when it had none.
+    pub from: String,
+    /// The issue's state after; the same name as `from` when it was kept.
+    pub to: String,
+    /// Whether the state was kept only because its team's states were not
+    /// known yet, though the issue had not started.
+    pub states_unknown: bool,
+}
+
+impl PickedUp {
+    /// The line that says what the hand-off did, the same in the TUI and on
+    /// the command line: `ENG-42: handed off (assigned to me, Todo → In
+    /// Progress)`.
+    pub fn summary(&self) -> String {
+        let mut what = Vec::new();
+        if self.assigned {
+            what.push("assigned to me".to_string());
+        }
+        if self.from != self.to {
+            what.push(format!("{} → {}", self.from, self.to));
+        }
+        if self.states_unknown {
+            what.push(format!(
+                "still {}, as its team's states were not loaded yet",
+                self.from
+            ));
+        }
+        match what.is_empty() {
+            true => format!("{}: handed off", self.identifier),
+            false => format!("{}: handed off ({})", self.identifier, what.join(", ")),
+        }
+    }
+}
+
+/// **A hand-off started.** The command ran, so the issue is picked up.
+///
+/// An issue with no assignee is assigned to the user; one assigned to
+/// someone else stays theirs. An issue in triage, the backlog, or not yet
+/// started moves to the first started state of its team's workflow; one
+/// already started, completed, or cancelled keeps its state, and so does
+/// one whose team's states are not known, which the caller is told so it
+/// can say how to finish. Both changes show at once and are asked of
+/// Linear. The notes that went into the prompt are cleared; any written
+/// since, and notes about anything else, stay.
+///
+/// What was done comes back as one value, the changes to send to Linear
+/// and the words that say what happened, so every caller reports it alike.
+///
+/// These rules are judged against the issue as linear-tui holds it when the
+/// command has run; it is not read again from Linear first. When linear-tui
+/// no longer holds the issue (the user moved to another list while the
+/// command ran), nothing in Linear is changed and the caller is told so;
+/// the notes that went along are still cleared, since the agent has them.
+pub fn handed_off(
+    store: &mut Store,
+    notes: &mut Notes,
+    launch: &Launch,
+) -> Result<PickedUp, Refusal> {
+    notes.remove_first_about(&launch.identifier, launch.notes);
+    let issue = store
+        .issue(&launch.issue_id)
+        .ok_or(Refusal::IssueNotLoaded)?;
+    let unassigned = issue.assignee.is_none();
+    let not_started = matches!(
+        issue.state.as_ref().and_then(|s| s.state_type),
+        Some(StateType::Triage | StateType::Backlog | StateType::Unstarted)
+    );
+    let from = state_name(issue.state.as_ref());
+    let states = store
+        .issue_team_id(issue, None)
+        .and_then(|team_id| store.team_contexts.get(team_id))
+        .map(|context| context.states.as_slice())
+        .filter(|states| !states.is_empty());
+    let started = states.and_then(|states| {
+        states
+            .iter()
+            .filter(|s| s.state_type == Some(StateType::Started))
+            .min_by(|a, b| match (a.position, b.position) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+            .cloned()
+    });
+    let states_unknown = not_started && states.is_none();
+    let mut requests = Vec::new();
+    let mut assigned = false;
+    if unassigned && let Ok(request) = issue::assign_to_me(store, &launch.issue_id) {
+        requests.push(request.into());
+        assigned = true;
+    }
+    let mut to = from.clone();
+    if not_started && let Some(state) = started {
+        to = state.name.clone();
+        requests.push(issue::set_status(store, &launch.issue_id, state).into());
+    }
+    Ok(PickedUp {
+        identifier: launch.identifier.clone(),
+        requests,
+        assigned,
+        from,
+        to,
+        states_unknown,
+    })
+}
+
+/// A state's name as a person reads it, or a dash for none.
+fn state_name(state: Option<&WorkflowState>) -> String {
+    state.map_or("—", |s| s.name.as_str()).to_string()
 }
 
 #[cfg(test)]
@@ -99,5 +286,473 @@ mod tests {
     #[test]
     fn jumping_needs_herdr() {
         assert_eq!(jump(&agents(), "ENG-42", false), Err(Refusal::NeedsHerdr));
+    }
+
+    // --------------------------------------------------------- hand off
+
+    use crate::core::entity::{
+        Issue, IssueId, Note, Notes, StateType, Subject, TeamId, User, UserId, WorkflowState,
+    };
+    use crate::core::store::{IssueSource, TeamContext};
+    use crate::core::usecase::{self, issue};
+
+    /// ENG-42, unassigned and in Todo, in a team whose states are Triage,
+    /// Todo, In Progress, In Review, and Done; the user is known.
+    fn store_with_eng_42() -> Store {
+        let issue: Issue = serde_json::from_str(
+            r#"{"id":"i42","identifier":"ENG-42","title":"Checkout fails on empty cart",
+                "url":"https://linear.app/acme/issue/ENG-42","branchName":"me/eng-42-checkout",
+                "team":{"id":"t"},
+                "state":{"id":"todo","name":"Todo","type":"unstarted","position":1}}"#,
+        )
+        .unwrap();
+        let states: Vec<WorkflowState> = serde_json::from_str(
+            r#"[{"id":"triage","name":"Triage","type":"triage","position":0},
+                {"id":"todo","name":"Todo","type":"unstarted","position":1},
+                {"id":"progress","name":"In Progress","type":"started","position":2},
+                {"id":"review","name":"In Review","type":"started","position":3},
+                {"id":"done","name":"Done","type":"completed","position":4}]"#,
+        )
+        .unwrap();
+        let me: User = serde_json::from_str(r#"{"id":"me","name":"Me"}"#).unwrap();
+        let mut store = Store::default();
+        store.issues[IssueSource::Team].items = vec![issue];
+        store.team_contexts.insert(
+            TeamId::from("t"),
+            TeamContext {
+                states,
+                members: vec![me],
+            },
+        );
+        store.viewer_id = Some(UserId::from("me"));
+        store
+    }
+
+    fn eng_42() -> IssueId {
+        IssueId::from("i42")
+    }
+
+    /// A note about `identifier`, or about the view when `None`.
+    fn note(identifier: Option<&str>, body: &str) -> Note {
+        Note {
+            about: identifier.map(|identifier| Subject {
+                identifier: identifier.into(),
+                title: "t".into(),
+            }),
+            body: body.into(),
+        }
+    }
+
+    fn notes(list: &[(Option<&str>, &str)]) -> Notes {
+        let mut notes = Notes::default();
+        for (identifier, body) in list {
+            notes.push(note(*identifier, body));
+        }
+        notes
+    }
+
+    /// The `Launch` handing ENG-42 off with the command `run` asks for.
+    fn launch(store: &Store, notes: &Notes) -> Launch {
+        match hand_off(store, &[], notes, &eng_42(), Some("run")) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    /// Handing off asks for the configured command to be run, with the
+    /// issue's identifier, title, URL, and branch.
+    #[test]
+    fn handing_off_asks_for_the_configured_command() {
+        let launch = launch(&store_with_eng_42(), &Notes::default());
+        assert_eq!(launch.command, "run");
+        assert_eq!(launch.issue_id, eng_42());
+        assert_eq!(launch.identifier, "ENG-42");
+        assert_eq!(launch.title, "Checkout fails on empty cart");
+        assert_eq!(launch.url, "https://linear.app/acme/issue/ENG-42");
+        assert_eq!(launch.branch, "me/eng-42-checkout");
+    }
+
+    /// With no command configured, the user is told which setting to add.
+    #[test]
+    fn handing_off_without_a_command_says_which_setting_to_add() {
+        let store = store_with_eng_42();
+        assert_eq!(
+            hand_off(&store, &[], &Notes::default(), &eng_42(), None),
+            Err(Refusal::NoHandoffCommand)
+        );
+    }
+
+    /// An issue an agent already works on is not handed off again; the user
+    /// is pointed to that agent.
+    #[test]
+    fn handing_off_an_issue_an_agent_works_on_points_to_that_agent() {
+        let store = store_with_eng_42();
+        let agents: Vec<AgentLink> = serde_json::from_str(
+            r#"[{"pane":"w1:p1","agent":"claude","status":"working","issue":"eng-42"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hand_off(&store, &agents, &Notes::default(), &eng_42(), Some("run")),
+            Err(Refusal::AgentAlreadyOn("ENG-42".into()))
+        );
+    }
+
+    /// Until Linear has said who the user is, nothing is handed off.
+    #[test]
+    fn handing_off_waits_until_the_user_is_known() {
+        let mut store = store_with_eng_42();
+        store.viewer_id = None;
+        assert_eq!(
+            hand_off(&store, &[], &Notes::default(), &eng_42(), Some("run")),
+            Err(Refusal::ViewerNotLoaded)
+        );
+    }
+
+    /// The prompt names the issue and carries every note about it, a note
+    /// of several lines kept inside its list item; notes about other issues
+    /// or the view stay behind.
+    #[test]
+    fn the_prompt_names_the_issue_and_carries_its_notes() {
+        let notes = notes(&[
+            (Some("ENG-7"), "unrelated"),
+            (
+                Some("eng-42"),
+                "reproduce with an expired coupon first\nthen fix",
+            ),
+            (None, "the view"),
+        ]);
+        let launch = launch(&store_with_eng_42(), &notes);
+        assert_eq!(
+            launch.prompt,
+            "Work on ENG-42: Checkout fails on empty cart\n\
+             https://linear.app/acme/issue/ENG-42\n\
+             \n\
+             My notes:\n\
+             \n\
+             - reproduce with an expired coupon first\n  then fix\n\
+             \n\
+             (`linear-tui issue show ENG-42` has the description and the comments. \
+             `linear-tui context` shows this view with the row under my cursor; \
+             `linear-tui issue show|comment|status <ID>` and \
+             `linear-tui issue create --team <key> --title <text>` act on Linear.)"
+        );
+        assert_eq!(launch.notes, 1);
+        assert!(!launch.prompt.contains("unrelated"));
+        assert!(!launch.prompt.contains("the view"));
+    }
+
+    /// Without notes about the issue, the prompt has no notes section.
+    #[test]
+    fn the_prompt_of_an_issue_without_notes_has_no_notes_section() {
+        let launch = launch(&store_with_eng_42(), &Notes::default());
+        assert_eq!(
+            launch.prompt,
+            format!(
+                "Work on ENG-42: Checkout fails on empty cart\n\
+                 https://linear.app/acme/issue/ENG-42\n\
+                 \n\
+                 (`linear-tui issue show ENG-42` has the description and the comments. {})",
+                crate::core::usecase::notes::HINT
+            )
+        );
+        assert_eq!(launch.notes, 0);
+    }
+
+    /// An issue Linear gave no branch or URL for is still handed off, with
+    /// both empty and no URL line in the prompt.
+    #[test]
+    fn an_issue_without_a_branch_or_url_still_hands_off() {
+        let mut store = store_with_eng_42();
+        store.patch_issue(&eng_42(), |i| {
+            i.branch_name = None;
+            i.url = None;
+        });
+        let launch = launch(&store, &Notes::default());
+        assert_eq!(launch.branch, "");
+        assert_eq!(launch.url, "");
+        assert!(launch.prompt.starts_with(
+            "Work on ENG-42: Checkout fails on empty cart\n\n(`linear-tui issue show ENG-42`"
+        ));
+    }
+
+    /// Asking for the command changes nothing: the issue and the notes stay
+    /// as they were until the command has run.
+    #[test]
+    fn handing_off_changes_nothing_by_itself() {
+        let store = store_with_eng_42();
+        let before = format!("{:?}", store.issue(&eng_42()));
+        let notes = notes(&[(Some("ENG-42"), "a")]);
+        launch(&store, &notes);
+        assert_eq!(format!("{:?}", store.issue(&eng_42())), before);
+        assert_eq!(notes.len(), 1);
+    }
+
+    /// What `handed_off` did, after handing ENG-42 off in `store`.
+    fn picked_up(store: &mut Store, notes: &mut Notes) -> PickedUp {
+        let launch = launch(store, notes);
+        handed_off(store, notes, &launch).unwrap()
+    }
+
+    /// The requests `handed_off` returns, after handing ENG-42 off in `store`.
+    fn hand_off_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
+        picked_up(store, notes).requests
+    }
+
+    /// Once the command has run, the issue is assigned to the user and moves
+    /// to In Progress, at once and in Linear.
+    #[test]
+    fn a_handed_off_issue_is_assigned_to_me_and_started() {
+        let mut store = store_with_eng_42();
+        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        assert_eq!(
+            requests,
+            vec![
+                issue::Request::SetAssignee {
+                    issue_id: eng_42(),
+                    assignee_id: Some("me".into())
+                }
+                .into(),
+                issue::Request::SetStatus {
+                    issue_id: eng_42(),
+                    state_id: "progress".into()
+                }
+                .into(),
+            ]
+        );
+        let issue = store.issue(&eng_42()).unwrap();
+        assert_eq!(issue.assignee.as_ref().unwrap().name, "Me");
+        assert_eq!(issue.state.as_ref().unwrap().name, "In Progress");
+    }
+
+    /// The issue moves to the started state that comes first in its team's
+    /// workflow.
+    #[test]
+    fn the_first_started_state_is_the_one_it_moves_to() {
+        let mut store = store_with_eng_42();
+        let states = &mut store
+            .team_contexts
+            .get_mut(&TeamId::from("t"))
+            .unwrap()
+            .states;
+        states
+            .iter_mut()
+            .find(|s| s.name == "In Review")
+            .unwrap()
+            .position = Some(1.5);
+        hand_off_and_start(&mut store, &mut Notes::default());
+        let issue = store.issue(&eng_42()).unwrap();
+        assert_eq!(issue.state.as_ref().unwrap().name, "In Review");
+    }
+
+    /// An issue assigned to someone else stays theirs.
+    #[test]
+    fn an_issue_assigned_to_someone_else_stays_theirs() {
+        let mut store = store_with_eng_42();
+        let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
+        store.patch_issue(&eng_42(), |i| i.assignee = Some(them.clone()));
+        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        assert!(!requests.iter().any(|r| matches!(
+            r,
+            usecase::Request::Issue(issue::Request::SetAssignee { .. })
+        )));
+        let issue = store.issue(&eng_42()).unwrap();
+        assert_eq!(issue.assignee.as_ref().unwrap().name, "Them");
+    }
+
+    /// An issue already started, completed, or cancelled keeps its state.
+    #[test]
+    fn an_issue_already_under_way_keeps_its_state() {
+        for state_type in [
+            StateType::Started,
+            StateType::Completed,
+            StateType::Cancelled,
+        ] {
+            let mut store = store_with_eng_42();
+            store.patch_issue(&eng_42(), |i| {
+                i.state.as_mut().unwrap().state_type = Some(state_type)
+            });
+            let requests = hand_off_and_start(&mut store, &mut Notes::default());
+            assert!(
+                !requests.iter().any(|r| matches!(
+                    r,
+                    usecase::Request::Issue(issue::Request::SetStatus { .. })
+                )),
+                "{state_type:?}"
+            );
+            let issue = store.issue(&eng_42()).unwrap();
+            assert_eq!(issue.state.as_ref().unwrap().name, "Todo");
+        }
+    }
+
+    /// What was done comes back as one value: assigned, the state moved
+    /// from and to, and the words that say so.
+    #[test]
+    fn what_a_hand_off_did_comes_back_as_one_value() {
+        let mut store = store_with_eng_42();
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.assigned);
+        assert_eq!(
+            (done.from.as_str(), done.to.as_str()),
+            ("Todo", "In Progress")
+        );
+        assert!(!done.states_unknown);
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off (assigned to me, Todo → In Progress)"
+        );
+    }
+
+    /// An issue already assigned and under way is handed off with nothing
+    /// changed, and the words say only that.
+    #[test]
+    fn a_hand_off_that_changed_nothing_says_only_handed_off() {
+        let mut store = store_with_eng_42();
+        let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
+        store.patch_issue(&eng_42(), |i| {
+            i.assignee = Some(them.clone());
+            i.state.as_mut().unwrap().state_type = Some(StateType::Started);
+        });
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.requests.is_empty());
+        assert_eq!(done.from, done.to);
+        assert_eq!(done.summary(), "ENG-42: handed off");
+    }
+
+    /// When the issue's team's states are not known, the issue keeps its
+    /// state, and is still assigned.
+    #[test]
+    fn an_issue_whose_teams_states_are_unknown_keeps_its_state() {
+        let mut store = store_with_eng_42();
+        let members = store
+            .team_contexts
+            .remove(&TeamId::from("t"))
+            .unwrap()
+            .members;
+        store.team_contexts.insert(
+            TeamId::from("other"),
+            TeamContext {
+                states: Vec::new(),
+                members,
+            },
+        );
+        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        assert_eq!(
+            requests,
+            vec![
+                issue::Request::SetAssignee {
+                    issue_id: eng_42(),
+                    assignee_id: Some("me".into())
+                }
+                .into()
+            ]
+        );
+    }
+
+    /// When the state was kept only because the team's states are not
+    /// known, the caller is told so, in the words too.
+    #[test]
+    fn a_state_kept_for_want_of_the_teams_states_is_reported() {
+        let mut store = store_with_eng_42();
+        store.team_contexts.clear();
+        let done = picked_up(&mut store, &mut Notes::default());
+        assert!(done.states_unknown);
+        assert_eq!(done.from, "Todo");
+        assert_eq!(done.to, "Todo");
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off (assigned to me, still Todo, as its team's states were \
+             not loaded yet)"
+        );
+    }
+
+    /// An issue already under way that keeps its state is not reported as
+    /// waiting for its team's states, known or not.
+    #[test]
+    fn a_started_issue_is_not_reported_as_waiting_for_states() {
+        let mut store = store_with_eng_42();
+        store.team_contexts.clear();
+        store.patch_issue(&eng_42(), |i| {
+            i.state.as_mut().unwrap().state_type = Some(StateType::Started)
+        });
+        assert!(!picked_up(&mut store, &mut Notes::default()).states_unknown);
+    }
+
+    /// Only the notes that went into the prompt are cleared; notes about
+    /// other issues, the view, and one written since stay.
+    #[test]
+    fn only_the_notes_that_went_along_are_cleared() {
+        let mut store = store_with_eng_42();
+        let mut notes = notes(&[
+            (Some("ENG-42"), "a"),
+            (Some("ENG-7"), "b"),
+            (None, "c"),
+            (Some("ENG-42"), "d"),
+        ]);
+        let launch = Launch {
+            notes: 1,
+            ..launch(&store, &notes)
+        };
+        handed_off(&mut store, &mut notes, &launch).unwrap();
+        let left: Vec<&str> = notes.iter().map(|n| n.body.as_str()).collect();
+        assert_eq!(left, ["b", "c", "d"]);
+    }
+
+    /// An issue linear-tui does not hold is not handed off.
+    #[test]
+    fn handing_off_an_issue_not_loaded_is_refused() {
+        let store = store_with_eng_42();
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &IssueId::from("elsewhere"),
+                Some("run")
+            ),
+            Err(Refusal::IssueNotLoaded)
+        );
+    }
+
+    /// When linear-tui no longer holds the issue once the command has run,
+    /// nothing in Linear changes and the caller is told; the notes that went
+    /// along are cleared all the same.
+    #[test]
+    fn an_issue_no_longer_held_is_left_alone_and_the_caller_told() {
+        let mut store = store_with_eng_42();
+        let mut notes = notes(&[(Some("ENG-42"), "a")]);
+        let launch = launch(&store, &notes);
+        store.issues[IssueSource::Team].items.clear();
+        assert_eq!(
+            handed_off(&mut store, &mut notes, &launch),
+            Err(Refusal::IssueNotLoaded)
+        );
+        assert!(notes.is_empty());
+    }
+
+    /// Two notes about the issue both go into the prompt, in the order
+    /// written.
+    #[test]
+    fn the_prompt_carries_every_note_about_the_issue() {
+        let notes = notes(&[
+            (Some("ENG-42"), "reproduce with an expired coupon first"),
+            (Some("ENG-42"), "check the webhook too"),
+        ]);
+        let launch = launch(&store_with_eng_42(), &notes);
+        assert_eq!(
+            launch.prompt,
+            "Work on ENG-42: Checkout fails on empty cart\n\
+             https://linear.app/acme/issue/ENG-42\n\
+             \n\
+             My notes:\n\
+             \n\
+             - reproduce with an expired coupon first\n\
+             - check the webhook too\n\
+             \n\
+             (`linear-tui issue show ENG-42` has the description and the comments. \
+             `linear-tui context` shows this view with the row under my cursor; \
+             `linear-tui issue show|comment|status <ID>` and \
+             `linear-tui issue create --team <key> --title <text>` act on Linear.)"
+        );
+        assert_eq!(launch.notes, 2);
     }
 }

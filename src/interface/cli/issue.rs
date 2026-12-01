@@ -1,5 +1,5 @@
 //! `linear-tui issue list / search / show / create / update / comment /
-//! status`.
+//! status / handoff`.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use super::args::{Args, text_or_stdin};
 use super::resolve;
 use super::{Host, Linear};
+use crate::core::entity::{AgentLink, IssueId, ProjectId, User, UserId, WorkflowState};
 use crate::core::entity::{Comment, Issue, IssueFilter, Milestone, Page, Preset, Priority};
-use crate::core::entity::{IssueId, ProjectId, User, UserId, WorkflowState};
+use crate::core::entity::{Notes, Subject};
 use crate::core::message::Message;
 use crate::core::store::IssueSource;
 use crate::core::store::Store;
@@ -17,7 +18,7 @@ use crate::core::usecase::issue::Edit;
 
 pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: linear-tui issue <list|search|show|create|update|comment|status> …");
+        bail!("Usage: linear-tui issue <list|search|show|create|update|comment|status|handoff> …");
     };
     let linear = host.linear().await?;
     let out = match command.as_str() {
@@ -28,6 +29,10 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         "update" => update(&linear, rest, host.now()).await?,
         "comment" => comment(&linear, rest).await?,
         "status" => status(&linear, rest).await?,
+        "handoff" => {
+            let command = host.handoff_command(&std::env::current_dir()?);
+            handoff(&linear, rest, command, host.agents()).await?
+        }
         other => bail!("unknown command: issue {other}"),
     };
     println!("{}", out.trim_end());
@@ -711,6 +716,101 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
     ))
 }
 
+const HANDOFF_USAGE: &str = "linear-tui issue handoff <ID> [--note <text>]";
+
+/// `issue handoff`: start a coding agent on an issue with the command
+/// configured for this directory, then assign the issue to me and start it.
+/// A `--note` stands in for the notes a person writes in the TUI.
+///
+/// Covers: agent::hand_off, agent::handed_off
+async fn handoff(
+    linear: &impl Linear,
+    args: &[String],
+    command: Option<String>,
+    agents: Vec<AgentLink>,
+) -> Result<String> {
+    let args = Args::parse(args, &["json"], &["note"])?;
+    let [key] = args.positionals::<1>(HANDOFF_USAGE)?;
+    let note = args.value("note").map(text_or_stdin).transpose()?;
+    // Asked before Linear is, so a missing setting costs no round trip.
+    let command = command.ok_or(usecase::Refusal::NoHandoffCommand)?;
+    let issue = fetch(linear, key).await?;
+    let viewer_id = viewer(linear).await?;
+    let team_id = issue
+        .team
+        .as_ref()
+        .map(|t| t.id.clone())
+        .with_context(|| format!("Linear did not say which team {} is in", issue.identifier))?;
+    let Message::TeamContext {
+        states, members, ..
+    } = linear
+        .run(usecase::team::Request::Context {
+            team_id: team_id.clone(),
+        })
+        .await?
+    else {
+        bail!("unexpected answer to a team request");
+    };
+    let mut store = Store {
+        current_issue: Some(issue.clone()),
+        viewer_id: Some(viewer_id),
+        ..Store::default()
+    };
+    usecase::team::context_arrived(&mut store, team_id, states, members);
+    let mut notes = Notes::default();
+    if let Some(note) = note {
+        let about = Subject {
+            identifier: issue.identifier.clone(),
+            title: issue.title.clone(),
+        };
+        usecase::notes::add(&mut notes, Some(about), &note);
+    }
+    let request = usecase::agent::hand_off(&store, &agents, &notes, &issue.id, Some(&command))?;
+    let answer = linear
+        .run(request)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}. Linear was not changed."))?;
+    let Message::HandedOff(launch) = answer else {
+        bail!("unexpected answer to a hand-off");
+    };
+    let done = usecase::agent::handed_off(&mut store, &mut notes, &launch)?;
+    // The agent is running whatever Linear says now, so every change is
+    // tried, and a failure says so: a caller that retried would start a
+    // second agent.
+    let mut missed = Vec::new();
+    for change in done.requests.iter().cloned() {
+        let what = match &change {
+            usecase::Request::Issue(usecase::issue::Request::SetAssignee { .. }) => {
+                "assigning it to me".to_string()
+            }
+            usecase::Request::Issue(usecase::issue::Request::SetStatus { .. }) => {
+                format!("moving it from {} to {}", done.from, done.to)
+            }
+            _ => "another change".to_string(),
+        };
+        if let Err(error) = linear.run(change).await {
+            missed.push(format!("{what} did not land ({error})"));
+        }
+    }
+    if !missed.is_empty() {
+        bail!(
+            "{} was handed off and the agent is running, but {}. Do not hand it off again.",
+            issue.identifier,
+            missed.join(", and ")
+        );
+    }
+    Ok(output(
+        &args,
+        done.summary(),
+        json!({
+            "issue": issue.identifier,
+            "assigned": done.assigned,
+            "from": done.from,
+            "to": done.to,
+        }),
+    ))
+}
+
 /// An issue by identifier or URL, with its comments.
 pub(super) async fn fetch(linear: &impl Linear, key: &str) -> Result<Issue> {
     let issue_id = IssueId::new(issue_key(key)?);
@@ -938,6 +1038,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::core::entity::{AgentLink, Launch};
     use crate::core::usecase::Request;
 
     fn fixture_issue() -> Issue {
@@ -1009,6 +1110,10 @@ mod tests {
     #[derive(Default)]
     struct FakeLinear {
         sent: RefCell<Vec<Request>>,
+        /// Whether the hand-off command fails, as one with no pane to open would.
+        launch_fails: bool,
+        /// Whether Linear refuses to assign an issue.
+        assign_fails: bool,
     }
 
     impl Linear for FakeLinear {
@@ -1037,8 +1142,9 @@ mod tests {
                     Message::TeamContext {
                         team_id,
                         states: serde_json::from_value(json!([
-                            { "id": "web-todo", "name": "Todo", "type": "unstarted" },
-                            { "id": "web-done", "name": "Done", "type": "completed" }
+                            { "id": "web-todo", "name": "Todo", "type": "unstarted", "position": 1 },
+                            { "id": "web-doing", "name": "In Progress", "type": "started", "position": 2 },
+                            { "id": "web-done", "name": "Done", "type": "completed", "position": 3 }
                         ]))
                         .unwrap(),
                         members: serde_json::from_value(json!([
@@ -1076,8 +1182,22 @@ mod tests {
                         .unwrap(),
                     ),
                 },
+                Request::Agent(usecase::agent::Request::Launch(launch)) if !self.launch_fails => {
+                    Message::HandedOff(Box::new(launch))
+                }
+                Request::Agent(usecase::agent::Request::Launch(launch)) => Message::Failed {
+                    request: Box::new(usecase::agent::Request::Launch(launch).into()),
+                    error: "no pane".into(),
+                },
+                Request::Issue(usecase::issue::Request::SetAssignee { .. }) if self.assign_fails => {
+                    Message::Failed {
+                        request: Box::new(request),
+                        error: "refused".into(),
+                    }
+                }
                 Request::Issue(
                     usecase::issue::Request::SetStatus { .. }
+                    | usecase::issue::Request::SetAssignee { .. }
                     | usecase::issue::Request::Update { .. }
                     | usecase::issue::Request::EditComment { .. }
                     | usecase::issue::Request::DeleteComment { .. },
@@ -1289,5 +1409,181 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Failed to load teams: not in this test");
+    }
+
+    // --------------------------------------------------------- handoff
+
+    /// The hand-off command, if one was asked for.
+    fn launched(linear: &FakeLinear) -> Option<Launch> {
+        linear.sent.borrow().iter().find_map(|r| match r {
+            Request::Agent(usecase::agent::Request::Launch(launch)) => Some(launch.clone()),
+            _ => None,
+        })
+    }
+
+    /// What was sent that acts, in order: a launch, or a change to the issue.
+    fn acts(linear: &FakeLinear) -> Vec<Request> {
+        linear
+            .sent
+            .borrow()
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Agent(_)
+                        | Request::Issue(
+                            usecase::issue::Request::SetAssignee { .. }
+                                | usecase::issue::Request::SetStatus { .. }
+                        )
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A hand-off runs the command first, then assigns the issue to me and
+    /// moves it to a started state, and says so.
+    #[tokio::test]
+    async fn handoff_launches_then_assigns_and_starts_the_issue() {
+        let linear = FakeLinear::default();
+        let out = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "WEB-7: handed off (assigned to me, Todo → In Progress)"
+        );
+        let acts = acts(&linear);
+        let Request::Agent(usecase::agent::Request::Launch(launch)) = &acts[0] else {
+            panic!("the command runs first: {acts:?}");
+        };
+        assert_eq!(launch.command, "run");
+        assert_eq!(
+            acts[1..],
+            [
+                Request::Issue(usecase::issue::Request::SetAssignee {
+                    issue_id: IssueId::new("i1"),
+                    assignee_id: Some("me".into()),
+                }),
+                Request::Issue(usecase::issue::Request::SetStatus {
+                    issue_id: IssueId::new("i1"),
+                    state_id: "web-doing".into(),
+                }),
+            ]
+        );
+    }
+
+    /// A note given with `--note` goes into the agent's first message.
+    #[tokio::test]
+    async fn handoff_carries_a_note_given_on_the_command_line() {
+        let linear = FakeLinear::default();
+        handoff(
+            &linear,
+            &args(&["web-7", "--note", "start with the coupon"]),
+            Some("run".into()),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let launch = launched(&linear).unwrap();
+        assert!(
+            launch.prompt.contains("- start with the coupon"),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    /// With no command configured, the user is told which setting to add,
+    /// and nothing is run or changed.
+    #[tokio::test]
+    async fn handoff_without_a_command_fails_and_sends_nothing() {
+        let linear = FakeLinear::default();
+        let err = handoff(&linear, &args(&["web-7"]), None, Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            usecase::Refusal::NoHandoffCommand.to_string()
+        );
+        assert!(linear.sent.borrow().is_empty());
+    }
+
+    /// A command that fails leaves the issue as it was, and says why.
+    #[tokio::test]
+    async fn handoff_that_fails_to_launch_changes_nothing() {
+        let linear = FakeLinear {
+            launch_fails: true,
+            ..FakeLinear::default()
+        };
+        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Failed to hand off: no pane. Linear was not changed."
+        );
+        assert!(matches!(acts(&linear)[..], [Request::Agent(_)]));
+    }
+
+    /// A change Linear refuses after the command ran does not stop the
+    /// others, and the error says the agent is running and what did not land.
+    #[tokio::test]
+    async fn handoff_tries_every_change_and_says_the_agent_is_running() {
+        let linear = FakeLinear {
+            assign_fails: true,
+            ..FakeLinear::default()
+        };
+        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "WEB-7 was handed off and the agent is running, but assigning it to me did not \
+             land (Failed to update assignee: refused). Do not hand it off again."
+        );
+        assert!(
+            acts(&linear).contains(&Request::Issue(usecase::issue::Request::SetStatus {
+                issue_id: IssueId::new("i1"),
+                state_id: "web-doing".into(),
+            }))
+        );
+    }
+
+    /// In `--json`, the hand-off says whether it assigned the issue and the
+    /// state it moved from and to.
+    #[tokio::test]
+    async fn handoff_json_says_what_it_did() {
+        let linear = FakeLinear::default();
+        let out = handoff(
+            &linear,
+            &args(&["web-7", "--json"]),
+            Some("run".into()),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let json: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            json,
+            json!({ "issue": "WEB-7", "assigned": true, "from": "Todo", "to": "In Progress" })
+        );
+    }
+
+    /// An issue an agent already works on is not handed off again.
+    #[tokio::test]
+    async fn handoff_refuses_an_issue_an_agent_works_on() {
+        let linear = FakeLinear::default();
+        let agents: Vec<AgentLink> = serde_json::from_value(json!([
+            { "pane": "w1:p1", "agent": "claude", "status": "working", "issue": "WEB-7" }
+        ]))
+        .unwrap();
+        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), agents)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            usecase::Refusal::AgentAlreadyOn("WEB-7".into()).to_string()
+        );
+        assert!(acts(&linear).is_empty());
     }
 }

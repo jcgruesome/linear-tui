@@ -36,6 +36,25 @@ impl Notes {
         self.0.iter()
     }
 
+    /// The notes about the issue `identifier` (in any case), oldest first.
+    pub fn about(&self, identifier: &str) -> impl Iterator<Item = &Note> {
+        self.0.iter().filter(move |note| is_about(note, identifier))
+    }
+
+    /// Drop the oldest `count` notes about the issue `identifier`, leaving
+    /// every other note in its place.
+    pub fn remove_first_about(&mut self, identifier: &str, count: usize) {
+        let mut left = count;
+        self.0.retain(|note| {
+            if left > 0 && is_about(note, identifier) {
+                left -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn push(&mut self, note: Note) {
         self.0.push(note);
     }
@@ -43,4 +62,10 @@ impl Notes {
     pub fn clear(&mut self) {
         self.0.clear();
     }
+}
+
+fn is_about(note: &Note, identifier: &str) -> bool {
+    note.about
+        .as_ref()
+        .is_some_and(|subject| subject.identifier.eq_ignore_ascii_case(identifier))
 }

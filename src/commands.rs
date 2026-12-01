@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::Config;
-use crate::core::entity::{Instance, Organization};
+use crate::core::entity::{AgentLink, Instance, Organization};
 use crate::core::message::Message;
 use crate::core::usecase::Request;
 use crate::infra::disk::snapshot::{self, Shelf};
-use crate::infra::dispatch;
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
+use crate::infra::{dispatch, herdr};
 use crate::interface::cli::{self, Host, Linear, USAGE};
 
 /// Run the subcommand `args` names.
@@ -79,6 +79,26 @@ impl Host for Infra {
 
     fn now(&self) -> u64 {
         snapshot::unix_now()
+    }
+
+    fn handoff_command(&self, cwd: &Path) -> Option<String> {
+        // A config file that cannot be read has already failed `linear()`.
+        let config = Config::load().ok()?;
+        config
+            .handoff_command(&snapshot::workspace_of(cwd), cwd)
+            .map(String::from)
+    }
+
+    fn agents(&self) -> Vec<AgentLink> {
+        if !herdr::available() {
+            return Vec::new();
+        }
+        // No file, or one that cannot be read, means no agents are known.
+        herdr::agents_file()
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| herdr::parse_agents(&text).ok())
+            .unwrap_or_default()
     }
 }
 
