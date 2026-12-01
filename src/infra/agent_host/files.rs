@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -64,10 +64,9 @@ impl Agents {
     pub fn claim(&self, identifier: &str) -> Result<Option<Claim>> {
         let socket = self.socket(identifier)?;
         let lock = self.lock(identifier)?;
-        let file = open_lock(&lock)?;
-        if !try_lock(&file, &lock)? {
+        let Some(file) = lock_current(&lock)? else {
             return Ok(None);
-        }
+        };
         Ok(Some(Claim {
             _file: file,
             socket,
@@ -101,10 +100,9 @@ impl Agents {
     pub fn clear_if_dead(&self, identifier: &str) -> Result<bool> {
         let socket = self.socket(identifier)?;
         let lock = self.lock(identifier)?;
-        let file = open_lock(&lock)?;
-        if !try_lock(&file, &lock)? {
+        let Some(file) = lock_current(&lock)? else {
             return Ok(false);
-        }
+        };
         // The lock is ours until `file` closes, so no host can start meanwhile.
         remove_if_present(&socket)?;
         remove_if_present(&lock)?;
@@ -138,6 +136,40 @@ impl Drop for Claim {
                 tracing::warn!("{error:#}");
             }
         }
+    }
+}
+
+/// Most times `lock_current` reopens a lock file that was removed under it.
+const LOCK_ATTEMPTS: usize = 16;
+
+/// Open and lock the file at `path`. `None` when a host holds it. A lock on
+/// a file that was removed meanwhile is on nothing anyone else opens, so it
+/// is dropped and the path opened again.
+fn lock_current(path: &Path) -> Result<Option<File>> {
+    for _ in 0..LOCK_ATTEMPTS {
+        let file = open_lock(path)?;
+        if !try_lock(&file, path)? {
+            return Ok(None);
+        }
+        if is_current(&file, path)? {
+            return Ok(Some(file));
+        }
+    }
+    bail!(
+        "{} was removed and recreated {LOCK_ATTEMPTS} times while locking it",
+        path.display()
+    )
+}
+
+/// Whether `path` still names the file that `file` has open.
+fn is_current(file: &File, path: &Path) -> Result<bool> {
+    let held = file
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    match fs::metadata(path) {
+        Ok(named) => Ok(named.dev() == held.dev() && named.ino() == held.ino()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
     }
 }
 
@@ -180,15 +212,31 @@ mod tests {
 
     use super::*;
 
+    /// A scratch directory that removes itself, even when a test fails.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A short directory under `/tmp`, so socket paths fit.
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> Scratch {
         let dir = PathBuf::from(format!("/tmp/lt-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        Scratch(dir)
     }
 
-    fn open(name: &str) -> (Agents, PathBuf) {
+    fn open(name: &str) -> (Agents, Scratch) {
         let state = scratch(name);
         (Agents::open(&state).unwrap(), state)
     }
@@ -218,19 +266,13 @@ mod tests {
     /// A path too long for a socket is refused, with words that say so.
     #[test]
     fn a_path_too_long_for_a_socket_is_refused() {
-        let state = PathBuf::from(format!(
-            "/tmp/lt-{}-long-{}",
-            std::process::id(),
-            "x".repeat(100)
-        ));
-        std::fs::create_dir_all(&state).unwrap();
+        let state = scratch(&format!("long-{}", "x".repeat(100)));
         let agents = Agents::open(&state).unwrap();
         let err = agents.socket("ENG-1").unwrap_err();
         assert!(
             format!("{err:#}").contains("too long for a Unix socket"),
             "{err:#}"
         );
-        std::fs::remove_dir_all(&state).unwrap();
     }
 
     /// Identifiers are folded to upper case in the file names.
@@ -305,5 +347,19 @@ mod tests {
         let mut found = agents.sockets().unwrap();
         found.sort();
         assert_eq!(found, ["ENG-10", "ENG-2"]);
+    }
+
+    /// A lock taken on a file that was removed meanwhile does not count.
+    #[test]
+    fn a_lock_on_a_removed_file_does_not_count() {
+        let state = scratch("removed");
+        let path = state.join("ENG-1.lock");
+        let stale = open_lock(&path).unwrap();
+        assert!(is_current(&stale, &path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_current(&stale, &path).unwrap());
+        let fresh = open_lock(&path).unwrap();
+        assert!(!is_current(&stale, &path).unwrap());
+        assert!(is_current(&fresh, &path).unwrap());
     }
 }
