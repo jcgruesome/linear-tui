@@ -400,8 +400,9 @@ fn hint(key: &str, what: &str, th: &Theme) -> Vec<Span<'static>> {
     ]
 }
 
-/// The bottom line: the search prompt while searching, the latest status
-/// message if there is one, otherwise the keys that matter on this screen.
+/// The bottom line: the search prompt while searching, what can follow a
+/// half-typed chord, the latest status message if there is one, otherwise
+/// the keys that matter on this screen.
 fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let th = &app.theme;
     if app.view.input_mode == InputMode::Search {
@@ -418,16 +419,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
-    if let Some(msg) = &app.view.status_message {
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                format!(" {msg}"),
-                Style::default().fg(th.warning),
-            )),
-            area,
-        );
-        return;
-    }
+    // A half-typed chord shows what can follow it, even over a status.
     if let Some(chord) = app.view.pending_chord {
         let mut spans = vec![Span::styled(
             format!(" {chord} \u{2026} "),
@@ -439,8 +431,25 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
+    if let Some(msg) = &app.view.status_message {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {msg}"),
+                Style::default().fg(th.warning),
+            )),
+            area,
+        );
+        return;
+    }
 
     let mut spans: Vec<Span> = Vec::new();
+    // A hand-off under way stays in view until its command has answered.
+    if let Some(issue) = app.handing_off.as_ref().and_then(|id| app.store.issue(id)) {
+        spans.push(Span::styled(
+            format!(" \u{21bb} handing {} off\u{2026} ", issue.identifier),
+            Style::default().fg(th.warning),
+        ));
+    }
     // Notes waiting to be sent stay in view until they are.
     let notes = app.notes.len();
     if notes > 0 {

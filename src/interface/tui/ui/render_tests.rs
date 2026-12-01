@@ -482,3 +482,25 @@ fn an_issue_a_herdr_agent_works_on_carries_its_state() {
     assert!(text.contains("claude waiting for you"), "{text}");
     assert!(text.contains("docs · g w to go"), "{text}");
 }
+
+/// A status says how the last action went: the next key press ends it, and a
+/// half-typed chord shows what can follow even while one is up.
+#[test]
+fn a_status_ends_at_the_next_key_and_never_hides_a_chord() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let key = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    let mut app = app();
+
+    app.set_status("Failed to hand off: no pane");
+    assert!(screen_text(&render(&mut app, 120, 30)).contains("Failed to hand off"));
+
+    // `g` starts a chord: its keys are shown, not the old status.
+    crate::interface::tui::event::handle(&mut app, key('g'));
+    let screen = screen_text(&render(&mut app, 120, 30));
+    assert!(!screen.contains("Failed to hand off"), "{screen}");
+    assert!(screen.contains("cycles"), "{screen}");
+
+    // A chord's hints win even over a status set while it is pending.
+    app.set_status("still here");
+    assert!(!screen_text(&render(&mut app, 120, 30)).contains("still here"));
+}

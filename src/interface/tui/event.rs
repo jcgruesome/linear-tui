@@ -38,6 +38,9 @@ pub fn handle(app: &mut App, event: Event) -> bool {
     match event {
         Event::Key(key) if key.kind == KeyEventKind::Press => {
             app.cancel_restore();
+            // A status says how the last action went: the next key press
+            // ends it, and may leave one of its own.
+            app.clear_status();
             handle_key(app, key);
             true
         }
