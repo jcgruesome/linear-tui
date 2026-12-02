@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
 use rustix::process::{
@@ -117,6 +117,10 @@ impl Pty {
         events: mpsc::Sender<FromAgent>,
     ) -> Result<Self> {
         let command = agent_command(start, env)?;
+        let program = start
+            .command
+            .first()
+            .context("there is no command to start")?;
         // `openpty` fails now and then when two threads of one process call
         // it at once (seen on macOS), and another agent's fork before this
         // PTY's descriptors are close-on-exec would leak them into that
@@ -135,7 +139,10 @@ impl Pty {
         let mut child = pair
             .slave
             .spawn_command(command)
-            .with_context(|| format!("starting {}", start.command.join(" ")))?;
+            // The reason first, and the program alone: the arguments can
+            // hold a whole prompt, and a hand-off shows only the start of
+            // the message.
+            .map_err(|error| anyhow!("{error:#} (starting {program})"))?;
         // Only the agent holds the PTY's other side, so its output ends
         // when it and its children are gone.
         drop(pair.slave);

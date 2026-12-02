@@ -19,7 +19,8 @@ const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A scratch directory under `/tmp` (short, for the socket path limit),
-/// which is each test's state directory, home, and agents' directory.
+/// which is each test's state directory, home (and so where the log goes),
+/// and agents' directory.
 /// Dropping it stops every host it holds and kills whatever is left.
 struct Lab {
     dir: PathBuf,
@@ -44,6 +45,7 @@ impl Lab {
             .args(args)
             .env(STATE_DIR_ENV, &self.dir)
             .env("HOME", &self.dir)
+            .env("XDG_CONFIG_HOME", self.dir.join(".config"))
             .current_dir(&self.dir);
         command
     }
@@ -111,6 +113,12 @@ impl Lab {
             pid.is_some()
         });
         pid.unwrap()
+    }
+
+    /// Where the log of every command run in this lab is.
+    fn log(&self) -> String {
+        let found = find(&self.dir, "debug.log").expect("no debug.log in the lab");
+        std::fs::read_to_string(found).unwrap()
     }
 
     /// `agent list --json`.
@@ -205,6 +213,22 @@ fn signal(name: &str, pid: u32) {
     assert!(sent.success(), "kill -{name} {pid}");
 }
 
+/// The first file called `name` under `dir`.
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find(&path, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// A host sent `signal` from `lab` stops its agent and the agent's child,
 /// removes its files, and exits.
 fn a_signal_stops_the_host(lab: &Lab, signal_name: &str) {
@@ -281,6 +305,31 @@ fn a_command_that_cannot_start_leaves_nothing_behind() {
     assert!(stderr.contains("/no/such/agent"), "{stderr}");
     assert!(lab.list().is_empty());
     assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
+}
+
+/// A command that cannot start says why in one short line that names the
+/// program and none of its arguments, however long the prompt it was given.
+#[test]
+fn a_command_that_cannot_start_says_why_in_one_short_line() {
+    let lab = Lab::new("whynot");
+    let prompt: String = (1..=40)
+        .map(|n| format!("prompt line {n} of the issue's notes\n"))
+        .collect();
+    let out = lab.start("ENG-1", &["/no/such/agent", &prompt]);
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    let message = stderr.trim_end();
+    assert!(!message.contains('\n'), "{message}");
+    assert!(message.len() <= 200, "{} bytes: {message}", message.len());
+    assert!(message.contains("No such file or directory"), "{message}");
+    assert!(message.contains("/no/such/agent"), "{message}");
+    assert!(!message.contains("prompt line"), "{message}");
+    // The reason comes before the program it is about.
+    let reason = message.find("No such file or directory").unwrap();
+    assert!(
+        reason < message.rfind("/no/such/agent").unwrap(),
+        "{message}"
+    );
 }
 
 /// Stopping ends the agent and frees the issue.
@@ -446,4 +495,27 @@ fn agent_host_by_hand_says_how_it_is_used() {
         text(&out.stderr)
     );
     assert!(!has_files(&lab.agents_dir()));
+}
+
+/// A host that ends in error says why in the log, as nobody reads its
+/// stderr once it has started.
+#[test]
+fn a_host_that_ends_in_error_says_why_in_the_log() {
+    let lab = Lab::new("logged");
+    let out = lab.run(&[
+        "agent",
+        "host",
+        "ENG-1",
+        "--cwd",
+        lab.dir(),
+        "--",
+        "/no/such/agent",
+    ]);
+    assert!(!out.status.success());
+    let log = lab.log();
+    assert!(
+        log.contains("ERROR") && log.contains("the agent host ended in error: "),
+        "{log}"
+    );
+    assert!(log.contains("/no/such/agent"), "{log}");
 }

@@ -101,16 +101,32 @@ pub async fn stop(identifier: &str) -> Result<()> {
 /// `linear-tui agent host …`: become the host. Never returns while it serves.
 ///
 /// Prints one line on stdout, `ready` or `error: <reason>`, and nothing
-/// after it: the starter reads that line and leaves.
+/// after it: the starter reads that line and leaves. From then on nobody
+/// reads the host's stdout or stderr, so how it ends, in error or in a
+/// panic, goes to the log. The caller holds the log's guard until this
+/// returns or unwinds, which flushes it.
 pub fn serve_from_args(args: &[String]) -> Result<()> {
-    let config = match host_config(args) {
-        Ok(config) => config,
+    log_panics();
+    let served = match host_config(args) {
+        Ok(config) => host::serve(config, announce),
         Err(error) => {
             announce(Err(format!("{error:#}")));
-            return Err(error);
+            Err(error)
         }
     };
-    host::serve(config, announce)
+    if let Err(error) = &served {
+        tracing::error!("the agent host ended in error: {error:#}");
+    }
+    served
+}
+
+/// Log a panic anywhere in the host, then report it as before.
+fn log_panics() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("the agent host panicked: {info}");
+        report(info);
+    }));
 }
 
 /// What the host's arguments ask for, once it is detached from the
