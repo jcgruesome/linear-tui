@@ -5,8 +5,9 @@
 //! agent-terminal`. Every test stops what it started, pass or fail.
 #![cfg(all(unix, feature = "agent-terminal"))]
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -47,6 +48,26 @@ impl Lab {
         command
     }
 
+    /// The binary, run in this lab from a shell that ignores the signals
+    /// `ignored`, as a recipe's shell may (`trap '' INT TERM HUP`): ignored
+    /// signals stay ignored across `exec`, so the binary starts with them
+    /// ignored.
+    fn command_ignoring(&self, ignored: &str, args: &[&str]) -> Command {
+        let std = self.command(args);
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("trap '' {ignored}; exec \"$@\""))
+            .arg("sh")
+            .arg(BIN)
+            .args(args);
+        for (key, value) in std.get_envs() {
+            command.env(key, value.unwrap());
+        }
+        command.current_dir(&self.dir);
+        command
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
@@ -66,6 +87,30 @@ impl Lab {
     /// a sweep finds it. (`; :` keeps the shell from becoming `cat`.)
     fn cat(&self) -> [&str; 4] {
         ["sh", "-c", "cat; :", self.dir()]
+    }
+
+    /// An agent with a child of its own, whose pid it writes to `pidfile`
+    /// in the lab. Both name the lab, so a sweep finds them.
+    fn parent(&self) -> [&str; 4] {
+        [
+            "sh",
+            "-c",
+            "sh -c 'while :; do sleep 1; done' \"$0\" & echo $! > pidfile; wait",
+            self.dir(),
+        ]
+    }
+
+    /// The pid the `parent` agent wrote.
+    fn child_pid(&self) -> u32 {
+        let pidfile = self.dir.join("pidfile");
+        let mut pid = None;
+        eventually("the agent writes its child's pid", || {
+            pid = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
     }
 
     /// `agent list --json`.
@@ -140,13 +185,37 @@ fn identifiers(list: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `pid` runs: it exists and is not a zombie, which a process
+/// whose parent is gone may stay where nothing reaps orphans.
 fn alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(Stdio::null())
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = text(&out.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+fn signal(name: &str, pid: u32) {
+    let sent = Command::new("kill")
+        .args([&format!("-{name}"), &pid.to_string()])
         .status()
-        .unwrap()
-        .success()
+        .unwrap();
+    assert!(sent.success(), "kill -{name} {pid}");
+}
+
+/// A host sent `signal` from `lab` stops its agent and the agent's child,
+/// removes its files, and exits.
+fn a_signal_stops_the_host(lab: &Lab, signal_name: &str) {
+    let host = lab.host_pid("ENG-1");
+    let child = lab.child_pid();
+    assert!(alive(child));
+    signal(signal_name, host);
+    eventually("the host exits", || !alive(host));
+    eventually("the agent's child ends", || !alive(child));
+    assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
+    assert!(lab.list().is_empty());
 }
 
 fn has_files(dir: &Path) -> bool {
@@ -265,6 +334,90 @@ fn an_agent_that_exits_at_once_is_listed_as_done_and_replaced() {
     let list = lab.list();
     assert_eq!(identifiers(&list), ["ENG-1"]);
     assert_ne!(list[0]["status"], "done");
+}
+
+/// `SIGTERM` to the host stops its agent as `agent stop` does.
+#[test]
+fn a_terminated_host_stops_its_agent() {
+    let lab = Lab::new("term");
+    let out = lab.start("ENG-1", &lab.parent());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "TERM");
+}
+
+/// `SIGTERM` stops the agent even when the host was started from a shell
+/// that ignores it, as the recipe's shell does.
+#[test]
+fn a_host_started_where_signals_are_ignored_still_stops_on_them() {
+    let lab = Lab::new("trapped");
+    let mut args = vec!["agent", "start", "ENG-1", "--cwd", lab.dir(), "--"];
+    let agent = lab.parent();
+    args.extend_from_slice(&agent);
+    let out = lab
+        .command_ignoring("INT TERM HUP", &args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "TERM");
+}
+
+/// `SIGINT` to the host stops its agent too.
+#[test]
+fn an_interrupted_host_stops_its_agent() {
+    let lab = Lab::new("int");
+    let out = lab.start("ENG-1", &lab.parent());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "INT");
+}
+
+/// `SIGHUP` to the host, as its starter's terminal closing sends, changes
+/// nothing: it and its agent run on.
+#[test]
+fn a_host_outlives_a_hang_up() {
+    let lab = Lab::new("hup");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let host = lab.host_pid("ENG-1");
+    signal("HUP", host);
+    // A hang-up that ended the host would have done so by now; one that
+    // came late could only let this pass, never fail it.
+    std::thread::sleep(Duration::from_millis(300));
+    let list = lab.list();
+    assert!(alive(host));
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+}
+
+/// A host started with `SIGCHLD` ignored still sees its agent exit, and
+/// keeps its last screen, rather than the system reaping the agent under
+/// it and the host ending.
+#[test]
+fn a_host_started_with_sigchld_ignored_sees_its_agent_exit() {
+    let lab = Lab::new("chld");
+    // By hand, so nothing between the shell and the host sets its own
+    // SIGCHLD handling (the starter's runtime does, which an exec resets).
+    let mut host: Child = lab
+        .command_ignoring(
+            "CHLD",
+            &["agent", "host", "ENG-1", "--cwd", lab.dir(), "--", "true"],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(host.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    eventually("the agent is listed as done", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["status"] == "done")
+    });
+    let out = lab.run(&["agent", "stop", "ENG-1"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(host.wait().unwrap().success());
 }
 
 /// The host is in a session of its own.

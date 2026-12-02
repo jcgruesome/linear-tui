@@ -18,11 +18,12 @@ use ghostty_vt::style::RgbColor;
 use ghostty_vt::terminal::{Event as TermEvent, Options};
 use ghostty_vt::{Terminal, snapshot};
 use rustix::process::Signal;
+use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal as unix_signal};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use self::connection::{Answer, Request, accept};
-use self::pty::{Pty, Signalled, bind, pty_size, signal_group};
+use self::pty::{Pty, Signalled, bind, group_may_have_members, pty_size, signal_group};
 use super::files::{Agents, Claim};
 use super::protocol::{ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb};
 use super::state::StateTracker;
@@ -37,6 +38,9 @@ const START_ROWS: u16 = 30;
 const LINGER: Duration = Duration::from_secs(10 * 60);
 /// How long a stopped agent has between the hang-up and the kill.
 pub(super) const KILL_AFTER: Duration = Duration::from_secs(5);
+/// How often a stop looks whether the agent's group has emptied, once the
+/// agent died on the hang-up.
+const GROUP_POLL: Duration = Duration::from_millis(50);
 /// How many frames a client may fall behind before it is dropped.
 const CLIENT_QUEUE: usize = 1024;
 
@@ -91,6 +95,10 @@ pub struct HostConfig {
     pub client_queue: usize,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
+    /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
+    /// and SIGCHLD, whatever it inherited. A host process does; a test that
+    /// runs hosts inside its own process does not, so Ctrl-C still ends it.
+    pub own_signals: bool,
 }
 
 impl HostConfig {
@@ -103,6 +111,7 @@ impl HostConfig {
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
             env: std::env::vars_os().collect(),
+            own_signals: true,
         }
     }
 }
@@ -166,7 +175,80 @@ enum FromAgent {
 enum Event {
     Agent(FromAgent),
     Request(Request),
+    Signal(HostSignal),
     Tick,
+}
+
+/// A signal sent to the host process itself.
+#[derive(Clone, Copy)]
+enum HostSignal {
+    Terminate,
+    Interrupt,
+    HangUp,
+    Child,
+    /// The runtime stopped delivering signals, which it does only as it ends.
+    Lost,
+}
+
+impl HostSignal {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Terminate => "SIGTERM",
+            Self::Interrupt => "SIGINT",
+            Self::HangUp => "SIGHUP",
+            Self::Child => "SIGCHLD",
+            Self::Lost => "no signal",
+        }
+    }
+}
+
+/// The host's own handling of the signals that would otherwise decide its
+/// fate by how it was started. Listening replaces whatever disposition was
+/// inherited, an ignored one included (tokio installs its handler with
+/// `sigaction` whatever was there before), so:
+/// - SIGTERM and SIGINT stop the agent as `agent stop` does;
+/// - SIGHUP does nothing, so the host outlives its starter's terminal;
+/// - SIGCHLD is never left ignored, which would have the system reap the
+///   agent on its own and break waiting for it unreaped.
+struct Signals {
+    terminate: UnixSignal,
+    interrupt: UnixSignal,
+    hangup: UnixSignal,
+    child: UnixSignal,
+}
+
+impl Signals {
+    /// Set the host's handlers. Needs the host's runtime entered.
+    fn listen() -> Result<Self> {
+        let listen = |kind: SignalKind, name: &str| {
+            unix_signal(kind).with_context(|| format!("listening for {name}"))
+        };
+        Ok(Self {
+            terminate: listen(SignalKind::terminate(), "SIGTERM")?,
+            interrupt: listen(SignalKind::interrupt(), "SIGINT")?,
+            hangup: listen(SignalKind::hangup(), "SIGHUP")?,
+            child: listen(SignalKind::child(), "SIGCHLD")?,
+        })
+    }
+
+    /// The next signal. Cancel safe: so is each `recv`.
+    async fn next(&mut self) -> HostSignal {
+        tokio::select! {
+            Some(()) = self.terminate.recv() => HostSignal::Terminate,
+            Some(()) = self.interrupt.recv() => HostSignal::Interrupt,
+            Some(()) = self.hangup.recv() => HostSignal::HangUp,
+            Some(()) = self.child.recv() => HostSignal::Child,
+            else => HostSignal::Lost,
+        }
+    }
+}
+
+/// The next signal to the host, or never when it does not listen.
+async fn next_signal(signals: &mut Option<Signals>) -> HostSignal {
+    match signals {
+        Some(signals) => signals.next().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Whether the loop goes on.
@@ -251,6 +333,7 @@ struct Host {
     ending: Ending,
     agent: mpsc::Receiver<FromAgent>,
     requests: mpsc::Receiver<Request>,
+    signals: Option<Signals>,
     /// Last, so it drops last: it removes the socket and the lock.
     _claim: Claim,
 }
@@ -266,6 +349,7 @@ impl Host {
             kill_after,
             client_queue,
             env,
+            own_signals,
         } = config;
         ensure!(
             client_queue >= 3,
@@ -277,6 +361,10 @@ impl Host {
             .build()
             .context("starting the host's runtime")?;
         let _entered = runtime.enter();
+        // Before anything is claimed or started: from here on a signal
+        // goes through the loop, and SIGCHLD is not ignored when the agent
+        // starts.
+        let signals = own_signals.then(Signals::listen).transpose()?;
 
         let agents = Agents::open(&state_dir)?;
         let identifier = &start.identifier;
@@ -317,6 +405,7 @@ impl Host {
             ending: Ending::Running,
             agent,
             requests,
+            signals,
             _claim: claim,
         };
         Ok((runtime, host))
@@ -333,6 +422,7 @@ impl Host {
             let event = tokio::select! {
                 Some(event) = self.agent.recv() => Event::Agent(event),
                 Some(request) = self.requests.recv() => Event::Request(request),
+                signal = next_signal(&mut self.signals) => Event::Signal(signal),
                 () = sleep_until(wake) => Event::Tick,
             };
             if self.handle(event, Instant::now())? == Flow::End {
@@ -345,6 +435,7 @@ impl Host {
         let mut flow = match event {
             Event::Agent(event) => self.on_agent(event, now)?,
             Event::Request(request) => self.on_request(request, now)?,
+            Event::Signal(signal) => self.on_signal(signal, now)?,
             Event::Tick => Flow::Serve,
         };
         if flow == Flow::Serve {
@@ -378,13 +469,9 @@ impl Host {
                 tracing::info!("{}'s agent exited: {status}", self.start.identifier);
                 self.exit.exited_at = Some(now);
                 match self.ending {
-                    Ending::Running => Ok(Flow::Serve),
-                    // It died on the hang-up. A child that ignores the
-                    // hang-up must not outlive the stop.
-                    Ending::HungUp { .. } => {
-                        self.signal(Signal::KILL)?;
-                        Ok(Flow::End)
-                    }
+                    // It died on the hang-up: what is left of its group has
+                    // until the kill to end (`on_time`, in this same turn).
+                    Ending::Running | Ending::HungUp { .. } => Ok(Flow::Serve),
                     // The whole group was killed already.
                     Ending::Killed { .. } => Ok(Flow::End),
                 }
@@ -445,6 +532,32 @@ impl Host {
             }
         }
         Ok(Flow::Serve)
+    }
+
+    fn on_signal(&mut self, signal: HostSignal, now: Instant) -> Result<Flow> {
+        match signal {
+            HostSignal::Terminate | HostSignal::Interrupt => {
+                tracing::info!(
+                    "the host of {} was sent {}, so it stops its agent",
+                    self.start.identifier,
+                    signal.name()
+                );
+                self.stop(now)
+            }
+            HostSignal::HangUp => {
+                tracing::debug!(
+                    "the host of {} was sent SIGHUP, and serves on",
+                    self.start.identifier
+                );
+                Ok(Flow::Serve)
+            }
+            // Only the agent is the host's child; its exit thread waits for it.
+            HostSignal::Child => Ok(Flow::Serve),
+            HostSignal::Lost => bail!(
+                "the host of {} stopped receiving signals",
+                self.start.identifier
+            ),
+        }
     }
 
     fn greet(&mut self, hello: ClientHello, now: Instant) -> Result<Answer> {
@@ -646,26 +759,45 @@ impl Host {
 
     /// Hang up the agent's process group; the kill follows in `on_time`.
     fn stop(&mut self, now: Instant) -> Result<Flow> {
-        if self.exit.exited_at.is_some() {
-            // The agent is gone but unreaped, so its id still names its
-            // group: end whatever it left running.
-            self.signal(Signal::KILL)?;
-            return Ok(Flow::End);
+        match self.ending {
+            // A stop is under way: another changes nothing.
+            Ending::HungUp { .. } | Ending::Killed { .. } => Ok(Flow::Serve),
+            Ending::Running if self.exit.exited_at.is_some() => {
+                // The agent exited on its own and is unreaped, so its id
+                // still names its group: end whatever it left running.
+                self.signal(Signal::KILL)?;
+                Ok(Flow::End)
+            }
+            Ending::Running => {
+                tracing::info!("stopping {}'s agent", self.start.identifier);
+                self.signal(Signal::HUP)?;
+                self.ending = Ending::HungUp {
+                    kill_at: now + self.kill_after,
+                };
+                Ok(Flow::Serve)
+            }
         }
-        if matches!(self.ending, Ending::Running) {
-            tracing::info!("stopping {}'s agent", self.start.identifier);
-            self.signal(Signal::HUP)?;
-            self.ending = Ending::HungUp {
-                kill_at: now + self.kill_after,
-            };
-        }
-        Ok(Flow::Serve)
+    }
+
+    /// Whether the agent's group may still have members the host may
+    /// signal, once the agent has exited (see `group_may_have_members`).
+    fn group_may_have_members(&self) -> Result<bool> {
+        group_may_have_members(self.pty.group).with_context(|| {
+            format!(
+                "asking whether anything is left of {}'s agent",
+                self.start.identifier
+            )
+        })
     }
 
     /// The linger's end, attachers that waited too long, and the steps of a
     /// stop that come with time.
     fn on_time(&mut self, now: Instant) -> Result<Flow> {
         if self.linger_until.is_some_and(|until| now >= until) {
+            if matches!(self.ending, Ending::HungUp { .. }) {
+                // A stop is under way: what is left does not outlive it.
+                self.signal(Signal::KILL)?;
+            }
             return Ok(Flow::End);
         }
         let reason = format!(
@@ -675,12 +807,23 @@ impl Host {
         );
         self.refuse_pending(|pending| now >= pending.since + ATTACH_WAIT, &reason);
         match self.ending {
-            Ending::HungUp { kill_at } if now >= kill_at => {
-                tracing::info!("killing {}'s agent", self.start.identifier);
-                self.signal(Signal::KILL)?;
-                self.ending = Ending::Killed {
-                    give_up_at: now + self.kill_after,
-                };
+            Ending::HungUp { kill_at } => {
+                // Once the agent died on the hang-up, the stop ends when
+                // its group is empty or at the kill, whichever comes first.
+                let exited = self.exit.exited_at.is_some();
+                if exited && !self.group_may_have_members()? {
+                    return Ok(Flow::End);
+                }
+                if now >= kill_at {
+                    tracing::info!("killing {}'s agent", self.start.identifier);
+                    self.signal(Signal::KILL)?;
+                    if exited {
+                        return Ok(Flow::End);
+                    }
+                    self.ending = Ending::Killed {
+                        give_up_at: now + self.kill_after,
+                    };
+                }
             }
             Ending::Killed { give_up_at } if now >= give_up_at => {
                 bail!(
@@ -698,6 +841,10 @@ impl Host {
     fn next_wake(&self, now: Instant) -> Option<Instant> {
         let ending = match self.ending {
             Ending::Running => None,
+            // Nothing says when the group empties: look again and again.
+            Ending::HungUp { kill_at } if self.exit.exited_at.is_some() => {
+                Some(kill_at.min(now + GROUP_POLL))
+            }
             Ending::HungUp { kill_at } => Some(kill_at),
             Ending::Killed { give_up_at } => Some(give_up_at),
         };
@@ -725,7 +872,7 @@ impl Host {
         let outcome = signal_group(self.pty.group, signal)
             .with_context(|| format!("sending {signal:?} to {}'s agent", self.start.identifier))?;
         if outcome == Signalled::NothingLeft {
-            tracing::warn!(
+            tracing::debug!(
                 "nothing left in {}'s group that the host may signal ({signal:?})",
                 self.start.identifier
             );

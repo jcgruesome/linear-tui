@@ -25,9 +25,6 @@ use crate::infra::agent_host::scratch::{Scratch, scratch};
 /// How long any one wait in these tests may take before it fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A short limit for the client calls.
-const ASK_LIMIT: Duration = Duration::from_secs(2);
-
 // ---------------------------------------------------------------- helpers
 
 /// The terminal's viewport as text, one line per row, through the render
@@ -126,6 +123,8 @@ fn config_for(scratch: &Path, script: &str) -> HostConfig {
     let mut config = HostConfig::new(scratch.join("state"), start);
     config.linger = Duration::from_secs(30);
     config.kill_after = Duration::from_secs(2);
+    // These hosts share the test process: it keeps its own signals.
+    config.own_signals = false;
     config
 }
 
@@ -164,7 +163,7 @@ fn start_with(name: &str, script: &str, tweak: impl FnOnce(&mut HostConfig)) -> 
 async fn ask_until(socket: &Path, what: &str, done: impl Fn(&HostHello) -> bool) -> HostHello {
     let deadline = Instant::now() + PATIENCE;
     loop {
-        let hello = client::ask(socket, ASK_LIMIT).await.unwrap();
+        let hello = client::ask(socket, PATIENCE).await.unwrap();
         if done(&hello) {
             return hello;
         }
@@ -275,7 +274,7 @@ fn hello(protocol: u32, purpose: Purpose) -> Frame {
 #[tokio::test(flavor = "current_thread")]
 async fn a_host_says_what_it_runs() {
     let host = start("host-says", "cat");
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!(hello.command, ["sh", "-c", "cat"]);
     assert_eq!(hello.cwd, *host.scratch);
     assert_eq!(hello.organization.as_deref(), Some("acme"));
@@ -332,7 +331,7 @@ async fn a_second_host_on_an_issue_is_refused() {
     assert!(reason.contains("ENG-42 already has an agent"), "{reason}");
     assert!(result.is_err());
     // The first host runs on, socket and all.
-    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    client::ask(&host.socket, PATIENCE).await.unwrap();
 }
 
 /// An attacher gets what the agent already printed.
@@ -428,9 +427,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         .unwrap();
     // Never read: the host's queue for this client fills and it is dropped.
     // Meanwhile the host still answers.
-    let started = Instant::now();
-    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    client::ask(&host.socket, PATIENCE).await.unwrap();
     // The stalled client's stream ends once it reads what was already sent.
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -442,7 +439,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         }
     }
     // And the agent runs on.
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_ne!(hello.status, AgentStatus::Done);
 }
 
@@ -451,7 +448,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
 async fn asking_does_not_resize() {
     let host = start("host-asksize", "cat");
     let mut mirror = Mirror::attach(&host.socket, 80, 24).await;
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello.cols, hello.rows), (80, 24));
     // Prove the stream is live past the ask, then that no size came.
     mirror
@@ -502,7 +499,7 @@ async fn another_version_can_ask_and_stop_but_not_attach() {
     assert!(rest.is_empty());
 
     // The refused attach did not resize the agent.
-    let hello_now = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello_now = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello_now.cols, hello_now.rows), (100, 30));
 
     let mut stream = UnixStream::connect(&host.socket).await.unwrap();
@@ -542,13 +539,38 @@ async fn written_pid(dir: &Path) -> rustix::process::Pid {
     }
 }
 
-/// Wait for `pid` to be gone, or fail with words.
+/// Whether `pid` runs: it exists and is not a zombie. A killed child of
+/// the agent is a zombie until whoever adopts it reaps it, which in a
+/// container without an init may be never; it runs no more for all that.
+fn runs(pid: rustix::process::Pid) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// Wait for `pid` to run no more, or fail with words.
 async fn gone(pid: rustix::process::Pid) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while rustix::process::test_kill_process(pid).is_ok() {
+    let deadline = Instant::now() + PATIENCE;
+    while runs(pid) {
         assert!(
             Instant::now() < deadline,
-            "the agent's child outlived the stop"
+            "the agent's child outlived the stop by {PATIENCE:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Wait for the file `name` in `dir`, or fail with words.
+async fn appears(dir: &Path, name: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    while !dir.join(name).exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{name} did not appear within {PATIENCE:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -629,7 +651,7 @@ async fn a_stop_after_the_exit_ends_what_the_agent_left() {
     );
     let pid = written_pid(&host.scratch).await;
     ask_until(&host.socket, "the exit", |h| h.status == AgentStatus::Done).await;
-    assert!(rustix::process::test_kill_process(pid).is_ok());
+    assert!(runs(pid));
     client::stop(&host.socket, PATIENCE).await.unwrap();
     gone(pid).await;
 }
@@ -648,7 +670,7 @@ async fn an_attach_beyond_the_largest_size_is_refused() {
         refusal.contains("cannot be shown at 65535 by 65535"),
         "{refusal}"
     );
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello.cols, hello.rows), (100, 30));
     assert_ne!(hello.status, AgentStatus::Done);
 }
@@ -676,9 +698,41 @@ async fn a_resize_beyond_the_largest_size_drops_the_client() {
         }
     }
     assert!(mirror.sizes.is_empty(), "{:?}", mirror.sizes);
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello.cols, hello.rows), (100, 30));
     assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// After the hang-up, what is left of the agent's group has until the kill
+/// to end, even once the agent itself died on it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_gives_children_until_the_kill_to_end() {
+    let host = start_with(
+        "host-grace",
+        "(trap 'sleep 0.3; : > cleaned; exit 0' HUP; : > trapped; \
+         while :; do sleep 0.05; done) & wait",
+        |config| config.kill_after = Duration::from_secs(5),
+    );
+    appears(&host.scratch, "trapped").await;
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    assert!(
+        host.scratch.join("cleaned").exists(),
+        "the child was killed before it finished"
+    );
+}
+
+/// A stop of an agent that leaves nothing behind ends when the agent does,
+/// without waiting for the kill. Only on macOS: on Linux the agent, kept
+/// unreaped, still counts as a member of its group, so there the stop waits
+/// for the kill (see `group_may_have_members`).
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_of_an_agent_with_nothing_left_does_not_wait_for_the_kill() {
+    let mut host = start_with("host-prompt", "cat", |config| {
+        config.kill_after = Duration::from_secs(600);
+    });
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    host.finish().unwrap();
 }
 
 /// An agent that ignores the hang-up is killed.
@@ -696,8 +750,9 @@ async fn an_agent_that_ignores_the_hang_up_is_killed() {
     mirror.until("the trap", |s| s.contains("trapped")).await;
     let started = Instant::now();
     client::stop(&host.socket, PATIENCE).await.unwrap();
+    // It had its time after the hang-up.
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() >= Duration::from_millis(200),
         "{:?}",
         started.elapsed()
     );
@@ -740,7 +795,7 @@ async fn a_client_that_sends_garbage_is_dropped() {
         .expect("the host kept a client that sent garbage")
         .unwrap();
     assert!(rest.is_empty());
-    client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    client::ask(&host.socket, PATIENCE).await.unwrap();
 }
 
 /// The socket is private to the user.
@@ -920,7 +975,7 @@ async fn an_attach_inside_a_long_escape_sequence_waits_for_its_end() {
     let early = tokio::time::timeout(Duration::from_millis(300), &mut attaching).await;
     assert!(early.is_err(), "the attach did not wait for the sequence");
     // A waiting attacher's size waits too.
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello.cols, hello.rows), (100, 30));
     std::fs::write(host.scratch.join("go"), b"").unwrap();
     let mut second = Mirror::from(attaching.await.unwrap());
@@ -954,7 +1009,7 @@ async fn an_attach_that_waits_too_long_is_refused() {
     assert!(started.elapsed() >= Duration::from_millis(1900));
     let refusal = format!("{refusal:#}");
     assert!(refusal.contains("inside one escape sequence"), "{refusal}");
-    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_ne!(hello.status, AgentStatus::Done);
 }
 

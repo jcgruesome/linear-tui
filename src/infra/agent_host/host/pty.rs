@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, waitid,
+    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, test_kill_process_group,
+    waitid,
 };
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
@@ -54,6 +55,17 @@ pub(super) enum Signalled {
 /// Signal the process group `group`, whose leader is the agent.
 pub(super) fn signal_group(group: Pid, signal: Signal) -> std::io::Result<Signalled> {
     signal_outcome(kill_process_group(group, signal), || leader_exited(group))
+}
+
+/// Whether the process group `group` may still have a member the host may
+/// signal, asked with signal 0. Meant for after the leader's exit. On macOS
+/// the answer is exact: a group whose only member is the unreaped leader
+/// answers EPERM (see `signal_outcome`). On Linux that zombie still counts
+/// as a member until the host reaps it, which it does only as it ends, so
+/// there the answer stays `true` and a stop waits for its kill.
+pub(super) fn group_may_have_members(group: Pid) -> std::io::Result<bool> {
+    let outcome = signal_outcome(test_kill_process_group(group), || leader_exited(group))?;
+    Ok(outcome == Signalled::Delivered)
 }
 
 /// What a group signal that ended in `sent` came to. ESRCH: the group is
