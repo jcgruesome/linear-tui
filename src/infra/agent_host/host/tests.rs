@@ -553,6 +553,50 @@ async fn gone(pid: rustix::process::Pid) {
     }
 }
 
+/// A group signal that the group is empty, or that macOS refuses once the
+/// leader has exited, leaves nothing to signal; one refused while the
+/// leader runs is an error.
+#[test]
+fn a_refused_signal_is_a_failure_only_while_the_agent_runs() {
+    use rustix::io::Errno;
+    let exited = || Ok(true);
+    let running = || Ok(false);
+    assert_eq!(
+        signal_outcome(Ok(()), running).unwrap(),
+        Signalled::Delivered
+    );
+    assert_eq!(
+        signal_outcome(Err(Errno::SRCH), running).unwrap(),
+        Signalled::NothingLeft
+    );
+    assert_eq!(
+        signal_outcome(Err(Errno::PERM), exited).unwrap(),
+        Signalled::NothingLeft
+    );
+    assert!(signal_outcome(Err(Errno::PERM), running).is_err());
+    assert!(signal_outcome(Err(Errno::INVAL), exited).is_err());
+}
+
+/// Signalling the group of an agent that exited, left unreaped with nothing
+/// else in its group, is not a failure (macOS answers EPERM there).
+#[test]
+fn signalling_the_group_of_an_exited_agent_is_not_a_failure() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = std::process::Command::new("true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = rustix::process::Pid::from_child(&leader);
+    let deadline = Instant::now() + PATIENCE;
+    while !leader_exited(pid).unwrap() {
+        assert!(Instant::now() < deadline, "`true` did not exit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let outcome = signal_group(pid, rustix::process::Signal::KILL);
+    leader.wait().unwrap();
+    outcome.unwrap();
+}
+
 /// Stopping ends the agent's children too.
 #[tokio::test(flavor = "current_thread")]
 async fn stopping_ends_the_agents_children_too() {

@@ -411,7 +411,7 @@ impl Host {
                     // It died on the hang-up. A child that ignores the
                     // hang-up must not outlive the stop.
                     Ending::HungUp { .. } => {
-                        self.signal_what_is_left(Signal::KILL)?;
+                        self.signal(Signal::KILL)?;
                         Ok(Flow::End)
                     }
                     // The whole group was killed already.
@@ -644,6 +644,10 @@ impl Host {
             return Ok(Err(error.context("resizing the agent's PTY")));
         }
         if let Err(error) = self.term.resize(cols, rows, 0, 0) {
+            // The one deliberate case where a client's request ends the host:
+            // if the PTY cannot be put back, PTY and terminal can no longer
+            // be made to agree, and the agent would draw for a size nobody
+            // shows.
             self.pty
                 .master
                 .resize(pty_size(self.cols, self.rows))
@@ -674,7 +678,7 @@ impl Host {
         if self.exit.exited_at.is_some() {
             // The agent is gone but unreaped, so its id still names its
             // group: end whatever it left running.
-            self.signal_what_is_left(Signal::KILL)?;
+            self.signal(Signal::KILL)?;
             return Ok(Flow::End);
         }
         if matches!(self.ending, Ending::Running) {
@@ -744,31 +748,18 @@ impl Host {
         .min()
     }
 
+    /// Signal the agent's process group. A group with nothing left in it
+    /// that the host may signal is not a failure (see `signal_outcome`).
     fn signal(&self, signal: Signal) -> Result<()> {
-        match kill_process_group(self.pty.group, signal) {
-            // The group is gone already; its exit is on its way to the loop.
-            Ok(()) | Err(Errno::SRCH) => Ok(()),
-            Err(error) => Err(error).with_context(|| {
-                format!("sending {signal:?} to {}'s agent", self.start.identifier)
-            }),
+        let outcome = signal_group(self.pty.group, signal)
+            .with_context(|| format!("sending {signal:?} to {}'s agent", self.start.identifier))?;
+        if outcome == Signalled::NothingLeft {
+            tracing::warn!(
+                "nothing left in {}'s group that the host may signal ({signal:?})",
+                self.start.identifier
+            );
         }
-    }
-
-    /// Signal the group of an agent that has exited (and is unreaped), to
-    /// end what it left running.
-    fn signal_what_is_left(&self, signal: Signal) -> Result<()> {
-        match kill_process_group(self.pty.group, signal) {
-            // macOS refuses to signal a group whose only member is the
-            // agent's zombie (seen: EPERM); then nothing is left to end.
-            Err(Errno::PERM) => {
-                tracing::debug!("nothing left running in {}'s group", self.start.identifier);
-                Ok(())
-            }
-            Ok(()) | Err(Errno::SRCH) => Ok(()),
-            Err(error) => Err(error).with_context(|| {
-                format!("sending {signal:?} to {}'s group", self.start.identifier)
-            }),
-        }
+        Ok(())
     }
 
     /// Act on what the terminal produced while it was fed or resized.
@@ -857,6 +848,49 @@ impl Host {
 fn refuse(client: Client, reason: String) {
     // A queue that cannot take it belongs to a client already gone.
     let _ = client.queue.try_send(Frame::Refused(reason));
+}
+
+/// What a signal to the agent's process group came to.
+#[derive(Debug, PartialEq)]
+enum Signalled {
+    Delivered,
+    NothingLeft,
+}
+
+/// Signal the process group `group`, whose leader is the agent.
+fn signal_group(group: Pid, signal: Signal) -> std::io::Result<Signalled> {
+    signal_outcome(kill_process_group(group, signal), || leader_exited(group))
+}
+
+/// What a group signal that ended in `sent` came to. ESRCH: the group is
+/// empty. EPERM once the leader has exited: the host keeps the leader
+/// unreaped, and macOS refuses to signal a group whose only member is that
+/// zombie, so nothing is left that the host may signal. EPERM while the
+/// leader runs is a real refusal. `leader_exited` is asked only for EPERM.
+fn signal_outcome(
+    sent: rustix::io::Result<()>,
+    leader_exited: impl FnOnce() -> std::io::Result<bool>,
+) -> std::io::Result<Signalled> {
+    match sent {
+        Ok(()) => Ok(Signalled::Delivered),
+        Err(Errno::SRCH) => Ok(Signalled::NothingLeft),
+        Err(Errno::PERM) if leader_exited()? => Ok(Signalled::NothingLeft),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether the agent has exited, without waiting and without reaping it.
+fn leader_exited(agent: Pid) -> std::io::Result<bool> {
+    loop {
+        match waitid(
+            WaitId::Pid(agent),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+        ) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn pty_size(cols: u16, rows: u16) -> PtySize {
