@@ -9,14 +9,16 @@
 #      agent's first message.
 # It returns once the agent has started; it does not wait for it. The agent
 # then runs in the background, in a host process of linear-tui's own: it
-# outlives linear-tui and the terminal. `linear-tui agent list` shows it and
-# `linear-tui agent stop <issue>` ends it. This needs a linear-tui built with
+# outlives linear-tui and the terminal. This needs a linear-tui built with
 # the embedded terminal (`--features agent-terminal`, or a release binary
 # that has it), and `linear-tui` on PATH.
 #
 # Differences from cmux.sh:
-#   - No workspace opens, so nothing shows the agent until you ask linear-tui
-#     to (`g w` on the issue).
+#   - No workspace opens, and the agent's terminal cannot be seen at all for
+#     now: `linear-tui agent list` shows that it runs and its state, and
+#     `linear-tui agent stop <issue>` ends it. Showing it inside linear-tui
+#     comes in a later release. Until then this recipe suits an agent that
+#     runs without needing answers, as you cannot reply to it.
 #   - The prompt reaches the agent as its first argument, read from
 #     LINEAR_TUI_PROMPT_FILE before this script returns, so the file is not
 #     copied.

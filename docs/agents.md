@@ -197,9 +197,13 @@ instance holds it: nothing is moved. The recipes are in
 herdr. It makes the worktree as `cmux.sh` does, then runs
 `linear-tui agent start`, which runs the agent in a background host process of
 linear-tui's own, so it keeps running when linear-tui or the terminal closes.
-`linear-tui agent list` shows it and `linear-tui agent stop ENG-42` ends it;
-the commands are in [cli.md](cli.md#linear-tui-agent-start-issue---cwd-dir----command).
-It needs a linear-tui built with the embedded terminal.
+For now the agent's terminal cannot be seen: `linear-tui agent list` shows
+that it runs and its state, and `linear-tui agent stop ENG-42` ends it.
+Showing it inside linear-tui comes in a later release. As you cannot see or
+answer the agent yet, the recipe suits an agent that runs without needing
+answers. The commands are in
+[cli.md](cli.md#linear-tui-agent-start-issue---cwd-dir----command). It needs a
+linear-tui built with the embedded terminal.
 
 ```toml
 [agent]
