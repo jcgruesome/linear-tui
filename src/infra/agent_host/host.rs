@@ -22,16 +22,14 @@ use ghostty_vt::terminal::{Event as TermEvent, Options};
 use ghostty_vt::{Terminal, snapshot};
 use portable_pty::{CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, getuid, kill_process_group};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{UnixListener, UnixStream};
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::net::UnixListener;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
+use self::connection::{Answer, Request, accept};
 use super::files::{Agents, Claim};
-use super::protocol::{
-    ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb, read_frame, write_frame,
-};
+use super::protocol::{ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb};
 use super::state::StateTracker;
 use super::{EMULATOR, SCROLLBACK};
 use crate::core::entity::{AgentStatus, HostStart};
@@ -56,10 +54,6 @@ const AGENT_BACKLOG: usize = 64;
 const REQUEST_BACKLOG: usize = 256;
 /// The unfinished escape sequence or character a snapshot can carry.
 const CONTINUATION_MAX: usize = 64;
-/// How long the listener pauses after a failed accept, so a persistent
-/// failure (out of file descriptors) does not spin.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
-
 /// Held while a PTY is opened and its agent started.
 static PTY_OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -149,33 +143,6 @@ enum FromAgent {
     Output(Vec<u8>),
     Exited(std::io::Result<ExitStatus>),
     WriteFailed(std::io::Error),
-}
-
-/// What client connections ask of the loop.
-enum Request {
-    Hello {
-        hello: ClientHello,
-        answer: oneshot::Sender<Answer>,
-    },
-    Input(Vec<u8>),
-    Resize {
-        cols: u16,
-        rows: u16,
-    },
-    Stop,
-    Gone(u64),
-}
-
-/// The loop's answer to a hello.
-enum Answer {
-    Asked(HostHello),
-    Refused(HostHello, String),
-    Attached {
-        hello: HostHello,
-        client: u64,
-        frames: mpsc::Receiver<Frame>,
-        killed: oneshot::Receiver<()>,
-    },
 }
 
 /// One turn of the loop's input.
@@ -824,120 +791,6 @@ fn bind(socket: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-/// Accept connections from this user, each served by a task of its own.
-async fn accept(listener: UnixListener, requests: mpsc::Sender<Request>) {
-    let me = getuid().as_raw();
-    loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
-            Err(error) => {
-                tracing::warn!("accepting a client failed: {error}");
-                tokio::time::sleep(ACCEPT_PAUSE).await;
-                continue;
-            }
-        };
-        match stream.peer_cred() {
-            Ok(peer) if peer.uid() == me => {
-                let requests = requests.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = serve_client(stream, requests).await {
-                        tracing::debug!("a client was dropped: {error:#}");
-                    }
-                });
-            }
-            Ok(peer) => tracing::warn!("refused a connection from user {}", peer.uid()),
-            Err(error) => tracing::warn!("refused a connection of unknown user: {error}"),
-        }
-    }
-}
-
-/// One connection: its hello, then asking, a refusal, or the attached stream.
-async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -> Result<()> {
-    let hello = match read_frame(&mut stream).await? {
-        Frame::ClientHello(hello) => hello,
-        other => bail!("a client began with {}", other.name()),
-    };
-    let (answer, answered) = oneshot::channel();
-    requests
-        .send(Request::Hello { hello, answer })
-        .await
-        .context("the host is ending")?;
-    match answered.await.context("the host is ending")? {
-        Answer::Asked(hello) => {
-            write_frame(&mut stream, &Frame::HostHello(hello)).await?;
-            // An asker may follow its hello with a stop. Anything else ends
-            // the connection, and so does the asker closing it.
-            match read_frame(&mut stream).await {
-                Ok(Frame::Stop) => {
-                    requests
-                        .send(Request::Stop)
-                        .await
-                        .context("the host is ending")?;
-                    // Held open until the host exits: the close tells the
-                    // asker that the stop is done.
-                    std::future::pending::<()>().await;
-                    Ok(())
-                }
-                Ok(other) => bail!("an asker sent {}", other.name()),
-                Err(_closed) => Ok(()),
-            }
-        }
-        Answer::Refused(hello, reason) => {
-            write_frame(&mut stream, &Frame::HostHello(hello)).await?;
-            write_frame(&mut stream, &Frame::Refused(reason)).await
-        }
-        Answer::Attached {
-            hello,
-            client,
-            frames,
-            killed,
-        } => {
-            let (reader, writer) = stream.into_split();
-            // Whichever ends first ends the connection; dropping the halves
-            // closes it.
-            let outcome = tokio::select! {
-                outcome = read_client(reader, &requests) => outcome,
-                outcome = write_client(writer, hello, frames) => outcome,
-                _ = killed => Err(anyhow!("it fell behind")),
-            };
-            // Nobody to tell once the host is ending.
-            let _ = requests.send(Request::Gone(client)).await;
-            outcome
-        }
-    }
-}
-
-/// An attached client's frames, as requests to the loop.
-async fn read_client(mut reader: OwnedReadHalf, requests: &mpsc::Sender<Request>) -> Result<()> {
-    loop {
-        let request = match read_frame(&mut reader).await? {
-            Frame::Input(bytes) => Request::Input(bytes),
-            Frame::Resize { cols, rows } => {
-                ensure!(
-                    cols > 0 && rows > 0,
-                    "a client asked for a terminal of {cols} by {rows}"
-                );
-                Request::Resize { cols, rows }
-            }
-            Frame::Stop => Request::Stop,
-            other => bail!("an attached client sent {}", other.name()),
-        };
-        requests.send(request).await.context("the host is ending")?;
-    }
-}
-
-/// The hello, then the client's queue, as it fills.
-async fn write_client(
-    mut writer: OwnedWriteHalf,
-    hello: HostHello,
-    mut frames: mpsc::Receiver<Frame>,
-) -> Result<()> {
-    write_frame(&mut writer, &Frame::HostHello(hello)).await?;
-    while let Some(frame) = frames.recv().await {
-        write_frame(&mut writer, &frame).await?;
-    }
-    Ok(())
-}
-
+mod connection;
 #[cfg(test)]
 mod tests;
