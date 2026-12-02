@@ -523,24 +523,26 @@ async fn another_version_can_ask_and_stop_but_not_attach() {
     assert!(!host.socket.exists());
 }
 
-/// Stopping ends the agent's children too.
-#[tokio::test(flavor = "current_thread")]
-async fn stopping_ends_the_agents_children_too() {
-    let host = start("host-children", "sleep 300 & echo $! > pidfile; wait");
-    let pidfile = host.scratch.join("pidfile");
+/// The pid a stub wrote to `pidfile` in its directory.
+async fn written_pid(dir: &Path) -> rustix::process::Pid {
+    let pidfile = dir.join("pidfile");
     let deadline = Instant::now() + PATIENCE;
-    let pid = loop {
+    loop {
         if let Some(pid) = std::fs::read_to_string(&pidfile)
             .ok()
             .and_then(|text| text.trim().parse::<i32>().ok())
         {
-            break rustix::process::Pid::from_raw(pid).unwrap();
+            let pid = rustix::process::Pid::from_raw(pid).unwrap();
+            assert!(rustix::process::test_kill_process(pid).is_ok());
+            return pid;
         }
         assert!(Instant::now() < deadline, "the stub wrote no pid");
         tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert!(rustix::process::test_kill_process(pid).is_ok());
-    client::stop(&host.socket, PATIENCE).await.unwrap();
+    }
+}
+
+/// Wait for `pid` to be gone, or fail with words.
+async fn gone(pid: rustix::process::Pid) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while rustix::process::test_kill_process(pid).is_ok() {
         assert!(
@@ -549,6 +551,89 @@ async fn stopping_ends_the_agents_children_too() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// Stopping ends the agent's children too.
+#[tokio::test(flavor = "current_thread")]
+async fn stopping_ends_the_agents_children_too() {
+    let host = start("host-children", "sleep 300 & echo $! > pidfile; wait");
+    let pid = written_pid(&host.scratch).await;
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    gone(pid).await;
+}
+
+/// A stop ends a child that ignores the hang-up, even when the agent
+/// itself dies on it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_ends_children_that_ignore_the_hang_up() {
+    let host = start(
+        "host-stubborn",
+        "(trap '' HUP; sleep 300) & echo $! > pidfile; wait",
+    );
+    let pid = written_pid(&host.scratch).await;
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    gone(pid).await;
+}
+
+/// A stop after the agent exited ends what it left running.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_after_the_exit_ends_what_the_agent_left() {
+    let host = start(
+        "host-leftover",
+        "(trap '' HUP; sleep 300) & echo $! > pidfile",
+    );
+    let pid = written_pid(&host.scratch).await;
+    ask_until(&host.socket, "the exit", |h| h.status == AgentStatus::Done).await;
+    assert!(rustix::process::test_kill_process(pid).is_ok());
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    gone(pid).await;
+}
+
+/// An attach at a size beyond the largest is refused, and the host runs on
+/// at its size.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attach_beyond_the_largest_size_is_refused() {
+    let host = start("host-huge", "cat");
+    let refusal = client::attach(&host.socket, PATIENCE, 65535, 65535, None, None)
+        .await
+        .err()
+        .expect("the attach was not refused");
+    let refusal = format!("{refusal:#}");
+    assert!(
+        refusal.contains("cannot be shown at 65535 by 65535"),
+        "{refusal}"
+    );
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!((hello.cols, hello.rows), (100, 30));
+    assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// A resize beyond the largest size drops that client, and the host runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_resize_beyond_the_largest_size_drops_the_client() {
+    let host = start("host-hugeresize", "cat");
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    mirror
+        .attached
+        .send(&Frame::Resize {
+            cols: 2000,
+            rows: 50,
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, mirror.attached.next()).await {
+            Ok(Ok(frame)) => mirror.apply(frame),
+            Ok(Err(_)) => break,
+            Err(_) => panic!("the client was not dropped within {PATIENCE:?}"),
+        }
+    }
+    assert!(mirror.sizes.is_empty(), "{:?}", mirror.sizes);
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!((hello.cols, hello.rows), (100, 30));
+    assert_ne!(hello.status, AgentStatus::Done);
 }
 
 /// An agent that ignores the hang-up is killed.
@@ -838,7 +923,7 @@ fn the_exit_waits_for_the_output_to_end() {
     };
     assert!(!gate.due(t), "an output that ended is not an exit");
     let mut gate = ExitGate {
-        reaped: Some(t),
+        exited_at: Some(t),
         ..ExitGate::default()
     };
     assert!(!gate.due(t));
@@ -853,7 +938,7 @@ fn the_exit_waits_for_the_output_to_end() {
 fn an_exit_whose_output_never_ends_is_told_after_the_drain() {
     let t = Instant::now();
     let gate = ExitGate {
-        reaped: Some(t),
+        exited_at: Some(t),
         output_ended: false,
     };
     assert_eq!(gate.wake(), Some(t + EXIT_DRAIN));

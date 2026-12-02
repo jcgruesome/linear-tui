@@ -20,9 +20,11 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use ghostty_vt::style::RgbColor;
 use ghostty_vt::terminal::{Event as TermEvent, Options};
 use ghostty_vt::{Terminal, snapshot};
-use portable_pty::{CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, waitid,
+};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
@@ -78,6 +80,16 @@ const DEFAULT_BG: RgbColor = RgbColor {
     g: 16,
     b: 20,
 };
+
+/// The largest terminal a client may ask for. Beyond it a client is in
+/// error: its attach is refused, or it is dropped.
+const MAX_COLS: u16 = 1000;
+const MAX_ROWS: u16 = 500;
+
+/// Whether a client may ask for a terminal of `cols` by `rows`.
+fn size_allowed(cols: u16, rows: u16) -> bool {
+    (1..=MAX_COLS).contains(&cols) && (1..=MAX_ROWS).contains(&rows)
+}
 
 /// Variables of the outer terminal that the agent must not see.
 const HIDDEN_ENV: [&str; 4] = ["TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"];
@@ -160,7 +172,8 @@ enum FromAgent {
     Output(Vec<u8>),
     /// The PTY reached end of file: no output follows.
     OutputEnded,
-    Exited(std::io::Result<ExitStatus>),
+    /// The agent exited; the words say how. It is not reaped yet.
+    Exited(std::io::Result<String>),
     WriteFailed(std::io::Error),
 }
 
@@ -191,21 +204,21 @@ enum Ending {
 /// open. So `Exited` never overtakes the agent's last output.
 #[derive(Default)]
 struct ExitGate {
-    /// When the agent's exit status arrived.
-    reaped: Option<Instant>,
+    /// When the agent exited (it stays unreaped while the host runs).
+    exited_at: Option<Instant>,
     /// Whether the PTY reached end of file.
     output_ended: bool,
 }
 
 impl ExitGate {
     fn due(&self, now: Instant) -> bool {
-        self.reaped
+        self.exited_at
             .is_some_and(|at| self.output_ended || now >= at + EXIT_DRAIN)
     }
 
     /// When `due` turns true by time alone, if it will.
     fn wake(&self) -> Option<Instant> {
-        self.reaped
+        self.exited_at
             .filter(|_| !self.output_ended)
             .map(|at| at + EXIT_DRAIN)
     }
@@ -239,6 +252,10 @@ struct Pty {
     /// The agent's process id, which names its process group: portable-pty
     /// makes the agent a session leader.
     group: Pid,
+    /// Dropping it lets the exit thread reap the agent. Until then an agent
+    /// that exited stays a zombie, so `group` still names its group, never
+    /// a stranger's, and a stop can end what the agent left running.
+    _reap: std::sync::mpsc::Sender<()>,
 }
 
 struct Host {
@@ -388,11 +405,17 @@ impl Host {
             FromAgent::Exited(status) => {
                 let status = status.context("waiting for the agent")?;
                 tracing::info!("{}'s agent exited: {status}", self.start.identifier);
-                self.exit.reaped = Some(now);
-                if matches!(self.ending, Ending::Running) {
-                    Ok(Flow::Serve)
-                } else {
-                    Ok(Flow::End)
+                self.exit.exited_at = Some(now);
+                match self.ending {
+                    Ending::Running => Ok(Flow::Serve),
+                    // It died on the hang-up. A child that ignores the
+                    // hang-up must not outlive the stop.
+                    Ending::HungUp { .. } => {
+                        self.signal_what_is_left(Signal::KILL)?;
+                        Ok(Flow::End)
+                    }
+                    // The whole group was killed already.
+                    Ending::Killed { .. } => Ok(Flow::End),
                 }
             }
             FromAgent::WriteFailed(error) => {
@@ -438,7 +461,12 @@ impl Host {
                 self.write_pty(bytes);
                 self.tracker.input();
             }
-            Request::Resize { cols, rows } => self.resize(cols, rows, now)?,
+            Request::Resize { client, cols, rows } => {
+                if let Err(error) = self.resize(cols, rows, now)? {
+                    tracing::warn!("client {client} was dropped: {error:#}");
+                    self.drop_client(client);
+                }
+            }
             Request::Stop => return self.stop(now),
             Request::Gone(client) => {
                 self.clients.remove(&client);
@@ -460,8 +488,11 @@ impl Host {
             );
             return Ok(Answer::Refused(self.hello(now), reason));
         }
-        if cols == 0 || rows == 0 {
-            let reason = format!("the agent cannot be shown at {cols} by {rows}");
+        if !size_allowed(cols, rows) {
+            let reason = format!(
+                "the agent cannot be shown at {cols} by {rows}: \
+                 from 1 by 1 to {MAX_COLS} by {MAX_ROWS}"
+            );
             return Ok(Answer::Refused(self.hello(now), reason));
         }
         let (queue, frames) = mpsc::channel(self.client_queue);
@@ -528,7 +559,15 @@ impl Host {
             bg,
             ..
         } = pending;
-        self.resize(cols, rows, now)?;
+        // Checked first: a refusal here has changed nothing. A refusal
+        // after it (the snapshot) leaves the agent at this size.
+        if let Err(error) = self.resize(cols, rows, now)? {
+            refuse(
+                entry,
+                format!("the agent cannot be shown at {cols} by {rows}: {error:#}"),
+            );
+            return Ok(());
+        }
         if let Some(fg) = fg {
             self.term.set_default_fg_color(Some(rgb(fg)))?;
         }
@@ -593,35 +632,49 @@ impl Host {
         }
     }
 
-    /// Resize PTY and terminal, and tell every registered client.
-    fn resize(&mut self, cols: u16, rows: u16, now: Instant) -> Result<()> {
+    /// Resize PTY and terminal together, and tell every registered client.
+    /// The inner error is the request's: PTY and terminal are both left at
+    /// their old size. The outer one is the host's: the PTY could not be put
+    /// back to agree with the terminal.
+    fn resize(&mut self, cols: u16, rows: u16, now: Instant) -> Result<Result<()>> {
         if (cols, rows) == (self.cols, self.rows) {
-            return Ok(());
+            return Ok(Ok(()));
         }
-        self.pty
-            .master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("resizing the agent's PTY")?;
-        self.term
-            .resize(cols, rows, 0, 0)
-            .context("resizing the agent's terminal")?;
+        if let Err(error) = self.pty.master.resize(pty_size(cols, rows)) {
+            return Ok(Err(error.context("resizing the agent's PTY")));
+        }
+        if let Err(error) = self.term.resize(cols, rows, 0, 0) {
+            self.pty
+                .master
+                .resize(pty_size(self.cols, self.rows))
+                .context("putting the agent's PTY back after its terminal refused a size")?;
+            return Ok(Err(
+                anyhow::Error::new(error).context("resizing the agent's terminal")
+            ));
+        }
         (self.cols, self.rows) = (cols, rows);
         self.tracker.resized(now);
         // An in-band size report (mode 2048) goes back to the agent.
         self.drain_terminal();
         self.broadcast(&Frame::Size { cols, rows });
-        Ok(())
+        Ok(Ok(()))
+    }
+
+    /// Drop a client and close its connection.
+    fn drop_client(&mut self, client: u64) {
+        if let Some(entry) = self.clients.remove(&client) {
+            // A connection that already ended cannot be told.
+            let _ = entry.kill.send(());
+        }
+        self.pending.remove(&client);
     }
 
     /// Hang up the agent's process group; the kill follows in `on_time`.
     fn stop(&mut self, now: Instant) -> Result<Flow> {
-        if self.exit.reaped.is_some() {
-            // Its process id may already name another process: signal nothing.
+        if self.exit.exited_at.is_some() {
+            // The agent is gone but unreaped, so its id still names its
+            // group: end whatever it left running.
+            self.signal_what_is_left(Signal::KILL)?;
             return Ok(Flow::End);
         }
         if matches!(self.ending, Ending::Running) {
@@ -701,6 +754,23 @@ impl Host {
         }
     }
 
+    /// Signal the group of an agent that has exited (and is unreaped), to
+    /// end what it left running.
+    fn signal_what_is_left(&self, signal: Signal) -> Result<()> {
+        match kill_process_group(self.pty.group, signal) {
+            // macOS refuses to signal a group whose only member is the
+            // agent's zombie (seen: EPERM); then nothing is left to end.
+            Err(Errno::PERM) => {
+                tracing::debug!("nothing left running in {}'s group", self.start.identifier);
+                Ok(())
+            }
+            Ok(()) | Err(Errno::SRCH) => Ok(()),
+            Err(error) => Err(error).with_context(|| {
+                format!("sending {signal:?} to {}'s group", self.start.identifier)
+            }),
+        }
+    }
+
     /// Act on what the terminal produced while it was fed or resized.
     fn drain_terminal(&mut self) {
         let events: Vec<TermEvent> = self.term.events().collect();
@@ -763,10 +833,7 @@ impl Host {
             }
         }
         for client in dropped {
-            if let Some(entry) = self.clients.remove(&client) {
-                // A connection that already ended cannot be told.
-                let _ = entry.kill.send(());
-            }
+            self.drop_client(client);
         }
     }
 
@@ -790,6 +857,15 @@ impl Host {
 fn refuse(client: Client, reason: String) {
     // A queue that cannot take it belongs to a client already gone.
     let _ = client.queue.try_send(Frame::Refused(reason));
+}
+
+fn pty_size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 fn rgb(Rgb(r, g, b): Rgb) -> RgbColor {
@@ -845,16 +921,12 @@ impl Pty {
                 .context("killing an agent with no process id")?;
             bail!("the agent started, but without a process id");
         };
-        let pty = Self {
-            master: pair.master,
-            input: None,
-            group,
-        };
-        let started = pty.start_threads(child, events);
-        match started {
-            Ok(input) => Ok(Self {
+        match Self::start_threads(&*pair.master, group, child, events) {
+            Ok((input, reap)) => Ok(Self {
+                master: pair.master,
                 input: Some(input),
-                ..pty
+                group,
+                _reap: reap,
             }),
             Err(error) => {
                 if let Err(kill) = kill_process_group(group, Signal::KILL) {
@@ -866,12 +938,15 @@ impl Pty {
     }
 
     fn start_threads(
-        &self,
+        master: &dyn MasterPty,
+        group: Pid,
         mut child: Box<dyn portable_pty::Child + Send + Sync>,
         events: mpsc::Sender<FromAgent>,
-    ) -> Result<std::sync::mpsc::Sender<Vec<u8>>> {
-        let mut reader = self
-            .master
+    ) -> Result<(
+        std::sync::mpsc::Sender<Vec<u8>>,
+        std::sync::mpsc::Sender<()>,
+    )> {
+        let mut reader = master
             .try_clone_reader()
             .context("reading the agent's PTY")?;
         let output = events.clone();
@@ -903,10 +978,7 @@ impl Pty {
             })
             .context("starting the agent's output thread")?;
 
-        let mut writer = self
-            .master
-            .take_writer()
-            .context("writing the agent's PTY")?;
+        let mut writer = master.take_writer().context("writing the agent's PTY")?;
         let (input, inputs) = std::sync::mpsc::channel::<Vec<u8>>();
         let failed = events.clone();
         std::thread::Builder::new()
@@ -922,15 +994,53 @@ impl Pty {
             })
             .context("starting the agent's input thread")?;
 
+        let (reap, reaping) = std::sync::mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("agent-exit".into())
             .spawn(move || {
-                let status = child.wait();
+                let status = wait_unreaped(group);
                 // Nobody to tell once the loop has ended.
                 let _ = events.blocking_send(FromAgent::Exited(status));
+                // Reaped only once the host lets go (its `Pty` drops): see
+                // `Pty::_reap`. Nothing is ever sent; the end of the channel
+                // is the signal.
+                let _ = reaping.recv();
+                if let Err(error) = child.wait() {
+                    tracing::warn!("reaping the agent failed: {error}");
+                }
             })
             .context("starting the agent's exit thread")?;
-        Ok(input)
+        Ok((input, reap))
+    }
+}
+
+/// Wait for the agent to exit, leaving it unreaped (`WNOWAIT`), and say how
+/// it ended.
+fn wait_unreaped(agent: Pid) -> std::io::Result<String> {
+    loop {
+        match waitid(
+            WaitId::Pid(agent),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(status)) => return Ok(describe(&status)),
+            Ok(None) => {
+                return Err(std::io::Error::other(
+                    "waitid returned no status without WNOHANG",
+                ));
+            }
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn describe(status: &WaitIdStatus) -> String {
+    if let Some(code) = status.exit_status() {
+        format!("exit status {code}")
+    } else if let Some(signal) = status.terminating_signal() {
+        format!("signal {signal}")
+    } else {
+        "an unknown way".to_owned()
     }
 }
 

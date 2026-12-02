@@ -23,6 +23,7 @@ pub(super) enum Request {
     },
     Input(Vec<u8>),
     Resize {
+        client: u64,
         cols: u16,
         rows: u16,
     },
@@ -114,9 +115,9 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
             // Whichever ends first ends the connection; dropping the halves
             // closes it.
             let outcome = tokio::select! {
-                outcome = read_client(reader, &requests) => outcome,
+                outcome = read_client(reader, client, &requests) => outcome,
                 outcome = write_client(writer, hello, frames) => outcome,
-                Ok(()) = killed => Err(anyhow!("it fell behind")),
+                Ok(()) = killed => Err(anyhow!("the host dropped it")),
             };
             // Nobody to tell once the host is ending.
             let _ = requests.send(Request::Gone(client)).await;
@@ -126,16 +127,20 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
 }
 
 /// An attached client's frames, as requests to the loop.
-async fn read_client(mut reader: OwnedReadHalf, requests: &mpsc::Sender<Request>) -> Result<()> {
+async fn read_client(
+    mut reader: OwnedReadHalf,
+    client: u64,
+    requests: &mpsc::Sender<Request>,
+) -> Result<()> {
     loop {
         let request = match read_frame(&mut reader).await? {
             Frame::Input(bytes) => Request::Input(bytes),
             Frame::Resize { cols, rows } => {
                 ensure!(
-                    cols > 0 && rows > 0,
+                    super::size_allowed(cols, rows),
                     "a client asked for a terminal of {cols} by {rows}"
                 );
-                Request::Resize { cols, rows }
+                Request::Resize { client, cols, rows }
             }
             Frame::Stop => Request::Stop,
             other => bail!("an attached client sent {}", other.name()),
