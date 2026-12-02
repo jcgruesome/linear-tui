@@ -52,8 +52,17 @@ const READ_CHUNK: usize = 64 * 1024;
 const AGENT_BACKLOG: usize = 64;
 /// Requests from clients the loop may have waiting.
 const REQUEST_BACKLOG: usize = 256;
-/// The unfinished escape sequence or character a snapshot can carry.
-const CONTINUATION_MAX: usize = 64;
+/// The longest unfinished escape sequence or character a snapshot can
+/// carry. The emulator keeps at most this many bytes of the sequence in
+/// progress, and its write speed does not change with it (measured: 64 B to
+/// 1 MiB alike), so it costs at most 64 KiB per host and per snapshot. An
+/// attach inside a longer sequence waits for it to end.
+const CONTINUATION_MAX: usize = 64 * 1024;
+/// How long an attach may wait for a sequence too long to copy to end.
+const ATTACH_WAIT: Duration = Duration::from_secs(2);
+/// How long after the agent's exit its output may still arrive, when a
+/// child of its own holds the PTY open, before clients are told it exited.
+const EXIT_DRAIN: Duration = Duration::from_millis(500);
 /// Held while a PTY is opened and its agent started.
 static PTY_OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -120,8 +129,10 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Result<(), String>)) -> Resu
     }
 }
 
-/// The terminal the host keeps, as every host makes it.
-fn new_terminal() -> Result<Terminal> {
+/// The terminal the host keeps, as every host makes it, keeping
+/// `continuation` bytes of an unfinished sequence (the host passes
+/// `CONTINUATION_MAX`; tests pass less, to reach the limit cheaply).
+fn new_terminal(continuation: usize) -> Result<Terminal> {
     let mut term = Terminal::new(Options {
         cols: START_COLS,
         rows: START_ROWS,
@@ -129,7 +140,7 @@ fn new_terminal() -> Result<Terminal> {
     })
     .context("creating the agent's terminal")?;
     // So a snapshot taken inside an escape sequence or a character is whole.
-    term.set_continuation_max_bytes(CONTINUATION_MAX)?;
+    term.set_continuation_max_bytes(continuation)?;
     // Colour queries are answered only once default colours are set.
     term.set_default_fg_color(Some(DEFAULT_FG))?;
     term.set_default_bg_color(Some(DEFAULT_BG))?;
@@ -138,9 +149,17 @@ fn new_terminal() -> Result<Terminal> {
     Ok(term)
 }
 
+/// Whether a snapshot of `term` can carry its parser's state: not inside a
+/// sequence longer than the continuation it keeps.
+fn copyable(term: &Terminal) -> bool {
+    term.continuation().is_ok()
+}
+
 /// What the PTY threads tell the loop.
 enum FromAgent {
     Output(Vec<u8>),
+    /// The PTY reached end of file: no output follows.
+    OutputEnded,
     Exited(std::io::Result<ExitStatus>),
     WriteFailed(std::io::Error),
 }
@@ -167,12 +186,49 @@ enum Ending {
     Killed { give_up_at: Instant },
 }
 
-/// An attached client, as the loop holds it.
+/// When clients may be told the agent exited: once its output has ended,
+/// or `EXIT_DRAIN` after its exit when a child of its own holds the PTY
+/// open. So `Exited` never overtakes the agent's last output.
+#[derive(Default)]
+struct ExitGate {
+    /// When the agent's exit status arrived.
+    reaped: Option<Instant>,
+    /// Whether the PTY reached end of file.
+    output_ended: bool,
+}
+
+impl ExitGate {
+    fn due(&self, now: Instant) -> bool {
+        self.reaped
+            .is_some_and(|at| self.output_ended || now >= at + EXIT_DRAIN)
+    }
+
+    /// When `due` turns true by time alone, if it will.
+    fn wake(&self) -> Option<Instant> {
+        self.reaped
+            .filter(|_| !self.output_ended)
+            .map(|at| at + EXIT_DRAIN)
+    }
+}
+
+/// A client's queue, as the loop holds it.
 struct Client {
     queue: mpsc::Sender<Frame>,
-    /// Dropping it ends the client's connection task, even one stuck writing
-    /// to a client that stopped reading.
-    _kill: oneshot::Sender<()>,
+    /// Sending on it ends the client's connection task, even one stuck
+    /// writing to a client that stopped reading. Dropping it does not, so a
+    /// refusal queued last is still written.
+    kill: oneshot::Sender<()>,
+}
+
+/// An attacher that has had its hello and waits for a copyable screen. It
+/// is sent nothing, and its size and colours wait too.
+struct Pending {
+    client: Client,
+    cols: u16,
+    rows: u16,
+    fg: Option<Rgb>,
+    bg: Option<Rgb>,
+    since: Instant,
 }
 
 /// The agent's PTY, from the loop's side.
@@ -194,11 +250,14 @@ struct Host {
     tracker: StateTracker,
     pty: Pty,
     clients: BTreeMap<u64, Client>,
+    pending: BTreeMap<u64, Pending>,
     next_client: u64,
     title: String,
     cols: u16,
     rows: u16,
     announced: AgentStatus,
+    exit: ExitGate,
+    /// Whether clients have been told of the exit; then the status is done.
     exited: bool,
     linger_until: Option<Instant>,
     ending: Ending,
@@ -221,8 +280,9 @@ impl Host {
             env,
         } = config;
         ensure!(
-            client_queue >= 2,
-            "a client queue must hold at least the screen and the exit, not {client_queue}"
+            client_queue >= 3,
+            "a client queue must hold at least the screen, the title and the state, \
+             not {client_queue}"
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -235,7 +295,7 @@ impl Host {
         let claim = agents
             .claim(identifier)?
             .ok_or_else(|| anyhow!("{identifier} already has an agent running"))?;
-        let term = new_terminal()?;
+        let term = new_terminal(CONTINUATION_MAX)?;
         // Bound before the agent starts, so a socket that cannot be bound
         // leaves no agent behind; a start that fails after it drops the
         // claim, which removes the socket.
@@ -257,11 +317,13 @@ impl Host {
             tracker,
             pty,
             clients: BTreeMap::new(),
+            pending: BTreeMap::new(),
             next_client: 0,
             title: String::new(),
             cols: START_COLS,
             rows: START_ROWS,
             announced,
+            exit: ExitGate::default(),
             exited: false,
             linger_until: None,
             ending: Ending::Running,
@@ -278,8 +340,8 @@ impl Host {
             // The only await in the loop. Every handler below is a plain
             // function, so each event is handled whole in one turn: a chunk
             // of output reaches the terminal and every client's queue
-            // together, and an attach takes its snapshot and registers its
-            // queue with no chunk falling between them.
+            // together, and an attach, deferred or not, takes its snapshot
+            // and registers its queue with no chunk falling between them.
             let event = tokio::select! {
                 Some(event) = self.agent.recv() => Event::Agent(event),
                 Some(request) = self.requests.recv() => Event::Request(request),
@@ -300,6 +362,9 @@ impl Host {
         if flow == Flow::Serve {
             flow = self.on_time(now)?;
         }
+        if flow == Flow::Serve {
+            self.declare_exit(now)?;
+        }
         self.announce(now);
         Ok(flow)
     }
@@ -311,16 +376,20 @@ impl Host {
                 self.drain_terminal();
                 self.tracker.output(now);
                 self.broadcast(&Frame::Output(chunk));
+                // After the broadcast: a snapshot taken now holds this chunk,
+                // so an attacher registered now must not be sent it.
+                self.register_pending(now)?;
+                Ok(Flow::Serve)
+            }
+            FromAgent::OutputEnded => {
+                self.exit.output_ended = true;
                 Ok(Flow::Serve)
             }
             FromAgent::Exited(status) => {
                 let status = status.context("waiting for the agent")?;
                 tracing::info!("{}'s agent exited: {status}", self.start.identifier);
-                self.exited = true;
-                self.tracker.exited();
-                self.broadcast(&Frame::Exited);
+                self.exit.reaped = Some(now);
                 if matches!(self.ending, Ending::Running) {
-                    self.linger_until = Some(now + self.linger);
                     Ok(Flow::Serve)
                 } else {
                     Ok(Flow::End)
@@ -337,6 +406,24 @@ impl Host {
         }
     }
 
+    /// Tell clients the agent exited, when its `ExitGate` says so.
+    fn declare_exit(&mut self, now: Instant) -> Result<()> {
+        if self.exited || !self.exit.due(now) {
+            return Ok(());
+        }
+        self.exited = true;
+        self.tracker.exited();
+        self.broadcast(&Frame::Exited);
+        let reason = format!(
+            "{}'s agent exited in the middle of an escape sequence longer than \
+             {CONTINUATION_MAX} bytes, so its screen cannot be copied",
+            self.start.identifier
+        );
+        self.refuse_pending(|_| true, &reason);
+        self.linger_until = Some(now + self.linger);
+        Ok(())
+    }
+
     fn on_request(&mut self, request: Request, now: Instant) -> Result<Flow> {
         match request {
             Request::Hello { hello, answer } => {
@@ -344,6 +431,7 @@ impl Host {
                 // A client that left before its answer leaves no queue behind.
                 if let Err(Answer::Attached { client, .. }) = answer.send(reply) {
                     self.clients.remove(&client);
+                    self.pending.remove(&client);
                 }
             }
             Request::Input(bytes) => {
@@ -354,6 +442,7 @@ impl Host {
             Request::Stop => return self.stop(now),
             Request::Gone(client) => {
                 self.clients.remove(&client);
+                self.pending.remove(&client);
             }
         }
         Ok(Flow::Serve)
@@ -375,21 +464,70 @@ impl Host {
             let reason = format!("the agent cannot be shown at {cols} by {rows}");
             return Ok(Answer::Refused(self.hello(now), reason));
         }
-        self.attach(cols, rows, fg, bg, now)
+        let (queue, frames) = mpsc::channel(self.client_queue);
+        let (kill, killed) = oneshot::channel();
+        let client = self.next_client;
+        self.next_client += 1;
+        let pending = Pending {
+            client: Client { queue, kill },
+            cols,
+            rows,
+            fg,
+            bg,
+            since: now,
+        };
+        if copyable(&self.term) {
+            self.register(client, pending, false, now)?;
+        } else if self.exited {
+            let reason = format!(
+                "{}'s agent exited in the middle of an escape sequence longer than \
+                 {CONTINUATION_MAX} bytes, so its screen cannot be copied",
+                self.start.identifier
+            );
+            return Ok(Answer::Refused(self.hello(now), reason));
+        } else {
+            // Inside a sequence too long to copy: wait for a later chunk to
+            // end it (`register_pending`).
+            self.pending.insert(client, pending);
+        }
+        Ok(Answer::Attached {
+            hello: self.hello(now),
+            client,
+            frames,
+            killed,
+        })
+    }
+
+    /// Register every waiting attacher, if the screen can be copied now.
+    fn register_pending(&mut self, now: Instant) -> Result<()> {
+        if self.pending.is_empty() || !copyable(&self.term) {
+            return Ok(());
+        }
+        for (client, pending) in std::mem::take(&mut self.pending) {
+            self.register(client, pending, true, now)?;
+        }
+        Ok(())
     }
 
     /// Take the attacher's size and colours, then its snapshot, then
     /// register its queue. All in one turn of the loop, with no await
     /// between snapshot and registration: the client's stream begins exactly
     /// where its snapshot ends.
-    fn attach(
+    fn register(
         &mut self,
-        cols: u16,
-        rows: u16,
-        fg: Option<Rgb>,
-        bg: Option<Rgb>,
+        client: u64,
+        pending: Pending,
+        deferred: bool,
         now: Instant,
-    ) -> Result<Answer> {
+    ) -> Result<()> {
+        let Pending {
+            client: entry,
+            cols,
+            rows,
+            fg,
+            bg,
+            ..
+        } = pending;
         self.resize(cols, rows, now)?;
         if let Some(fg) = fg {
             self.term.set_default_fg_color(Some(rgb(fg)))?;
@@ -399,19 +537,13 @@ impl Host {
         }
         let snapshot = match snapshot::encode(&self.term) {
             Ok(snapshot) => snapshot,
-            // Inside a sequence longer than the continuation kept, the
-            // parser's state cannot be copied until the sequence ends.
-            Err(_) if !self.term.is_vt_ground()? => {
-                let reason = format!(
-                    "the agent is in the middle of an escape sequence longer than \
-                     {CONTINUATION_MAX} bytes, which cannot be copied: attach again"
-                );
-                return Ok(Answer::Refused(self.hello(now), reason));
-            }
             // The attach fails; the agent runs on.
             Err(error) => {
-                let reason = format!("the agent's screen could not be copied: {error}");
-                return Ok(Answer::Refused(self.hello(now), reason));
+                refuse(
+                    entry,
+                    format!("the agent's screen could not be copied: {error}"),
+                );
+                return Ok(());
             }
         };
         // The frame is the tag plus the snapshot.
@@ -420,30 +552,48 @@ impl Host {
                 "the agent's screen is too large to send ({} bytes, the limit is {MAX_FRAME})",
                 snapshot.len()
             );
-            return Ok(Answer::Refused(self.hello(now), reason));
+            refuse(entry, reason);
+            return Ok(());
         }
-        let (queue, frames) = mpsc::channel(self.client_queue);
-        queue
+        entry
+            .queue
             .try_send(Frame::Snapshot(snapshot.to_vec()))
             .expect("a new queue has room for the screen");
+        if deferred {
+            // Its hello went out while it waited, and a snapshot does not
+            // carry the title.
+            for frame in [
+                Frame::Title(self.title.clone()),
+                Frame::State(self.tracker.status(now)),
+            ] {
+                entry
+                    .queue
+                    .try_send(frame)
+                    .expect("a new queue has room for the title and state");
+            }
+        }
         if self.exited {
-            queue
+            entry
+                .queue
                 .try_send(Frame::Exited)
                 .expect("a new queue has room for the exit");
         }
-        let (kill, killed) = oneshot::channel();
-        let client = self.next_client;
-        self.next_client += 1;
-        self.clients.insert(client, Client { queue, _kill: kill });
-        Ok(Answer::Attached {
-            hello: self.hello(now),
-            client,
-            frames,
-            killed,
-        })
+        self.clients.insert(client, entry);
+        Ok(())
     }
 
-    /// Resize PTY and terminal, and tell every attached client.
+    /// Refuse the waiting attachers `which` picks, with `reason`.
+    fn refuse_pending(&mut self, which: impl Fn(&Pending) -> bool, reason: &str) {
+        let (refused, waiting) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(_, pending)| which(pending));
+        self.pending = waiting;
+        for (_, pending) in refused {
+            refuse(pending.client, reason.to_owned());
+        }
+    }
+
+    /// Resize PTY and terminal, and tell every registered client.
     fn resize(&mut self, cols: u16, rows: u16, now: Instant) -> Result<()> {
         if (cols, rows) == (self.cols, self.rows) {
             return Ok(());
@@ -470,7 +620,7 @@ impl Host {
 
     /// Hang up the agent's process group; the kill follows in `on_time`.
     fn stop(&mut self, now: Instant) -> Result<Flow> {
-        if self.exited {
+        if self.exit.reaped.is_some() {
             // Its process id may already name another process: signal nothing.
             return Ok(Flow::End);
         }
@@ -484,11 +634,18 @@ impl Host {
         Ok(Flow::Serve)
     }
 
-    /// The linger's end, and the steps of a stop that come with time.
+    /// The linger's end, attachers that waited too long, and the steps of a
+    /// stop that come with time.
     fn on_time(&mut self, now: Instant) -> Result<Flow> {
         if self.linger_until.is_some_and(|until| now >= until) {
             return Ok(Flow::End);
         }
+        let reason = format!(
+            "{}'s agent has been inside one escape sequence longer than {CONTINUATION_MAX} \
+             bytes for {ATTACH_WAIT:?}, so its screen cannot be copied",
+            self.start.identifier
+        );
+        self.refuse_pending(|pending| now >= pending.since + ATTACH_WAIT, &reason);
         match self.ending {
             Ending::HungUp { kill_at } if now >= kill_at => {
                 tracing::info!("killing {}'s agent", self.start.identifier);
@@ -516,10 +673,22 @@ impl Host {
             Ending::HungUp { kill_at } => Some(kill_at),
             Ending::Killed { give_up_at } => Some(give_up_at),
         };
-        [self.tracker.next_change(now), self.linger_until, ending]
-            .into_iter()
-            .flatten()
-            .min()
+        let exit = self.exit.wake().filter(|_| !self.exited);
+        let waited = self
+            .pending
+            .values()
+            .map(|pending| pending.since + ATTACH_WAIT)
+            .min();
+        [
+            self.tracker.next_change(now),
+            self.linger_until,
+            ending,
+            exit,
+            waited,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn signal(&self, signal: Signal) -> Result<()> {
@@ -578,19 +747,27 @@ impl Host {
         }
     }
 
-    /// Queue `frame` to every attached client without waiting. A client
+    /// Queue `frame` to every registered client without waiting. A client
     /// whose queue is full has fallen behind and is dropped, which closes
     /// its connection; it can attach again for a fresh snapshot.
     fn broadcast(&mut self, frame: &Frame) {
-        self.clients
-            .retain(|client, entry| match entry.queue.try_send(frame.clone()) {
-                Ok(()) => true,
+        let mut dropped = Vec::new();
+        for (client, entry) in &self.clients {
+            match entry.queue.try_send(frame.clone()) {
+                Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
                     tracing::info!("client {client} fell behind and was dropped");
-                    false
+                    dropped.push(*client);
                 }
-                Err(TrySendError::Closed(_)) => false,
-            });
+                Err(TrySendError::Closed(_)) => dropped.push(*client),
+            }
+        }
+        for client in dropped {
+            if let Some(entry) = self.clients.remove(&client) {
+                // A connection that already ended cannot be told.
+                let _ = entry.kill.send(());
+            }
+        }
     }
 
     fn hello(&self, now: Instant) -> HostHello {
@@ -606,6 +783,13 @@ impl Host {
             rows: self.rows,
         }
     }
+}
+
+/// Queue a refusal as the client's last frame. Its connection writes it and
+/// closes once the queue, dropped here, is drained.
+fn refuse(client: Client, reason: String) {
+    // A queue that cannot take it belongs to a client already gone.
+    let _ = client.queue.try_send(Frame::Refused(reason));
 }
 
 fn rgb(Rgb(r, g, b): Rgb) -> RgbColor {
@@ -714,6 +898,8 @@ impl Pty {
                         }
                     }
                 }
+                // Nobody to tell once the loop has ended.
+                let _ = output.blocking_send(FromAgent::OutputEnded);
             })
             .context("starting the agent's output thread")?;
 

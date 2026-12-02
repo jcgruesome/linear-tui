@@ -84,35 +84,44 @@ impl Attached {
 
 /// Attach at `cols` by `rows`, with the outer terminal's colours when known.
 /// The host takes this size. A host of another version refuses, with words
-/// that say what to do.
+/// that say what to do. `limit` bounds the hello and the screen; a host
+/// whose agent is inside a long escape sequence holds the screen back for
+/// up to 2 seconds, so pass more than that.
 pub async fn attach(
     socket: &Path,
+    limit: Duration,
     cols: u16,
     rows: u16,
     fg: Option<Rgb>,
     bg: Option<Rgb>,
 ) -> Result<Attached> {
-    let mut stream = connect(socket).await?;
-    let purpose = Purpose::Attach { cols, rows, fg, bg };
-    write_frame(&mut stream, &hello(purpose)).await?;
-    let (reader, writer) = stream.into_split();
-    let mut frames = Frames {
-        reader,
-        pending: Vec::new(),
-    };
-    let hello = host_hello(frames.next().await?)?;
-    let snapshot = match frames.next().await? {
-        Frame::Snapshot(bytes) => bytes,
-        Frame::Refused(reason) => bail!("{reason}"),
-        other => bail!("the host sent {} instead of its screen", other.name()),
-    };
-    Ok(Attached {
-        hello,
-        snapshot,
-        frames,
-        writer,
+    within(socket, limit, "show its screen", async {
+        let mut stream = connect(socket).await?;
+        let purpose = Purpose::Attach { cols, rows, fg, bg };
+        write_frame(&mut stream, &hello(purpose)).await?;
+        let (reader, writer) = stream.into_split();
+        let mut frames = Frames {
+            reader,
+            pending: Vec::new(),
+        };
+        let hello = host_hello(frames.next().await?)?;
+        let snapshot = match frames.next().await? {
+            Frame::Snapshot(bytes) => bytes,
+            Frame::Refused(reason) => bail!("{reason}"),
+            other => bail!("the host sent {} instead of its screen", other.name()),
+        };
+        Ok(Attached {
+            hello,
+            snapshot,
+            frames,
+            writer,
+        })
     })
+    .await
 }
+
+/// How much room a read makes for the host's bytes.
+const READ_AHEAD: usize = 64 * 1024;
 
 /// Frames off a stream, kept whole across cancelled reads.
 struct Frames {
@@ -123,23 +132,22 @@ struct Frames {
 
 impl Frames {
     async fn next(&mut self) -> Result<Frame> {
-        let mut chunk = [0u8; 64 * 1024];
         loop {
             if let Some((frame, used)) = decode(&self.pending)? {
                 self.pending.drain(..used);
                 return Ok(frame);
             }
-            // `read` is cancel safe: bytes are either taken here, after the
-            // await, or left in the socket.
+            // `read_buf` is cancel safe: bytes are either appended here,
+            // after the await, or left in the socket.
+            self.pending.reserve(READ_AHEAD);
             let read = self
                 .reader
-                .read(&mut chunk)
+                .read_buf(&mut self.pending)
                 .await
                 .context("reading from the host")?;
             if read == 0 {
                 bail!("the host closed the connection");
             }
-            self.pending.extend_from_slice(&chunk[..read]);
         }
     }
 }
@@ -177,4 +185,33 @@ async fn within<T>(
             socket.display()
         )
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::agent_host::scratch::scratch;
+
+    /// An attach to a host that never answers gives up at its limit, with
+    /// words that say so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_attach_to_a_host_that_never_answers_gives_up() {
+        let dir = scratch("client-mute");
+        let socket = dir.join("mute.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let mute = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let limit = Duration::from_millis(200);
+        let error = attach(&socket, limit, 80, 24, None, None)
+            .await
+            .err()
+            .expect("the attach did not give up");
+        assert!(
+            format!("{error:#}").contains("did not show its screen within 200ms"),
+            "{error:#}"
+        );
+        mute.abort();
+    }
 }

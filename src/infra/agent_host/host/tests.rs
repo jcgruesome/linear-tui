@@ -180,18 +180,24 @@ struct Mirror {
     attached: Attached,
     term: Terminal,
     sizes: Vec<(u16, u16)>,
+    title: String,
     exited: bool,
 }
 
 impl Mirror {
     async fn attach(socket: &Path, cols: u16, rows: u16) -> Self {
-        let attached = client::attach(socket, cols, rows, None, None)
+        let attached = client::attach(socket, PATIENCE, cols, rows, None, None)
             .await
             .unwrap();
+        Self::from(attached)
+    }
+
+    fn from(attached: Attached) -> Self {
         let term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
             .unwrap();
         Self {
+            title: attached.hello.title.clone(),
             attached,
             term,
             sizes: Vec::new(),
@@ -221,6 +227,20 @@ impl Mirror {
         }
     }
 
+    /// Apply frames until `Exited`, and give the screen as it was then.
+    async fn until_exit(&mut self) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.exited {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let frame = tokio::time::timeout(left, self.attached.next())
+                .await
+                .expect("the exit did not come")
+                .unwrap();
+            self.apply(frame);
+        }
+        self.screen()
+    }
+
     fn apply(&mut self, frame: Frame) {
         match frame {
             Frame::Output(bytes) => feed(&mut self.term, &bytes),
@@ -229,7 +249,8 @@ impl Mirror {
                 self.sizes.push((cols, rows));
             }
             Frame::Exited => self.exited = true,
-            Frame::State(_) | Frame::Title(_) => {}
+            Frame::Title(title) => self.title = title,
+            Frame::State(_) => {}
             other => panic!("a client was sent {other:?}"),
         }
     }
@@ -401,7 +422,7 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
     let host = start_with("host-slow", "yes", |config| config.client_queue = 4);
-    let mut stalled = client::attach(&host.socket, 100, 30, None, None)
+    let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
     // Never read: the host's queue for this client fills and it is dropped.
@@ -606,10 +627,18 @@ async fn the_socket_is_private() {
 
 // -------------------------------------------------------------- invariant
 
-/// Feed `bytes` to a host terminal up to `join`, attach a client there from
-/// a snapshot, then feed both the rest, in chunks of the sizes in `cuts`
-/// (cycled). Gives the host's terminal and the client's.
-pub(crate) fn mirror(bytes: &[u8], join: usize, cuts: &[usize]) -> (Terminal, Terminal) {
+/// Feed `bytes` to a host terminal that keeps `continuation` bytes of an
+/// unfinished sequence, in chunks of the sizes in `cuts` (cycled). A client
+/// attaches from a snapshot at the first chunk boundary at or after `join`
+/// where the host's screen can be copied, as a deferred attach does; from
+/// then on both are fed. Gives the host's terminal and the client's, if it
+/// ever attached.
+pub(crate) fn mirror(
+    bytes: &[u8],
+    join: usize,
+    cuts: &[usize],
+    continuation: usize,
+) -> (Terminal, Option<Terminal>) {
     let mut sizes = cuts.iter().copied().cycle();
     let mut chunks = |data: &[u8]| -> Vec<std::ops::Range<usize>> {
         let mut ranges = Vec::new();
@@ -621,19 +650,32 @@ pub(crate) fn mirror(bytes: &[u8], join: usize, cuts: &[usize]) -> (Terminal, Te
         }
         ranges
     };
-    let mut host = new_terminal().unwrap();
+    let attach = |host: &Terminal| {
+        copyable(host).then(|| {
+            let snapshot = snapshot::encode(host).unwrap();
+            snapshot::Decoder::from_slice(&snapshot).decode().unwrap()
+        })
+    };
+    let mut host = new_terminal(continuation).unwrap();
     let (before, after) = bytes.split_at(join);
     for range in chunks(before) {
         feed(&mut host, &before[range]);
     }
-    let snapshot = snapshot::encode(&host).unwrap();
-    let mut client = snapshot::Decoder::from_slice(&snapshot).decode().unwrap();
+    let mut client = attach(&host);
     for range in chunks(after) {
         feed(&mut host, &after[range.clone()]);
-        feed(&mut client, &after[range]);
+        match client.as_mut() {
+            Some(client) => feed(client, &after[range]),
+            // The snapshot taken now holds this chunk.
+            None => client = attach(&host),
+        }
     }
     (host, client)
 }
+
+/// The continuation the property gives its host terminal, so far below the
+/// host's own that generated sequences pass it.
+const TEST_CONTINUATION: usize = 64;
 
 fn piece() -> impl Strategy<Value = Vec<u8>> {
     let text = prop_oneof![
@@ -676,9 +718,12 @@ fn piece() -> impl Strategy<Value = Vec<u8>> {
     let osc = prop_oneof![
         "[a-z ]{0,20}".prop_map(|t| format!("\x1b]2;{t}\x07").into_bytes()),
         "[a-z ]{0,20}".prop_map(|t| format!("\x1b]0;{t}\x1b\\").into_bytes()),
-        // Whole sequences stay within the continuation limit: a snapshot
-        // inside a longer one is refused (see the tests below).
         "[a-z/]{0,40}".prop_map(|u| {
+            format!("\x1b]8;;https://x.y/{u}\x1b\\link\x1b]8;;\x1b\\").into_bytes()
+        }),
+        // Longer than `TEST_CONTINUATION`: an attach inside waits for the end.
+        "[a-z]{60,200}".prop_map(|t| format!("\x1b]2;{t}\x07").into_bytes()),
+        "[a-z/]{60,200}".prop_map(|u| {
             format!("\x1b]8;;https://x.y/{u}\x1b\\link\x1b]8;;\x1b\\").into_bytes()
         }),
     ];
@@ -689,55 +734,177 @@ fn piece() -> impl Strategy<Value = Vec<u8>> {
 /// continuation the host keeps; once the sequence ends, it can.
 #[test]
 fn a_snapshot_inside_a_sequence_longer_than_the_continuation_fails() {
-    let mut term = new_terminal().unwrap();
+    let mut term = new_terminal(CONTINUATION_MAX).unwrap();
     feed(&mut term, b"\x1b]2;");
-    feed(&mut term, &[b'a'; CONTINUATION_MAX]);
+    feed(&mut term, &vec![b'a'; CONTINUATION_MAX]);
+    assert!(!copyable(&term));
     assert!(snapshot::encode(&term).is_err());
     feed(&mut term, b"\x07");
+    assert!(copyable(&term));
     snapshot::encode(&term).unwrap();
 }
 
-/// An attach while the agent is inside an escape sequence too long to copy
-/// is refused, with words that say so, and the agent runs on.
-#[tokio::test(flavor = "current_thread")]
-async fn an_attach_inside_a_long_escape_sequence_is_refused() {
-    let title = "a".repeat(100);
+/// The length of the unfinished clipboard write the mid-sequence stubs print.
+const LONG: usize = CONTINUATION_MAX + 4096;
+
+/// A host whose agent prints the start of a clipboard write (OSC 52) longer
+/// than the continuation, then waits for a file named `go` before ending it
+/// and setting the title to `done`, then prints `ended`. Gives the host
+/// and a client that has seen the whole unfinished sequence, so the host is
+/// inside it.
+async fn inside_a_long_sequence(name: &str) -> (Running, Mirror) {
     let script = format!(
-        "printf '\\033]2;{title}'; while [ ! -e go ]; do sleep 0.05; done; printf '\\007'; cat"
+        "read x; printf '\\033]52;c;'; head -c {LONG} /dev/zero | tr '\\0' q; \
+         while [ ! -e go ]; do sleep 0.05; done; printf '\\007\\033]2;done\\007ended'; cat"
     );
-    let host = start("host-longseq", &script);
+    let host = start(name, &script);
+    let mut first = Mirror::attach(&host.socket, 100, 30).await;
+    first
+        .attached
+        .send(&Frame::Input(b"\n".to_vec()))
+        .await
+        .unwrap();
     let deadline = Instant::now() + PATIENCE;
-    let refusal = loop {
-        // Until the host has read the unfinished title, attaching works.
-        match client::attach(&host.socket, 100, 30, None, None).await {
-            Ok(_) => assert!(Instant::now() < deadline, "no attach was refused"),
-            Err(error) => break format!("{error:#}"),
+    let mut seen = 0;
+    while seen < LONG {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let frame = tokio::time::timeout(left, first.attached.next())
+            .await
+            .expect("the long sequence did not arrive")
+            .unwrap();
+        if let Frame::Output(bytes) = &frame {
+            seen += bytes.iter().filter(|b| **b == b'q').count();
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    assert!(
-        refusal.contains("middle of an escape sequence"),
-        "{refusal}"
-    );
+        first.apply(frame);
+    }
+    (host, first)
+}
+
+/// An attach while the agent is inside an escape sequence too long to copy
+/// waits for its end, then sees what the others see.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attach_inside_a_long_escape_sequence_waits_for_its_end() {
+    let (host, mut first) = inside_a_long_sequence("host-longwait").await;
+    let attaching = client::attach(&host.socket, PATIENCE, 90, 20, None, None);
+    tokio::pin!(attaching);
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut attaching).await;
+    assert!(early.is_err(), "the attach did not wait for the sequence");
+    // A waiting attacher's size waits too.
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
+    assert_eq!((hello.cols, hello.rows), (100, 30));
     std::fs::write(host.scratch.join("go"), b"").unwrap();
-    let hello = ask_until(&host.socket, "the title", |h| h.title == title).await;
+    let mut second = Mirror::from(attaching.await.unwrap());
+    first
+        .attached
+        .send(&Frame::Input(b"same\n".to_vec()))
+        .await
+        .unwrap();
+    first.until("same", |s| count(s, "same") == 2).await;
+    second.until("same", |s| count(s, "same") == 2).await;
+    // The chunk that let the waiter in is in its snapshot, and not sent again.
+    assert_eq!(count(&second.screen(), "ended"), 1);
+    assert_eq!(first.sizes, [(90, 20)]);
+    assert_eq!(first.screen(), second.screen());
+    // The title changed in the chunk that let the waiter in, and a snapshot
+    // does not carry the title: the waiter is told it.
+    assert_eq!(first.title, "done");
+    assert_eq!(second.title, "done");
+}
+
+/// An attach still waiting after 2 seconds is refused, with words that say
+/// why, and the agent runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attach_that_waits_too_long_is_refused() {
+    let (host, _first) = inside_a_long_sequence("host-longrefuse").await;
+    let started = Instant::now();
+    let refusal = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .err()
+        .expect("the attach was not refused");
+    assert!(started.elapsed() >= Duration::from_millis(1900));
+    let refusal = format!("{refusal:#}");
+    assert!(refusal.contains("inside one escape sequence"), "{refusal}");
+    let hello = client::ask(&host.socket, ASK_LIMIT).await.unwrap();
     assert_ne!(hello.status, AgentStatus::Done);
-    Mirror::attach(&host.socket, 100, 30).await;
+}
+
+/// Clients are told of the exit once the output has ended, and not before.
+#[test]
+fn the_exit_waits_for_the_output_to_end() {
+    let t = Instant::now();
+    let gate = ExitGate {
+        output_ended: true,
+        ..ExitGate::default()
+    };
+    assert!(!gate.due(t), "an output that ended is not an exit");
+    let mut gate = ExitGate {
+        reaped: Some(t),
+        ..ExitGate::default()
+    };
+    assert!(!gate.due(t));
+    gate.output_ended = true;
+    assert!(gate.due(t));
+    assert_eq!(gate.wake(), None);
+}
+
+/// When a child of the agent holds its PTY open, the exit is told
+/// `EXIT_DRAIN` after the agent exits.
+#[test]
+fn an_exit_whose_output_never_ends_is_told_after_the_drain() {
+    let t = Instant::now();
+    let gate = ExitGate {
+        reaped: Some(t),
+        output_ended: false,
+    };
+    assert_eq!(gate.wake(), Some(t + EXIT_DRAIN));
+    assert!(!gate.due(t + EXIT_DRAIN - Duration::from_millis(1)));
+    assert!(gate.due(t + EXIT_DRAIN));
+}
+
+/// The exit never overtakes the agent's last output.
+#[tokio::test(flavor = "current_thread")]
+async fn the_exit_comes_after_the_last_output() {
+    for round in 0..50 {
+        // Much output first, so some is still in the PTY when the stub exits.
+        let host = start(
+            "host-lastline",
+            "read x; head -c 200000 /dev/zero | tr '\\0' x; echo; echo last-line",
+        );
+        let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+        mirror
+            .attached
+            .send(&Frame::Input(b"\n".to_vec()))
+            .await
+            .unwrap();
+        let screen = mirror.until_exit().await;
+        assert!(
+            screen.contains("last-line"),
+            "round {round}: the exit came before the last line:\n{screen}"
+        );
+        drop(host);
+    }
 }
 
 proptest! {
     /// Whatever the agent prints and wherever an attacher joins, even inside
     /// an escape sequence or a character, the attacher's screen equals the
-    /// host's.
+    /// host's: at once, or once a sequence too long to copy has ended.
     #[test]
     fn an_attacher_ends_with_the_hosts_screen(
         pieces in prop::collection::vec(piece(), 1..200),
         cuts in prop::collection::vec(1usize..64, 1..50),
         join in any::<prop::sample::Index>(),
+        continuation in prop_oneof![Just(TEST_CONTINUATION), Just(CONTINUATION_MAX)],
     ) {
         let bytes = pieces.concat();
         let join = join.index(bytes.len() + 1);
-        let (host, client) = mirror(&bytes, join, &cuts);
+        let (host, client) = mirror(&bytes, join, &cuts, continuation);
+        let Some(client) = client else {
+            // It never attached: the stream ended inside a long sequence,
+            // where the host refuses an attach once the agent exits.
+            prop_assert!(!copyable(&host));
+            return Ok(());
+        };
         prop_assert_eq!(screen(&host), screen(&client));
         prop_assert_eq!(
             (host.cursor_x().unwrap(), host.cursor_y().unwrap()),

@@ -116,7 +116,7 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
             let outcome = tokio::select! {
                 outcome = read_client(reader, &requests) => outcome,
                 outcome = write_client(writer, hello, frames) => outcome,
-                _ = killed => Err(anyhow!("it fell behind")),
+                Ok(()) = killed => Err(anyhow!("it fell behind")),
             };
             // Nobody to tell once the host is ending.
             let _ = requests.send(Request::Gone(client)).await;
