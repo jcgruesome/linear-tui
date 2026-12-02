@@ -17,8 +17,10 @@
 #   - No workspace opens, and the agent's terminal cannot be seen at all for
 #     now: `linear-tui agent list` shows that it runs and its state, and
 #     `linear-tui agent stop <issue>` ends it. Showing it inside linear-tui
-#     comes in a later release. Until then this recipe suits an agent that
-#     runs without needing answers, as you cannot reply to it.
+#     comes in a later release. Until then you cannot reply to the agent: one
+#     that stops to ask (a trust or permission prompt, as `claude` does by
+#     default) waits there unseen, with the issue already picked up. Configure
+#     the agent to run without prompts before you use this recipe.
 #   - The prompt reaches the agent as its first argument, read from
 #     LINEAR_TUI_PROMPT_FILE before this script returns, so the file is not
 #     copied.

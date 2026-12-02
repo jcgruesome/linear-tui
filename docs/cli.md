@@ -358,8 +358,9 @@ error. Do not hand the issue off again then; make the change yourself.
 Runs `<command…>` (everything after `--`, flags included) as a coding agent
 on the issue, in `--cwd` or the current directory, inside a host process of
 linear-tui's own. The agent keeps running after the command returns, after
-linear-tui quits, and after the terminal closes; `agent stop` ends it. The
-command returns once the host is listening and the agent has started.
+linear-tui quits, and after the terminal closes; `agent stop` ends it, and
+so does `SIGTERM` or `SIGINT` sent to the host, while `SIGHUP` is ignored.
+The command returns once the host is listening and the agent has started.
 Linear is not asked, so it works signed out and offline. Prints
 `ENG-42: agent started (claude --verbose)`. The command is shown on one
 line: whitespace in each argument (newlines included) becomes one space,
@@ -370,10 +371,11 @@ given.
 `<ISSUE>` is an identifier in any case (`ENG-42`, `eng-42`); a URL is not
 taken. It fails, with nothing left running, when the identifier does not
 read as one, when there is no command after `--` (the message is the
-usage), when the directory does not exist, when a hosted agent already runs
-on the issue (the message names `g w`), or when the command cannot be
-started (the message is the reason). A hosted agent on the issue that has
-exited is replaced.
+usage), when the directory does not exist, when an agent already runs on
+the issue (the message says so), or when the command cannot be
+started (the message is the reason, then the program). It also fails when
+the `agents` directory in the state directory is not yours or not `0700`.
+A hosted agent on the issue that has exited is replaced.
 
 ## `linear-tui agent list [--json]`
 
@@ -400,7 +402,8 @@ where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
 ## `linear-tui agent stop <ISSUE>`
 
 Ends the issue's hosted agent and everything it started: the agent's process
-group is hung up, and killed 5 seconds later if it still runs. Prints
+group is hung up, and killed 5 seconds later if anything in it still runs.
+Prints
 `ENG-42: agent stopped`. It fails, sending nothing, when no hosted agent
 works on the issue (`No hosted agent is working on ENG-7`).
 
