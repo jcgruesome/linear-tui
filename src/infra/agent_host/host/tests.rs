@@ -13,6 +13,7 @@ use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+use super::pty::{leader_exited, signal_outcome};
 use super::*;
 use crate::core::entity::{AgentStatus, HostStart};
 use crate::infra::agent_host::client::{self, Attached};
