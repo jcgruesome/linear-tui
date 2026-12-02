@@ -97,16 +97,8 @@ pub enum Message {
     /// The hand-off command ran: an agent is starting on the issue.
     HandedOff(Box<Launch>),
     /// The host started an agent.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     HostStarted(Box<HostStart>),
     /// The host stopped the agent on this issue.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     HostStopped(String),
     /// The show command ran: an agent was brought beside linear-tui, or
     /// sent back.

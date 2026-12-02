@@ -87,8 +87,13 @@ async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Res
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)
         }
-        Request::Agent(agent::Request::StartHost(_) | agent::Request::StopHost { .. }) => {
-            anyhow::bail!(crate::infra::agent_host::NO_TERMINAL)
+        Request::Agent(agent::Request::StartHost(start)) => {
+            crate::infra::agent_host::start(start).await?;
+            Ok(Message::HostStarted(Box::new(start.clone())))
+        }
+        Request::Agent(agent::Request::StopHost { identifier }) => {
+            crate::infra::agent_host::stop(identifier).await?;
+            Ok(Message::HostStopped(identifier.clone()))
         }
     }
 }
