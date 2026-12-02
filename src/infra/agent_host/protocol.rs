@@ -76,7 +76,12 @@ pub struct HostHello {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     // Frozen across versions: tags 1 to 4 never change shape. Their bodies
-    // are JSON and a reader ignores fields it does not know.
+    // are JSON and a reader ignores fields it does not know. So is the
+    // sequence that lists and stops a host: a client hello to ask, the
+    // host's hello, then, to stop, a stop, after which the host closes the
+    // connection as it exits. A client ignores whatever the host sends
+    // before it closes. A host of an older version answers a purpose it
+    // does not know by closing the connection before its hello.
     ClientHello(ClientHello),
     HostHello(HostHello),
     Stop,
@@ -371,6 +376,68 @@ mod tests {
         bytes.extend_from_slice(body);
         let (frame, _) = decode(&bytes).unwrap().unwrap();
         assert!(matches!(frame, Frame::HostHello(h) if h.protocol == 2));
+    }
+
+    /// The body of a frame, which must be exactly one.
+    fn body(frame: &Frame) -> String {
+        let bytes = frame.encode();
+        let (decoded, used) = decode(&bytes).unwrap().unwrap();
+        assert_eq!((&decoded, used), (frame, bytes.len()));
+        String::from_utf8(bytes[5..].to_vec()).unwrap()
+    }
+
+    /// A client's hello to ask is frozen to the byte, so any version can
+    /// list and stop any host.
+    #[test]
+    fn a_hello_to_ask_is_frozen() {
+        let hello = Frame::ClientHello(ClientHello {
+            protocol: 1,
+            emulator: "e".into(),
+            purpose: Purpose::Ask,
+        });
+        assert_eq!(
+            body(&hello),
+            r#"{"protocol":1,"emulator":"e","purpose":"ask"}"#
+        );
+    }
+
+    /// A client's hello to attach is frozen to the byte.
+    #[test]
+    fn a_hello_to_attach_is_frozen() {
+        let hello = Frame::ClientHello(ClientHello {
+            protocol: 1,
+            emulator: "e".into(),
+            purpose: Purpose::Attach {
+                cols: 80,
+                rows: 24,
+                fg: Some(Rgb(1, 2, 3)),
+                bg: None,
+            },
+        });
+        assert_eq!(
+            body(&hello),
+            r#"{"protocol":1,"emulator":"e","purpose":"attach","cols":80,"rows":24,"fg":[1,2,3],"bg":null}"#
+        );
+    }
+
+    /// The host's hello is frozen to the byte.
+    #[test]
+    fn a_host_hello_is_frozen() {
+        let hello = Frame::HostHello(HostHello {
+            protocol: 1,
+            emulator: "e".into(),
+            organization: Some("acme".into()),
+            status: AgentStatus::Blocked,
+            title: "t".into(),
+            command: vec!["claude".into()],
+            cwd: PathBuf::from("/w"),
+            cols: 100,
+            rows: 30,
+        });
+        assert_eq!(
+            body(&hello),
+            r#"{"protocol":1,"emulator":"e","organization":"acme","status":"blocked","title":"t","command":["claude"],"cwd":"/w","cols":100,"rows":30}"#
+        );
     }
 
     /// The frozen frames keep their tags.

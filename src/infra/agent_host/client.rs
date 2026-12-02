@@ -25,20 +25,19 @@ pub async fn ask(socket: &Path, limit: Duration) -> Result<HostHello> {
 }
 
 /// Stop a host: it ends its agent, then closes the connection as it exits.
+/// Whatever it sends before it closes is ignored (the frozen sequence in
+/// `protocol::Frame`): the close is the answer.
 pub async fn stop(socket: &Path, limit: Duration) -> Result<()> {
     within(socket, limit, "stop", async {
         let mut stream = connect(socket).await?;
         write_frame(&mut stream, &hello(Purpose::Ask)).await?;
         host_hello(read_frame(&mut stream).await?)?;
         write_frame(&mut stream, &Frame::Stop).await?;
-        let mut rest = Vec::new();
+        let mut ignored = Vec::new();
         stream
-            .read_to_end(&mut rest)
+            .read_to_end(&mut ignored)
             .await
             .context("waiting for the host to stop")?;
-        if !rest.is_empty() {
-            bail!("the host sent {} bytes after its hello", rest.len());
-        }
         Ok(())
     })
     .await
@@ -191,6 +190,46 @@ async fn within<T>(
 mod tests {
     use super::*;
     use crate::infra::agent_host::scratch::scratch;
+
+    /// A stop is done when the host closes the connection, whatever the
+    /// host sent after its hello: a newer host may say more.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stop_ignores_what_the_host_says_before_it_closes() {
+        use crate::core::entity::AgentStatus;
+        let dir = scratch("client-chatty");
+        let socket = dir.join("chatty.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let chatty = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                read_frame(&mut stream).await.unwrap(),
+                Frame::ClientHello(_)
+            ));
+            let hello = HostHello {
+                protocol: PROTOCOL,
+                emulator: EMULATOR.into(),
+                organization: None,
+                status: AgentStatus::Idle,
+                title: String::new(),
+                command: vec!["claude".into()],
+                cwd: "/w".into(),
+                cols: 100,
+                rows: 30,
+            };
+            write_frame(&mut stream, &Frame::HostHello(hello))
+                .await
+                .unwrap();
+            assert_eq!(read_frame(&mut stream).await.unwrap(), Frame::Stop);
+            write_frame(&mut stream, &Frame::State(AgentStatus::Done))
+                .await
+                .unwrap();
+            write_frame(&mut stream, &Frame::Title("bye".into()))
+                .await
+                .unwrap();
+        });
+        stop(&socket, Duration::from_secs(10)).await.unwrap();
+        chatty.await.unwrap();
+    }
 
     /// An attach to a host that never answers gives up at its limit, with
     /// words that say so.

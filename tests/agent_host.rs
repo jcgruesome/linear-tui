@@ -469,6 +469,30 @@ fn a_host_started_with_sigchld_ignored_sees_its_agent_exit() {
     assert!(host.wait().unwrap().success());
 }
 
+/// The agent starts in `--cwd`, while the host holds on to no directory:
+/// it runs in `/`.
+#[test]
+fn the_agent_starts_in_its_directory_and_the_host_in_the_root() {
+    let lab = Lab::new("cwd");
+    let agent = ["sh", "-c", "pwd -P > where; cat; :", lab.dir()];
+    assert!(lab.start("ENG-1", &agent).status.success());
+    let place = lab.dir.join("where");
+    eventually("the agent says where it is", || place.exists());
+    let said = std::fs::read_to_string(&place).unwrap();
+    let wanted = std::fs::canonicalize(&lab.dir).unwrap();
+    assert_eq!(said.trim_end(), wanted.to_str().unwrap());
+    let host = lab.host_pid("ENG-1").to_string();
+    let out = Command::new("lsof")
+        .args(["-a", "-p", &host, "-d", "cwd", "-Fn"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&out.stdout).lines().any(|line| line == "n/"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
 /// The host is in a session of its own.
 #[test]
 fn the_host_is_in_a_session_of_its_own() {

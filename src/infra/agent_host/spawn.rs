@@ -15,8 +15,8 @@ use super::client;
 use super::files::Agents;
 use super::host::{self, HostConfig};
 use super::protocol::{HostHello, PROTOCOL};
-use crate::core::entity::{AgentStatus, HostStart, Hosted};
-use crate::infra::disk::snapshot::state_dir;
+use crate::core::entity::{AgentStatus, HostStart, Hosted, is_identifier};
+use crate::infra::disk::snapshot::{STATE_DIR_ENV, state_dir};
 
 /// How long a host has to answer `list` before it is listed as unknown.
 const ASK_LIMIT: Duration = Duration::from_secs(2);
@@ -79,7 +79,9 @@ async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hosted>> {
 /// serves. An exited agent's host on the issue is stopped first; a running
 /// one makes the new host fail, with words that say so.
 pub async fn start(start: &HostStart) -> Result<()> {
-    let agents = Agents::open(&state_dir()?)?;
+    // Absolute, as the host runs in `/`.
+    let state = std::path::absolute(state_dir()?).context("finding the state directory")?;
+    let agents = Agents::open(&state)?;
     let identifier = &start.identifier;
     let socket = agents.socket(identifier)?;
     if exited_host_answers(&socket).await {
@@ -88,7 +90,7 @@ pub async fn start(start: &HostStart) -> Result<()> {
             .with_context(|| format!("stopping the exited agent on {identifier}"))?;
         wait_until_free(&agents, identifier).await?;
     }
-    spawn_host(&agents, start).await
+    spawn_host(&agents, &state, start).await
 }
 
 /// Stop the host of the issue: it ends its agent and its process group.
@@ -156,8 +158,9 @@ fn parse_host_args(args: &[String]) -> Result<HostStart> {
         }
         _ => bail!(HOST_USAGE),
     };
+    ensure!(is_identifier(identifier), HOST_USAGE);
     Ok(HostStart {
-        identifier: identifier.clone(),
+        identifier: identifier.to_ascii_uppercase(),
         cwd: PathBuf::from(cwd),
         command: command.to_vec(),
         organization,
@@ -176,8 +179,21 @@ fn announce(outcome: Result<(), String>) {
     }
 }
 
-/// The program, its arguments and its pipes for a host of `start`.
-fn host_command(start: &HostStart) -> Result<tokio::process::Command> {
+/// The program, its arguments and its pipes for a host of `start`, in the
+/// state directory `state`. The host runs in `/`, so it holds on to no
+/// directory of the starter's: `state` and the agent's directory must be
+/// absolute.
+fn host_command(start: &HostStart, state: &Path) -> Result<tokio::process::Command> {
+    ensure!(
+        start.cwd.is_absolute(),
+        "the agent's directory {} is not absolute",
+        start.cwd.display()
+    );
+    ensure!(
+        state.is_absolute(),
+        "the state directory {} is not absolute",
+        state.display()
+    );
     let program = std::env::current_exe().context("finding linear-tui's own program")?;
     let mut command = tokio::process::Command::new(program);
     command
@@ -189,6 +205,8 @@ fn host_command(start: &HostStart) -> Result<tokio::process::Command> {
     command
         .arg("--")
         .args(&start.command)
+        .current_dir("/")
+        .env(STATE_DIR_ENV, state)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -198,9 +216,9 @@ fn host_command(start: &HostStart) -> Result<tokio::process::Command> {
 /// Run the host and read its one line. The child is not waited for: once it
 /// is dropped tokio reaps it whenever it exits. A host that says nothing in
 /// time is killed, and its files cleared.
-async fn spawn_host(agents: &Agents, start: &HostStart) -> Result<()> {
+async fn spawn_host(agents: &Agents, state: &Path, start: &HostStart) -> Result<()> {
     let identifier = &start.identifier;
-    let mut child = host_command(start)?
+    let mut child = host_command(start, state)?
         .spawn()
         .with_context(|| format!("starting the host for {identifier}"))?;
     let stdout = child
@@ -346,6 +364,48 @@ mod tests {
             let error = parse_host_args(&args(bad)).unwrap_err();
             assert_eq!(error.to_string(), HOST_USAGE, "{bad:?}");
         }
+    }
+
+    /// The host's issue is an identifier in any case, folded to upper case,
+    /// as its files are named.
+    #[test]
+    fn the_hosts_issue_is_folded_to_upper_case() {
+        let start = parse_host_args(&args(&["eng-7", "--cwd", "/w", "--", "true"])).unwrap();
+        assert_eq!(start.identifier, "ENG-7");
+    }
+
+    /// `agent host` by hand with an issue that is not an identifier fails
+    /// with its usage.
+    #[test]
+    fn a_host_for_what_is_not_an_identifier_says_how_it_is_used() {
+        for bad in [
+            "https://linear.app/acme/issue/ENG-7",
+            "../x",
+            "ENG",
+            "7-ENG",
+        ] {
+            let error = parse_host_args(&args(&[bad, "--cwd", "/w", "--", "true"])).unwrap_err();
+            assert_eq!(error.to_string(), HOST_USAGE, "{bad:?}");
+        }
+    }
+
+    /// A host is started only for an absolute directory and state
+    /// directory, as it runs in `/`.
+    #[test]
+    fn a_host_is_started_only_with_absolute_directories() {
+        let start = |cwd: &str| HostStart {
+            identifier: "ENG-1".into(),
+            cwd: PathBuf::from(cwd),
+            command: args(&["true"]),
+            organization: None,
+        };
+        let state = Path::new("/state");
+        let command = host_command(&start("/w"), state).unwrap();
+        assert_eq!(command.as_std().get_current_dir(), Some(Path::new("/")));
+        let error = host_command(&start("w"), state).unwrap_err();
+        assert!(error.to_string().contains("is not absolute"), "{error:#}");
+        let error = host_command(&start("/w"), Path::new("state")).unwrap_err();
+        assert!(error.to_string().contains("is not absolute"), "{error:#}");
     }
 
     /// A host this build can show is one of the same protocol and emulator.

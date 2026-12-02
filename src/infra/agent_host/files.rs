@@ -11,6 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use rustix::process::getuid;
 
 use crate::core::entity::is_identifier;
 
@@ -30,7 +31,9 @@ pub struct Agents {
 }
 
 impl Agents {
-    /// Creates the directory `0700` when absent.
+    /// Creates the directory `0700` when absent. Fails when it is there
+    /// but not the user's own, or open to others: its sockets carry what
+    /// is typed to the agents.
     pub fn open(state_dir: &Path) -> Result<Self> {
         let dir = state_dir.join("agents");
         fs::DirBuilder::new()
@@ -38,6 +41,8 @@ impl Agents {
             .mode(0o700)
             .create(&dir)
             .with_context(|| format!("creating {}", dir.display()))?;
+        let metadata = fs::metadata(&dir).with_context(|| format!("reading {}", dir.display()))?;
+        private(&dir, metadata.uid(), metadata.mode(), getuid().as_raw())?;
         Ok(Self { dir })
     }
 
@@ -118,6 +123,26 @@ impl Agents {
             .dir
             .join(format!("{}.{extension}", identifier.to_ascii_uppercase())))
     }
+}
+
+/// Fails unless the directory `dir`, owned by `owner` with `mode`, is the
+/// user `me`'s own and `0700`.
+fn private(dir: &Path, owner: u32, mode: u32, me: u32) -> Result<()> {
+    if owner != me {
+        bail!(
+            "{} belongs to user {owner}, not to you (user {me}): use a state directory of your own",
+            dir.display()
+        );
+    }
+    let permissions = mode & 0o777;
+    if permissions != 0o700 {
+        bail!(
+            "{} has mode {permissions:04o}, not 0700: make it private with `chmod 700 {}`",
+            dir.display(),
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// The held lock. Dropping it removes the socket and the lock file.
@@ -227,6 +252,36 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// An agents directory that others may enter is refused, with words
+    /// that say how to make it private.
+    #[test]
+    fn an_agents_directory_open_to_others_is_refused() {
+        let state = scratch("open-dir");
+        let dir = state.join("agents");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = Agents::open(&state)
+            .err()
+            .expect("an open directory was used");
+        let error = format!("{error:#}");
+        assert!(error.contains("has mode 0755, not 0700"), "{error}");
+        assert!(error.contains("chmod 700"), "{error}");
+    }
+
+    /// An agents directory that belongs to another user is refused. (A test
+    /// cannot make a directory another user's, so this asks the check with
+    /// the owner it would read.)
+    #[test]
+    fn an_agents_directory_of_another_user_is_refused() {
+        let dir = Path::new("/shared/agents");
+        let error = private(dir, 501, 0o40700, 502).unwrap_err().to_string();
+        assert!(
+            error.contains("belongs to user 501, not to you (user 502)"),
+            "{error}"
+        );
+        private(dir, 502, 0o40700, 502).unwrap();
     }
 
     /// A name that is not an identifier is refused.

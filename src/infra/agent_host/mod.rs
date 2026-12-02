@@ -113,7 +113,9 @@ mod tests {
         assert_eq!(start(&request).await.unwrap_err().to_string(), NO_TERMINAL);
     }
 
-    /// The emulator links, and its version is the one pinned.
+    /// The emulator links, and `EMULATOR` names the crate locked in
+    /// `Cargo.lock` and the library linked, so a bumped pin with a stale
+    /// constant fails here rather than counting two snapshot formats as one.
     #[cfg(all(unix, feature = "agent-terminal"))]
     #[test]
     fn the_pinned_emulator_links() {
@@ -124,6 +126,23 @@ mod tests {
         })
         .unwrap();
         drop(term);
-        assert_eq!(EMULATOR, "0.9.0+ghostty-vt.1.0.1");
+        let library = ghostty_vt::build_info::version_string().unwrap();
+        assert_eq!(library, ghostty_vt::build_info::pinned_version());
+        assert!(
+            EMULATOR.ends_with(&format!("+ghostty-vt.{library}")),
+            "EMULATOR is {EMULATOR}, the linked library {library}"
+        );
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock")).unwrap();
+        let locked = lock
+            .split("[[package]]")
+            .find(|package| package.contains("\nname = \"ghostty-vt\"\n"))
+            .and_then(|package| {
+                package
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version = "))
+            })
+            .expect("Cargo.lock locks ghostty-vt");
+        assert_eq!(locked, format!("\"{EMULATOR}\""));
     }
 }
