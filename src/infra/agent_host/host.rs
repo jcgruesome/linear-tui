@@ -43,7 +43,7 @@ const START_ROWS: u16 = 30;
 /// How long a host keeps the last screen after its agent exits.
 const LINGER: Duration = Duration::from_secs(10 * 60);
 /// How long a stopped agent has between the hang-up and the kill.
-const KILL_AFTER: Duration = Duration::from_secs(5);
+pub(super) const KILL_AFTER: Duration = Duration::from_secs(5);
 /// How many frames a client may fall behind before it is dropped.
 const CLIENT_QUEUE: usize = 1024;
 

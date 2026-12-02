@@ -10,9 +10,9 @@
 //! default, JSON with `--json`, and errors on stderr with a non-zero exit.
 //! The contract is `docs/cli.md`.
 //!
-//! A subcommand never reaches for the infra: what it needs from outside —
-//! Linear, the recorded views, the clock, the hosted agents — comes in through a [`Host`],
-//! which `crate::commands` assembles. `linear-tui auth …` is handled there
+//! A subcommand never reaches for the infra. What it needs from outside
+//! (Linear, the recorded views, the clock, the hosted agents) comes in
+//! through a [`Host`], which `crate::commands` assembles. `linear-tui auth …` is handled there
 //! too: signing in sets up the infra itself.
 //!
 //! Every use case can be carried out from here: each command names the

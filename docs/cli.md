@@ -361,7 +361,11 @@ linear-tui's own. The agent keeps running after the command returns, after
 linear-tui quits, and after the terminal closes; `agent stop` ends it. The
 command returns once the host is listening and the agent has started.
 Linear is not asked, so it works signed out and offline. Prints
-`ENG-42: agent started (claude --verbose)`.
+`ENG-42: agent started (claude --verbose)`. The command is shown on one
+line: whitespace in each argument (newlines included) becomes one space,
+and the whole is cut to 60 columns, ending in `…` when cut, since a
+hand-off passes the whole prompt as an argument. The host runs it as
+given.
 
 `<ISSUE>` is an identifier in any case (`ENG-42`, `eng-42`); a URL is not
 taken. It fails, with nothing left running, when the identifier does not
@@ -383,12 +387,15 @@ Every hosted agent, running or exited, by identifier:
 ```
 
 The state is `working`, `waiting for you`, `idle`, `done`, or `unknown` for
-a host that did not answer within 2 seconds. A host started by a linear-tui
+a running host that did not answer within 2 seconds or could not be asked
+(`agent stop` still reaches it). The command is shown on one line, cut to 60
+columns, as `agent start` prints it. A host started by a linear-tui
 of another version runs on, but this one cannot show its terminal: stop it
 and start it again. With none it prints `No hosted agents.` `--json` prints
 an array of `{ "identifier", "organization", "command", "cwd", "status",
-"title", "showable" }`, where `status` is `working`, `blocked`, `idle`,
-`done`, or `unknown`, and `showable` is whether this linear-tui can show it.
+"title", "showable" }`, with `command` whole, one string per argument,
+where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
+`showable` is whether this linear-tui can show it.
 
 ## `linear-tui agent stop <ISSUE>`
 

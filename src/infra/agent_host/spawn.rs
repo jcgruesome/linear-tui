@@ -21,8 +21,8 @@ use crate::infra::disk::snapshot::state_dir;
 /// How long a host has to answer `list` before it is listed as unknown.
 const ASK_LIMIT: Duration = Duration::from_secs(2);
 /// How long a stop may take: the host's own wait between the hang-up and
-/// the kill (`KILL_AFTER` in `host.rs`, 5 seconds), then 5 more.
-const STOP_LIMIT: Duration = Duration::from_secs(5 + 5);
+/// the kill, then 5 more.
+const STOP_LIMIT: Duration = host::KILL_AFTER.saturating_add(Duration::from_secs(5));
 /// How long an exited agent's host has to free the issue's lock once stopped.
 const FREE_LIMIT: Duration = Duration::from_secs(5);
 /// How often the lock is tried while waiting for it.
@@ -39,29 +39,38 @@ const HOST_USAGE: &str =
     "Usage: linear-tui agent host <ISSUE> --cwd <dir> [--organization <id>] -- <command…>";
 
 /// Every host that has a socket: what it says it runs, or `Unknown` when it
-/// connects but does not answer in time. A socket nobody listens on is
-/// cleared when its lock is free, and skipped either way.
+/// holds its lock but cannot be asked (it is slow, or it misbehaves), so one
+/// such host never stops the commands that list first. A socket nobody
+/// listens on is cleared when its lock is free, and skipped either way.
 pub async fn list() -> Result<Vec<Hosted>> {
-    let agents = Agents::open(&state_dir()?)?;
+    list_in(&state_dir()?, ASK_LIMIT).await
+}
+
+/// [`list`], in the state directory `state_dir`, giving each host `limit`
+/// to answer.
+async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hosted>> {
+    let agents = Agents::open(state_dir)?;
     let mut found = Vec::new();
     for identifier in agents.sockets()? {
         let socket = agents.socket(&identifier)?;
-        match client::ask(&socket, ASK_LIMIT).await {
-            Ok(hello) => found.push(hosted(identifier, hello)),
-            Err(error) if timed_out(&error) => found.push(unknown(identifier)),
-            Err(error) => {
-                // A dead host's socket: cleared, as nobody holds its lock.
-                if agents.clear_if_dead(&identifier)? {
-                    continue;
-                }
-                // A host is starting: its lock is taken, its socket not
-                // yet bound (or still the dead one's).
-                if refused(&error) {
-                    continue;
-                }
-                return Err(error.context(format!("asking the host of {identifier}")));
+        let error = match client::ask(&socket, limit).await {
+            Ok(hello) => {
+                found.push(hosted(identifier, hello));
+                continue;
             }
+            Err(error) => error,
+        };
+        // A dead host's socket: cleared, as nobody holds its lock.
+        if agents.clear_if_dead(&identifier)? {
+            continue;
         }
+        // A host is starting: its lock is taken, its socket not yet bound
+        // (or still the dead one's).
+        if refused(&error) {
+            continue;
+        }
+        tracing::warn!("the host of {identifier} holds its lock but cannot be asked: {error:#}");
+        found.push(unknown(identifier));
     }
     Ok(found)
 }
@@ -79,7 +88,7 @@ pub async fn start(start: &HostStart) -> Result<()> {
             .with_context(|| format!("stopping the exited agent on {identifier}"))?;
         wait_until_free(&agents, identifier).await?;
     }
-    spawn_host(start).await
+    spawn_host(&agents, start).await
 }
 
 /// Stop the host of the issue: it ends its agent and its process group.
@@ -171,8 +180,9 @@ fn host_command(start: &HostStart) -> Result<tokio::process::Command> {
 }
 
 /// Run the host and read its one line. The child is not waited for: once it
-/// is dropped tokio reaps it whenever it exits.
-async fn spawn_host(start: &HostStart) -> Result<()> {
+/// is dropped tokio reaps it whenever it exits. A host that says nothing in
+/// time is killed, and its files cleared.
+async fn spawn_host(agents: &Agents, start: &HostStart) -> Result<()> {
     let identifier = &start.identifier;
     let mut child = host_command(start)?
         .spawn()
@@ -184,10 +194,14 @@ async fn spawn_host(start: &HostStart) -> Result<()> {
     let mut line = String::new();
     let read = tokio::time::timeout(READY_LIMIT, BufReader::new(stdout).read_line(&mut line)).await;
     let Ok(read) = read else {
-        child
-            .start_kill()
-            .with_context(|| format!("ending the host for {identifier}, which did not start"))?;
-        bail!("the host for {identifier} did not start within {READY_LIMIT:?}");
+        let error = anyhow!("the host for {identifier} did not start within {READY_LIMIT:?}");
+        if let Err(kill) = child.kill().await {
+            return Err(error.context(format!("and ending it failed: {kill}")));
+        }
+        if let Err(clear) = agents.clear_if_dead(identifier) {
+            return Err(error.context(format!("and clearing its files failed: {clear:#}")));
+        }
+        return Err(error);
     };
     read.with_context(|| format!("reading what the host for {identifier} said"))?;
     let line = line.trim_end_matches('\n');
@@ -239,7 +253,7 @@ fn hosted(identifier: String, hello: HostHello) -> Hosted {
     }
 }
 
-/// A host that connects but does not answer: listed, never cleared.
+/// A host that holds its lock but cannot be asked: listed, never cleared.
 fn unknown(identifier: String) -> Hosted {
     Hosted {
         identifier,
@@ -250,12 +264,6 @@ fn unknown(identifier: String) -> Hosted {
         title: String::new(),
         showable: false,
     }
-}
-
-fn timed_out(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<tokio::time::error::Elapsed>()
-        .is_some()
 }
 
 /// Whether connecting failed because nobody listens on the socket.
@@ -271,6 +279,7 @@ fn refused(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::agent_host::scratch::scratch;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_owned()).collect()
@@ -350,12 +359,48 @@ mod tests {
         assert!(!hosted("ENG-1".into(), other).showable);
     }
 
-    /// A timeout is told apart from a refused connection.
+    /// A connection nobody listens for counts as refused.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_refused_connection_is_not_a_timeout() {
+    async fn a_socket_nobody_listens_on_is_refused() {
         let missing = Path::new("/tmp/lt-no-such-host.sock");
         let error = client::ask(missing, ASK_LIMIT).await.unwrap_err();
         assert!(refused(&error), "{error:#}");
-        assert!(!timed_out(&error), "{error:#}");
+    }
+
+    /// A host that holds its lock and accepts but never answers is slow,
+    /// not stale: it is listed as unknown, and its socket stays.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_slow_host_is_listed_and_not_cleared() {
+        let state = scratch("list-slow");
+        let agents = Agents::open(&state).unwrap();
+        let _claim = agents.claim("ENG-1").unwrap().unwrap();
+        let socket = agents.socket("ENG-1").unwrap();
+        // Bound, never accepted: the client connects and waits.
+        let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let listed = list_in(&state, Duration::from_millis(100)).await.unwrap();
+        assert_eq!(listed, [unknown("ENG-1".into())]);
+        assert!(socket.exists());
+    }
+
+    /// A host that holds its lock but closes the connection without
+    /// answering is listed as unknown, so it can still be stopped, and the
+    /// rest are listed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_host_that_cannot_be_asked_is_listed_as_unknown() {
+        let state = scratch("list-rude");
+        let agents = Agents::open(&state).unwrap();
+        let _claim = agents.claim("ENG-1").unwrap().unwrap();
+        let socket = agents.socket("ENG-1").unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let rude = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                drop(stream);
+            }
+        });
+        let listed = list_in(&state, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(listed, [unknown("ENG-1".into())]);
+        assert!(socket.exists());
+        rude.abort();
     }
 }

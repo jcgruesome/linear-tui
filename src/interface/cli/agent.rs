@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Host;
 use super::args::Args;
@@ -65,7 +66,7 @@ async fn start(args: &[String], host: &impl Host) -> Result<String> {
     Ok(format!(
         "{}: agent started ({})",
         started.identifier,
-        started.command.join(" ")
+        one_line(&started.command)
     ))
 }
 
@@ -117,10 +118,40 @@ fn table(listed: &[&Hosted]) -> String {
             "| {} | {} | {} | {} |\n",
             cell(&hosted.identifier),
             cell(&state),
-            cell(&hosted.command.join(" ")),
+            cell(&one_line(&hosted.command)),
             cell(&hosted.cwd.display().to_string()),
         ));
     }
+    out
+}
+
+/// The widest a command is shown, in terminal columns.
+const COMMAND_WIDTH: usize = 60;
+
+/// A command as a person reads it on one line: each argument's runs of
+/// whitespace, newlines included, become one space, and the whole is cut to
+/// `COMMAND_WIDTH` columns, ending in `…` when cut. A hand-off passes the
+/// whole prompt as an argument; `--json` keeps it whole.
+fn one_line(command: &[String]) -> String {
+    let joined = command
+        .iter()
+        .map(|arg| arg.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.width() <= COMMAND_WIDTH {
+        return joined;
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in joined.chars() {
+        let width = c.width().unwrap_or(0);
+        if used + width + 1 > COMMAND_WIDTH {
+            break;
+        }
+        out.push(c);
+        used += width;
+    }
+    out.push('\u{2026}');
     out
 }
 
@@ -350,6 +381,56 @@ mod tests {
                 "showable": true
             }])
         );
+    }
+
+    /// A prompt of 500 characters on many lines, as a hand-off passes.
+    fn long_prompt() -> String {
+        (0..10)
+            .map(|i| format!("line {i}: {}", "word ".repeat(9)))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// A long, multi-line command reads as one line, cut to 60 columns.
+    #[test]
+    fn a_long_command_reads_as_one_line() {
+        let line = one_line(&args(&["claude", "a\n  b\tc", "short"]));
+        assert_eq!(line, "claude a b c short");
+        let prompt = long_prompt();
+        assert!(prompt.chars().count() >= 500);
+        let line = one_line(&["claude".to_string(), prompt]);
+        assert!(!line.contains('\n'), "{line}");
+        assert_eq!(line.width(), COMMAND_WIDTH);
+        assert!(line.starts_with("claude line 0: word word"), "{line}");
+        assert!(line.ends_with('\u{2026}'), "{line}");
+        // Wide characters count two columns each.
+        let wide = one_line(&args(&[&"\u{65e5}".repeat(40)]));
+        assert!(wide.width() <= COMMAND_WIDTH, "{wide}");
+    }
+
+    /// A hand-off's long prompt makes one table row and a one-line start
+    /// message, and `--json` keeps it whole.
+    #[tokio::test]
+    async fn a_long_prompt_is_one_line_but_whole_in_json() {
+        let prompt = long_prompt();
+        let host = FakeHost::new(Vec::new());
+        let out = start(
+            &args(&["ENG-42", "--cwd", "/w", "--", "claude", &prompt]),
+            &host,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.lines().count(), 1, "{out}");
+        let long = Hosted {
+            command: vec!["claude".to_string(), prompt.clone()],
+            ..hosted("ENG-42", AgentStatus::Working, true)
+        };
+        let host = FakeHost::new(vec![long]);
+        let table = list(&[], &host).await.unwrap();
+        assert_eq!(table.lines().count(), 3, "{table}");
+        let json: serde_json::Value =
+            serde_json::from_str(&list(&args(&["--json"]), &host).await.unwrap()).unwrap();
+        assert_eq!(json[0]["command"][1], prompt.as_str());
     }
 
     /// `agent stop` says which agent it stopped.
