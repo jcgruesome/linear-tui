@@ -107,8 +107,10 @@ impl Lab {
         let pidfile = self.dir.join("pidfile");
         let mut pid = None;
         eventually("the agent writes its child's pid", || {
+            // Whole once it ends in a newline.
             pid = std::fs::read_to_string(&pidfile)
                 .ok()
+                .filter(|text| text.ends_with('\n'))
                 .and_then(|text| text.trim().parse().ok());
             pid.is_some()
         });
@@ -477,8 +479,12 @@ fn the_agent_starts_in_its_directory_and_the_host_in_the_root() {
     let agent = ["sh", "-c", "pwd -P > where; cat; :", lab.dir()];
     assert!(lab.start("ENG-1", &agent).status.success());
     let place = lab.dir.join("where");
-    eventually("the agent says where it is", || place.exists());
-    let said = std::fs::read_to_string(&place).unwrap();
+    let mut said = String::new();
+    // Whole once it ends in a newline: the file exists before `pwd` writes.
+    eventually("the agent says where it is", || {
+        said = std::fs::read_to_string(&place).unwrap_or_default();
+        said.ends_with('\n')
+    });
     let wanted = std::fs::canonicalize(&lab.dir).unwrap();
     assert_eq!(said.trim_end(), wanted.to_str().unwrap());
     let host = lab.host_pid("ENG-1").to_string();
