@@ -191,6 +191,21 @@ instance holds it: nothing is moved. The recipes are in
 [examples/handoff](../examples/handoff/README.md); the settings are in
 [configuration.md](configuration.md).
 
+### Without a terminal multiplexer
+
+`examples/handoff/host.sh` is a hand-off command that needs neither cmux nor
+herdr. It makes the worktree as `cmux.sh` does, then runs
+`linear-tui agent start`, which runs the agent in a background host process of
+linear-tui's own, so it keeps running when linear-tui or the terminal closes.
+`linear-tui agent list` shows it and `linear-tui agent stop ENG-42` ends it;
+the commands are in [cli.md](cli.md#linear-tui-agent-start-issue---cwd-dir----command).
+It needs a linear-tui built with the embedded terminal.
+
+```toml
+[agent]
+handoff = "path/to/host.sh"
+```
+
 ## 8. In herdr
 
 The [herdr plugin](herdr.md) puts linear-tui in a pane next to your agents, and
