@@ -7,7 +7,8 @@ whatever you can do in the TUI, on Linear itself, using the credentials `linear-
 code as the TUI, so there is no second client and no second sign-in. They act
 in the workspace in use ([authentication.md](authentication.md#several-workspaces)).
 `linear-tui tui …` goes further and works the running TUI itself, and
-`linear-tui --headless` runs one for agents alone.
+`linear-tui --headless` runs one for agents alone. `linear-tui agent …` runs
+coding agents in host processes of linear-tui's own.
 
 This document defines the contract. Output is meant for agents first:
 
@@ -342,14 +343,63 @@ changed, or `ENG-42: handed off` when nothing did; `--json` prints
 where `from` and `to` are the same name when the state was kept.
 
 It fails, with nothing changed in Linear, when no command is set (the message
-names the setting), when an agent already works on the issue, or when the
-command fails, exits non-zero, or does not return within 30 seconds; the
+names the setting), when an agent already works on the issue (one herdr
+reports, or a running one linear-tui hosts in this workspace; the hosted
+agents must be readable), or when the command fails, exits non-zero, or does not return within 30 seconds; the
 message is the first line the command wrote to stderr, or its exit status.
 Once the command has run, the agent is running whatever Linear says next: if
 Linear refuses to assign or move the issue, every change is still tried, and
 the command fails with a message that begins `ENG-42 was handed off and the
 agent is running, but ` and names each change that did not land, with its
 error. Do not hand the issue off again then; make the change yourself.
+
+## `linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>`
+
+Runs `<command…>` (everything after `--`, flags included) as a coding agent
+on the issue, in `--cwd` or the current directory, inside a host process of
+linear-tui's own. The agent keeps running after the command returns, after
+linear-tui quits, and after the terminal closes; `agent stop` ends it. The
+command returns once the host is listening and the agent has started.
+Linear is not asked, so it works signed out and offline. Prints
+`ENG-42: agent started (claude --verbose)`.
+
+`<ISSUE>` is an identifier in any case (`ENG-42`, `eng-42`); a URL is not
+taken. It fails, with nothing left running, when the identifier does not
+read as one, when there is no command after `--` (the message is the
+usage), when the directory does not exist, when a hosted agent already runs
+on the issue (the message names `g w`), or when the command cannot be
+started (the message is the reason). A hosted agent on the issue that has
+exited is replaced.
+
+## `linear-tui agent list [--json]`
+
+Every hosted agent, running or exited, by identifier:
+
+```markdown
+| Issue | State | Command | Directory |
+| --- | --- | --- | --- |
+| ENG-42 | waiting for you | claude --verbose | /work/eng-42 |
+| ENG-7 | done (started by another version: stop and start it to show it) | codex | /work/eng-7 |
+```
+
+The state is `working`, `waiting for you`, `idle`, `done`, or `unknown` for
+a host that did not answer within 2 seconds. A host started by a linear-tui
+of another version runs on, but this one cannot show its terminal: stop it
+and start it again. With none it prints `No hosted agents.` `--json` prints
+an array of `{ "identifier", "organization", "command", "cwd", "status",
+"title", "showable" }`, where `status` is `working`, `blocked`, `idle`,
+`done`, or `unknown`, and `showable` is whether this linear-tui can show it.
+
+## `linear-tui agent stop <ISSUE>`
+
+Ends the issue's hosted agent and everything it started: the agent's process
+group is hung up, and killed 5 seconds later if it still runs. Prints
+`ENG-42: agent stopped`. It fails, sending nothing, when no hosted agent
+works on the issue (`No hosted agent is working on ENG-7`).
+
+The `agent` commands need a build with the embedded terminal. Without it
+each fails with: ``this build has no embedded terminal (install a release
+binary, or build with `--features agent-terminal`)``.
 
 ## `linear-tui project list (--team <key> | --view <name>) [--json]`
 

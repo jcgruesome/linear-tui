@@ -26,16 +26,8 @@ pub enum Request {
     /// or sends it back.
     Show(Show),
     /// Ask the host process to start an agent.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     StartHost(HostStart),
     /// Ask the host process to stop the agent on an issue.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     StopHost { identifier: String },
 }
 
@@ -162,10 +154,6 @@ pub fn hand_off(
     }))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the agent host calls it from a later task")
-)]
 /// **Start a hosted agent** (`linear-tui agent start`).
 ///
 /// The host process of linear-tui runs the agent in `cwd`, which must exist,
@@ -207,10 +195,6 @@ pub fn start(
     }))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the agent host calls it from a later task")
-)]
 /// **Stop a hosted agent** (`linear-tui agent stop`).
 ///
 /// The host of that issue is asked to stop its agent, whatever case names the
@@ -224,10 +208,6 @@ pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
     Ok(Request::StopHost { identifier })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the agent host calls it from a later task")
-)]
 /// **List hosted agents** (`linear-tui agent list`).
 ///
 /// Every agent the host runs, running or exited, in order of their

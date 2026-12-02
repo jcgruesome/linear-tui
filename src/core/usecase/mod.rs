@@ -219,31 +219,15 @@ pub enum Refusal {
     NoAgentOn(String),
     /// The name given is not an issue identifier.
     #[error("`{0}` is not an issue identifier (expected something like ENG-123)")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     NotAnIdentifier(String),
     /// The directory to start an agent in does not exist.
     #[error("No such directory: {0}")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     NoSuchDirectory(String),
     /// An agent was to be started with no command.
     #[error("An agent needs a command to run")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     NoCommand,
     /// No hosted agent works on the issue named.
     #[error("No hosted agent is working on {0}")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     NoHostedAgentOn(String),
     /// There are no notes to send.
     #[error("No notes yet")]

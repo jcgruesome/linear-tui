@@ -5,12 +5,13 @@
 //! one: list, read, change, and comment on issues (`issue …`), and read and
 //! change teams, projects and their milestones, cycles, saved views, and
 //! favorites. They use the same credentials and the same request code as
-//! the TUI. Output is meant for agents first: plain, stable Markdown by
+//! the TUI. `agent …` runs coding agents in host processes of linear-tui's
+//! own, and asks nothing of Linear. Output is meant for agents first: plain, stable Markdown by
 //! default, JSON with `--json`, and errors on stderr with a non-zero exit.
 //! The contract is `docs/cli.md`.
 //!
 //! A subcommand never reaches for the infra: what it needs from outside —
-//! Linear, the recorded views, the clock — comes in through a [`Host`],
+//! Linear, the recorded views, the clock, the hosted agents — comes in through a [`Host`],
 //! which `crate::commands` assembles. `linear-tui auth …` is handled there
 //! too: signing in sets up the infra itself.
 //!
@@ -30,7 +31,6 @@
 //!   the command line the URL is in `issue show`
 //! - `issue::change_refused` — takes back on screen a change Linear refused;
 //!   a command reports the refusal
-//! - `agent::start`, `agent::stop`, `agent::list`: covered by `agent …` (next commit)
 //! - `team::pick_initial`, `team::switch` — which team the TUI shows; a
 //!   command names its team with `--team`
 //! - `team::context_failed` — lets the TUI ask again; a command reports the
@@ -47,8 +47,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{AgentLink, Instance, Organization};
+use crate::core::entity::{AgentLink, Hosted, Instance, Organization};
+use crate::core::message::Message;
+use crate::core::usecase;
 
+mod agent;
 mod args;
 mod browse;
 mod context;
@@ -92,9 +95,19 @@ pub trait Host {
     /// The hand-off command configured for `cwd`, if any.
     fn handoff_command(&self, cwd: &Path) -> Option<String>;
 
-    /// The coding agents known to work on issues: herdr's, inside herdr;
-    /// none anywhere else.
-    fn agents(&self) -> Vec<AgentLink>;
+    /// The coding agents known to work on issues: herdr's, inside herdr,
+    /// and the running agents hosted by linear-tui in the acting workspace.
+    /// Hosted agents that cannot be read are an error, not none.
+    async fn agents(&self) -> Result<Vec<AgentLink>>;
+
+    /// The agents in host processes of linear-tui's own.
+    async fn hosted(&self) -> Result<Vec<Hosted>>;
+
+    /// Whether `dir` is a directory.
+    fn is_dir(&self, dir: &Path) -> bool;
+
+    /// Carry out `StartHost` or `StopHost`.
+    async fn agent(&self, request: usecase::agent::Request) -> Result<Message>;
 }
 
 pub const USAGE: &str = "\
@@ -143,6 +156,10 @@ For agents and scripts (Markdown by default, --json for JSON):
   linear-tui issue status <ID> <state> [--json]
   linear-tui issue handoff <ID> [--note <text>] [--json]
                                  Start a coding agent on an issue, then pick it up
+  linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>
+                                 Run a coding agent that outlives linear-tui
+  linear-tui agent list [--json] The agents running that way
+  linear-tui agent stop <ISSUE>  Stop one
   linear-tui project list (--team <key> | --view <name>)
   linear-tui project show <project>
   linear-tui project create --team <key>... --name <text> [--description <text>]
@@ -181,6 +198,7 @@ pub async fn handle_subcommand(args: &[String], host: &impl Host) -> Result<()> 
         "context" => context::run(&args[1..], host),
         "tui" => tui::run(&args[1..], host).await,
         "issue" => issue::run(&args[1..], host).await,
+        "agent" => agent::run(&args[1..], host).await,
         "project" | "milestone" | "team" | "cycle" | "view" | "favorite" => {
             let linear = host.linear().await?;
             let rest = &args[1..];

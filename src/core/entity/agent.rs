@@ -42,10 +42,6 @@ pub struct AgentLink {
 }
 
 /// An agent in a host process of linear-tui's own.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the agent host calls it from a later task")
-)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hosted {
     /// `ENG-42`, upper case.
@@ -63,10 +59,6 @@ pub struct Hosted {
 impl Hosted {
     /// The agent as the rest of linear-tui sees any agent: its pane is its
     /// identifier, and it is named by the program it runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the agent host calls it from a later task")
-    )]
     pub fn link(&self) -> AgentLink {
         let agent = self
             .command

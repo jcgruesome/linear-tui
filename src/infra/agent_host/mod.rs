@@ -18,35 +18,20 @@ pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a re
 #[cfg(all(unix, feature = "agent-terminal"))]
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the host and the client use it from later tasks")
+    expect(
+        dead_code,
+        reason = "`decode` serves `client::attach`, which the pane uses"
+    )
 )]
 pub mod protocol;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the host and the client use it from later tasks")
-)]
 pub mod files;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host reports its agent's state from a later task"
-    )
-)]
 pub mod state;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the agent commands run the host from a later task"
-    )
-)]
 pub mod host;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -54,31 +39,19 @@ pub mod host;
     not(test),
     expect(
         dead_code,
-        reason = "the agent commands and the pane use it from later tasks"
+        reason = "`attach` and what it returns are for the pane, from a later plan"
     )
 )]
 pub mod client;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[expect(
-    dead_code,
-    reason = "the agent commands list and host from the next commit"
-)]
 mod spawn;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-pub use spawn::{start, stop};
-
-#[cfg(all(unix, feature = "agent-terminal"))]
-#[expect(
-    unused_imports,
-    reason = "the agent commands list and host from the next commit"
-)]
-pub use spawn::{list, serve_from_args};
+pub use spawn::{list, serve_from_args, start, stop};
 
 /// The agents hosted by linear-tui. This build has none to list.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
-#[expect(dead_code, reason = "the agent commands call it from the next commit")]
 pub async fn list() -> Result<Vec<Hosted>> {
     Err(anyhow!(NO_TERMINAL))
 }
@@ -97,7 +70,6 @@ pub async fn stop(_identifier: &str) -> Result<()> {
 
 /// `linear-tui agent host …`. This build cannot be a host.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
-#[expect(dead_code, reason = "the agent commands call it from the next commit")]
 pub fn serve_from_args(_args: &[String]) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))
 }
@@ -112,10 +84,6 @@ pub const EMULATOR: &str = "0.9.0+ghostty-vt.1.0.1";
 /// Scrollback the emulator keeps, in bytes (`Options::max_scrollback` is a
 /// byte limit, not a line count).
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the host sizes its terminals from a later task")
-)]
 pub const SCROLLBACK: usize = 10_000_000;
 
 #[cfg(test)]

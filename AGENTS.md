@@ -117,7 +117,9 @@ wires the two outer layers together, and what every outer layer is handed.
     `project.rs` lists, shows, creates, updates, and deletes projects and
     their milestones; `browse.rs` lists teams (and shows one), cycles, saved
     views, and favorites — all through `headless.rs`'s `Linear` port, which
-    `commands.rs` backs with `dispatch::execute_request`; `resolve.rs` turns
+    `commands.rs` backs with `dispatch::execute_request`; `agent.rs` starts,
+    lists, and stops hosted agents (`linear-tui agent …`), never asking
+    Linear; `resolve.rs` turns
     the names typed into teams, members, labels, projects, milestones,
     statuses, cycles, views, and parents; `args.rs` parses their arguments.
     Each command names the use cases it serves on a `Covers:` line, and
@@ -143,10 +145,20 @@ wires the two outer layers together, and what every outer layer is handed.
     to a private file under the state dir and runs the user's `handoff`
     command with `sh -c`, the issue in `LINEAR_TUI_*` variables, within a
     time limit
+  - `agent_host/`: agents in host processes of linear-tui's own, which
+    outlive it (behind the `agent-terminal` feature; without it every entry
+    point fails with `NO_TERMINAL`). `host.rs` (with `host/connection.rs`)
+    is the host: the agent on a PTY, a libghostty-vt terminal, a Unix
+    socket; `spawn.rs` starts one detached (`linear-tui agent host …`, which
+    `main` runs before any runtime), lists every host and stops one;
+    `client.rs` asks, stops, and attaches; `protocol.rs` the frames;
+    `files.rs` the sockets and the lock that keeps one host per issue;
+    `state.rs` an agent's state from its output
 - `tests/` — `architecture.rs` (the layers depend inwards),
   `usecase_spec.rs` (the use case layer reads as the specification, every
   use case can be done from the command line, and every use case has an
-  end-to-end scenario), `e2e/` (the real binary,
+  end-to-end scenario), `agent_host.rs` (the real binary starting,
+  listing, and stopping hosted agents; `--features agent-terminal`), `e2e/` (the real binary,
   headless, against two real Linear test workspaces it empties and seeds;
   `#[ignore]`d — `mise run e2e`, and `.github/workflows/e2e.yml`; see
   `docs/development.md`), and `fixtures/` — API responses for the decoding

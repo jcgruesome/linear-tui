@@ -1,0 +1,296 @@
+//! The hosted agents, end to end: the real binary starts, lists, and stops
+//! hosts in a scratch state directory of each test's own.
+//!
+//! No Linear is involved, so these run with every `cargo test --features
+//! agent-terminal`. Every test stops what it started, pass or fail.
+#![cfg(all(unix, feature = "agent-terminal"))]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_linear-tui");
+/// `STATE_DIR_ENV` in `src/infra/disk/snapshot/files.rs`.
+const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
+/// How long a test waits for a host to come to what it expects.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A scratch directory under `/tmp` (short, for the socket path limit),
+/// which is each test's state directory, home, and agents' directory.
+/// Dropping it stops every host it holds and kills whatever is left.
+struct Lab {
+    dir: PathBuf,
+}
+
+impl Lab {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(format!("/tmp/lta-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn dir(&self) -> &str {
+        self.dir.to_str().unwrap()
+    }
+
+    /// The binary, run in this lab.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(args)
+            .env(STATE_DIR_ENV, &self.dir)
+            .env("HOME", &self.dir)
+            .current_dir(&self.dir);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// `agent start <issue> --cwd <lab> -- <agent…>`.
+    fn start_command(&self, issue: &str, agent: &[&str]) -> Command {
+        let mut args = vec!["agent", "start", issue, "--cwd", self.dir(), "--"];
+        args.extend_from_slice(agent);
+        self.command(&args)
+    }
+
+    fn start(&self, issue: &str, agent: &[&str]) -> Output {
+        self.start_command(issue, agent).output().unwrap()
+    }
+
+    /// An agent that waits for input, its command line naming the lab so
+    /// a sweep finds it. (`; :` keeps the shell from becoming `cat`.)
+    fn cat(&self) -> [&str; 4] {
+        ["sh", "-c", "cat; :", self.dir()]
+    }
+
+    /// `agent list --json`.
+    fn list(&self) -> Vec<Value> {
+        let out = self.run(&["agent", "list", "--json"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// The pid of the host of `issue` started from this lab.
+    fn host_pid(&self, issue: &str) -> u32 {
+        let pattern = format!("agent host {issue} --cwd {}", self.dir());
+        let out = Command::new("pgrep")
+            .args(["-f", &pattern])
+            .output()
+            .unwrap();
+        let pids: Vec<u32> = text(&out.stdout)
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect();
+        let [pid] = pids.as_slice() else {
+            panic!("hosts matching {pattern:?}: {pids:?}");
+        };
+        *pid
+    }
+
+    fn agents_dir(&self) -> PathBuf {
+        self.dir.join("agents")
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        // Stop every host with a socket here; one that is gone fails, which
+        // is fine.
+        if let Ok(entries) = std::fs::read_dir(self.agents_dir()) {
+            for path in entries.flatten().map(|entry| entry.path()) {
+                if path.extension().is_some_and(|ext| ext == "sock") {
+                    let issue = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    let _ = self.run(&["agent", "stop", &issue]);
+                }
+            }
+        }
+        // Whatever is left: a host or agent whose command line names the lab.
+        let _ = Command::new("pkill")
+            .args(["-9", "-f", self.dir()])
+            .status();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Wait for `done`, or fail saying what did not happen.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} within {PATIENCE:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn identifiers(list: &[Value]) -> Vec<&str> {
+    list.iter()
+        .map(|agent| agent["identifier"].as_str().unwrap())
+        .collect()
+}
+
+fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn has_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// A started agent outlives the command that started it.
+#[test]
+fn a_started_agent_outlives_its_starter() {
+    let lab = Lab::new("outlives");
+    let out = lab.start("ENG-1", &lab.cat());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).trim_end(),
+        format!("ENG-1: agent started (sh -c cat; : {})", lab.dir())
+    );
+    let list = lab.list();
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+    assert_eq!(list[0]["cwd"], lab.dir());
+}
+
+/// Starting twice on one issue is refused, and names `g w`.
+#[test]
+fn starting_twice_on_one_issue_is_refused() {
+    let lab = Lab::new("twice");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let out = lab.start("ENG-1", &lab.cat());
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("already working on ENG-1"), "{stderr}");
+    assert!(stderr.contains("`g w`"), "{stderr}");
+}
+
+/// Two starts at once: one wins.
+#[test]
+fn of_two_starts_at_once_one_wins() {
+    let lab = Lab::new("race");
+    let spawn = || {
+        lab.start_command("ENG-1", &lab.cat())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (first, second) = (spawn(), spawn());
+    let outcomes = [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ];
+    let won = outcomes.iter().filter(|out| out.status.success()).count();
+    assert_eq!(won, 1, "{outcomes:?}");
+    assert_eq!(identifiers(&lab.list()), ["ENG-1"]);
+}
+
+/// A command that cannot start fails the start and leaves nothing behind.
+#[test]
+fn a_command_that_cannot_start_leaves_nothing_behind() {
+    let lab = Lab::new("nostart");
+    let out = lab.start("ENG-1", &["/no/such/agent"]);
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("/no/such/agent"), "{stderr}");
+    assert!(lab.list().is_empty());
+    assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
+}
+
+/// Stopping ends the agent and frees the issue.
+#[test]
+fn stopping_frees_the_issue() {
+    let lab = Lab::new("stop");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let out = lab.run(&["agent", "stop", "eng-1"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim_end(), "ENG-1: agent stopped");
+    assert!(lab.list().is_empty());
+    eventually("the stopped host exits", || !alive(pid));
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+}
+
+/// A dead host's socket is cleared, and a new start succeeds.
+#[test]
+fn a_dead_hosts_socket_is_cleared_and_a_new_start_succeeds() {
+    let lab = Lab::new("dead");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let killed = Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    eventually("the killed host is gone", || !alive(pid));
+    assert!(lab.list().is_empty());
+    assert!(!lab.agents_dir().join("ENG-1.sock").exists());
+    // The agent the host left behind ends when its terminal hangs up; the
+    // lab's sweep kills it if not.
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+}
+
+/// An agent that exits at once is listed as done, and replaced by a new start.
+#[test]
+fn an_agent_that_exits_at_once_is_listed_as_done_and_replaced() {
+    let lab = Lab::new("done");
+    let out = lab.start("ENG-1", &["true"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    eventually("the agent is listed as done", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["status"] == "done")
+    });
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let list = lab.list();
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+}
+
+/// The host is in a session of its own.
+#[test]
+fn the_host_is_in_a_session_of_its_own() {
+    let lab = Lab::new("session");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let raw = i32::try_from(pid).unwrap();
+    let host = rustix::process::Pid::from_raw(raw).unwrap();
+    let session = rustix::process::getsid(Some(host)).unwrap();
+    assert_eq!(session, host);
+    assert_ne!(session, rustix::process::getsid(None).unwrap());
+}
+
+/// `agent host` typed by hand with arguments it does not take says how it
+/// is used, and does not wait for anything.
+#[test]
+fn agent_host_by_hand_says_how_it_is_used() {
+    let lab = Lab::new("byhand");
+    let out = lab.run(&["agent", "host", "ENG-1"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("Usage: linear-tui agent host <ISSUE> --cwd <dir>"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!has_files(&lab.agents_dir()));
+}
