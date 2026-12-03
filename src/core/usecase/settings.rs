@@ -2,7 +2,7 @@
 //!
 //! [`list`] shows every setting with its value and where the value is from;
 //! [`change`] judges one new value and answers the [`Change`] to write.
-//! Reading and writing config.toml is `crate::config`'s.
+//! Reading and writing config.toml is `infra::settings`'s.
 
 use super::Refusal;
 use crate::core::entity::settings::Origin;

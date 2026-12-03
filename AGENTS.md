@@ -50,7 +50,9 @@ wires the two outer layers together, and what every outer layer is handed.
   screen; `src/commands.rs` — the subcommands, assembled: `Infra`, the
   `cli::Host` they run against, and `linear-tui auth …` in full (signing in
   sets up the infra itself); `src/config.rs` — config file + theme
-  (`~/.config/linear-tui/config.toml`); `src/logging.rs`;
+  (`~/.config/linear-tui/config.toml`), and the writer that changes one key
+  of it at a time, every comment kept (`edit`, `edit_file`);
+  `src/logging.rs`;
   `src/private_file.rs` — files only the user may read
 - `src/core/` — no terminal, no network, no files:
   - `entity/` — what linear-tui is about: entities (with an id: `Issue`,
@@ -68,9 +70,10 @@ wires the two outer layers together, and what every outer layer is handed.
     list lists)
   - `usecase/` — what the user can do, one module per aggregate (`issue`,
     `project`, `cycle`, `team`, `view`, `favorite`, `user`, `notes`,
-    `agent`, `instance`, `workspace`), each holding its queries and its
-    changes alike and its own `Request`; `mod.rs` indexes them and combines
-    the requests into `usecase::Request`, the output port. **This layer is the
+    `agent`, `instance`, `workspace`, `settings`), each holding its
+    queries and its changes alike and its own `Request`; `mod.rs` indexes
+    them and combines the requests into `usecase::Request`, the output
+    port. **This layer is the
     specification** — see `docs/development.md` ("The use case layer")
   - `message.rs` — `Message`, Linear's answers coming back, and how a
     failed request is worded
@@ -87,7 +90,8 @@ wires the two outer layers together, and what every outer layer is handed.
       grouping, prefetch margins), `sidebar.rs`, `mouse.rs` (`App::click`),
       `input.rs`, `snapshot.rs` (capture the view) and `restore.rs` (reopen
       it on launch, or open the issue `linear-tui open` names), `notes.rs`,
-      `agents.rs` (herdr agents on issues, `g w`), `edits.rs` (renaming
+      `agents.rs` (herdr agents on issues, `g w`), `settings.rs` (the
+      settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and
       deleting comments); `tests.rs` the state tests
     - `keys.rs` — keybindings (Controller): the `BINDINGS` table;
@@ -95,7 +99,7 @@ wires the two outer layers together, and what every outer layer is handed.
       `fuzzy.rs` its matcher; `event.rs` — terminal events, routed
     - `ui/` — rendering (View): `sidebar`, `issue_list`, `issue_detail`,
       `view_list`, `project_list`, `project_detail`, `cycle_list`,
-      `cycle_detail`, `popup`, `palette`, `new_issue`, `note`, plus
+      `cycle_detail`, `popup`, `palette`, `new_issue`, `note`, `settings`, plus
       `markdown` (wrapping Markdown renderer) and `widgets` (chips,
       width-aware truncation); `look.rs` — glyphs and colours;
       `grouping.rs` — grouping of issue lists
@@ -110,7 +114,8 @@ wires the two outer layers together, and what every outer layer is handed.
     (`linear-tui tui …`), `issue.rs` lists, searches, shows, creates,
     updates, comments on, and moves issues, and edits and deletes comments;
     `project.rs` lists, shows, creates, updates, and deletes projects and
-    their milestones; `config.rs` lists, reads, sets, and unsets settings; `browse.rs` lists teams (and shows one), cycles, saved
+    their milestones; `config.rs` lists, reads, sets, and unsets settings;
+    `browse.rs` lists teams (and shows one), cycles, saved
     views, and favorites — all through `headless.rs`'s `Linear` port, which
     `commands.rs` backs with `dispatch::execute_request`; `resolve.rs` turns
     the names typed into teams, members, labels, projects, milestones,
@@ -134,6 +139,9 @@ wires the two outer layers together, and what every outer layer is handed.
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
     binding marked `.herdr_only()` neither answers nor is listed unless
     `App::herdr` is set
+  - `settings.rs`: linear-tui's own settings in config.toml, read and
+    written one key at a time for the settings use cases; credentials are
+    never read or written here
   - `handoff.rs`: the hand-off to a coding agent: writes the first message
     to a private file under the state dir and runs the user's `handoff`
     command with `sh -c`, the issue in `LINEAR_TUI_*` variables, within a

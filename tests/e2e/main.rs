@@ -21,7 +21,7 @@
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
 //! - `notes::salvage` — needs herdr to refuse a hand-off
-//! - `settings::list`, `settings::change` — change the config file of the person
+//! - `settings::list`, `settings::change`: change the config file of the person
 //!   running the tests
 //! - `issue::follow_link` — needs a pointer, and opens a browser
 //! - `issue::change_refused` — needs Linear to refuse a change linear-tui allows
