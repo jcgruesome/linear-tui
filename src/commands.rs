@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::core::entity::{AgentLink, Instance, Organization};
 use crate::core::message::Message;
 use crate::core::usecase::Request;
@@ -158,10 +158,20 @@ async fn auth(args: &[String]) -> Result<()> {
             let Some(client_id) = args.get(1) else {
                 anyhow::bail!("Usage: linear-tui auth set-oauth <client-id> [client-secret]");
             };
-            let mut config = Config::load()?;
-            config.auth.oauth_client_id = Some(client_id.clone());
-            config.auth.oauth_client_secret = args.get(2).cloned();
-            config.save()?;
+            // No secret given removes the one stored before.
+            config::edit_file(
+                &Config::path()?,
+                &[
+                    (
+                        &["auth", "oauth_client_id"],
+                        Some(client_id.as_str().into()),
+                    ),
+                    (
+                        &["auth", "oauth_client_secret"],
+                        args.get(2).map(|secret| secret.as_str().into()),
+                    ),
+                ],
+            )?;
 
             println!("Logins will now use your application ({client_id}).");
             println!("Register these redirect URIs on it:");
@@ -174,12 +184,11 @@ async fn auth(args: &[String]) -> Result<()> {
         Some("logout") => {
             let clear_key = args.iter().any(|arg| arg == "--all");
             let name = args[1..].iter().find(|arg| !arg.starts_with("--"));
-            let mut config = Config::load()?;
+            let config = Config::load()?;
 
             if clear_key {
                 token_store.clear()?;
-                config.auth.api_key = None;
-                config.save()?;
+                config::edit_file(&Config::path()?, &[(&["auth", "api_key"], None)])?;
                 println!("Logged out of every workspace. Stored tokens and API key removed.");
                 return Ok(());
             }
