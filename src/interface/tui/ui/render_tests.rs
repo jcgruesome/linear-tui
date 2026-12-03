@@ -340,13 +340,13 @@ fn shrinking_under_120_columns_covers_the_board_and_the_leave_key_then_closes() 
     let mut app = app();
     with_pane(&mut app, "hello");
     render(&mut app, 200, 40);
-    app.fit_pane();
+    assert!(app.fit_pane());
     assert_eq!(
         app.pane.as_ref().unwrap().keys,
         crate::interface::tui::app::Side::Board
     );
     render(&mut app, 100, 30);
-    app.fit_pane();
+    assert!(app.fit_pane());
     assert_eq!(
         app.pane.as_ref().unwrap().keys,
         crate::interface::tui::app::Side::Pane
@@ -366,6 +366,52 @@ fn shrinking_under_120_columns_covers_the_board_and_the_leave_key_then_closes() 
         [crate::core::usecase::Request::Agent(
             crate::core::usecase::agent::Request::ClosePane
         )]
+    );
+}
+
+/// A pane opening over the board says the leave key closes it.
+#[test]
+fn a_pane_opening_over_the_board_says_the_leave_key_closes_it() {
+    use crate::interface::tui::app::{PanePhase, Side};
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    let pane = app.pane.as_mut().unwrap();
+    pane.phase = PanePhase::Opening;
+    pane.keys = Side::Pane;
+    let lines = render(&mut app, 100, 30);
+    assert!(
+        status_bar(&lines).contains("opening the agent's terminal \u{b7} Ctrl+\\ closes the pane"),
+        "{}",
+        status_bar(&lines)
+    );
+}
+
+/// An exited pane over the board says the agent has exited and the leave
+/// key closes it.
+#[test]
+fn an_exited_pane_over_the_board_says_the_leave_key_closes_it() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    app.pane.as_mut().unwrap().phase = crate::interface::tui::app::PanePhase::Exited;
+    let lines = render(&mut app, 100, 30);
+    assert!(
+        status_bar(&lines).contains("agent has exited \u{b7} Ctrl+\\ closes the pane"),
+        "{}",
+        status_bar(&lines)
+    );
+}
+
+/// A lost pane over the board says the agent is gone, as it may still run.
+#[test]
+fn a_lost_pane_over_the_board_says_the_agent_is_gone() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    app.pane.as_mut().unwrap().phase = crate::interface::tui::app::PanePhase::Lost("x".into());
+    let lines = render(&mut app, 100, 30);
+    assert!(
+        status_bar(&lines).contains("agent is gone \u{b7} Ctrl+\\ closes the pane"),
+        "{}",
+        status_bar(&lines)
     );
 }
 

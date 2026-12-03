@@ -2,7 +2,6 @@ pub mod cycle_detail;
 pub mod cycle_list;
 pub mod issue_detail;
 pub mod issue_list;
-pub mod layout;
 pub mod markdown;
 pub mod new_issue;
 pub mod note;
@@ -30,6 +29,7 @@ use crate::interface::tui::app::{
     App, Input, InputMode, Nav, PanePhase, Popup, Screen, Side, TeamSection,
 };
 use crate::interface::tui::keys;
+use crate::interface::tui::layout;
 
 /// Narrowest terminal that still gets the sidebar; below it the content pane
 /// needs every column, and `Tab` has nothing to focus.
@@ -526,7 +526,9 @@ fn pane_status(app: &App) -> Option<String> {
     let leave = app.leave_key.label();
     let covers = app.pane_covers_board();
     if app.pane_has_keys() {
-        return Some(if pane.phase == PanePhase::Opening {
+        return Some(if pane.phase == PanePhase::Opening && covers {
+            format!("opening the agent's terminal \u{b7} {leave} closes the pane")
+        } else if pane.phase == PanePhase::Opening {
             format!("opening the agent's terminal \u{b7} {leave} back to linear-tui")
         } else if covers {
             format!("agent has the keys \u{b7} {leave} closes the pane")
@@ -534,7 +536,8 @@ fn pane_status(app: &App) -> Option<String> {
             format!("agent has the keys \u{b7} {leave} back to linear-tui")
         });
     }
-    (pane.has_ended() && covers).then(|| format!("agent has exited \u{b7} {leave} closes the pane"))
+    (pane.has_ended() && covers)
+        .then(|| format!("agent {} \u{b7} {leave} closes the pane", pane.ended_as()))
 }
 
 fn draw_too_small(f: &mut Frame, app: &mut App) {

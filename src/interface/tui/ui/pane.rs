@@ -10,7 +10,7 @@ use ratatui::{
 
 use crate::core::entity::{PaneCell, PaneColor, PaneScreen, PaneWide};
 use crate::interface::tui::app::{App, PanePhase, PaneView, Side};
-use crate::interface::tui::ui::layout;
+use crate::interface::tui::layout;
 
 /// Draws the open pane at `area`: its title on a border in the accent colour
 /// while it has the keys, the agent's screen under it, and the cursor.

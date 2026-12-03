@@ -44,7 +44,7 @@ impl App {
         if let Some(pane) = self.pane.as_mut() {
             if contains(self.frame.pane_area, x, y) {
                 if !pane.has_ended() {
-                    pane.keys = Side::Pane;
+                    self.give_pane_the_keys();
                 }
                 return;
             }
@@ -167,8 +167,9 @@ impl App {
                 .clamp(0, max as isize) as usize;
         } else if self.view.show_help {
             self.scroll_help(delta);
-        } else if contains(self.frame.pane_area, x, y) {
-            // The pane does not scroll yet, and the board is not under it.
+        } else if contains(self.frame.pane_area, x, y) || self.pane_covers_board() {
+            // The pane does not scroll yet, and the board is not under it or
+            // is hidden by it.
         } else {
             self.scroll_list_or_detail(delta);
         }

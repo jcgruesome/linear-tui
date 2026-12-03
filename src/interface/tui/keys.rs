@@ -1171,8 +1171,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         if app.pane_covers_board() {
             if pane.has_ended() {
                 let status = format!(
-                    "{}'s agent has exited: {} closes its pane",
+                    "{}'s agent {}: {} closes its pane",
                     pane.identifier,
+                    pane.ended_as(),
                     app.leave_key.label()
                 );
                 app.set_status(status);

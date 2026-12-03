@@ -9,8 +9,8 @@ use ratatui::layout::Rect;
 use super::{App, InputMode, Popup};
 use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
 use crate::core::usecase::agent;
+use crate::interface::tui::layout::{inner, split};
 use crate::interface::tui::pane_key::pane_key;
-use crate::interface::tui::ui::layout::{inner, split};
 
 /// How long after the agent ends, or its connection goes, the key presses
 /// typed for it are swallowed rather than run as the board's bindings.
@@ -70,6 +70,15 @@ impl PaneView {
         matches!(self.phase, PanePhase::Exited | PanePhase::Lost(_))
     }
 
+    /// How an ended pane's agent is told: it `has exited`, or, when only the
+    /// connection went and it may still run, it `is gone`.
+    pub fn ended_as(&self) -> &'static str {
+        match self.phase {
+            PanePhase::Lost(_) => "is gone",
+            _ => "has exited",
+        }
+    }
+
     /// Whether the agent can still be typed to: opening or open.
     fn is_live(&self) -> bool {
         !self.has_ended()
@@ -108,9 +117,10 @@ impl App {
             status: AgentStatus::Unknown,
             screen: PaneScreen::default(),
             phase: PanePhase::Opening,
-            keys: Side::Pane,
+            keys: Side::Board,
             size,
         });
+        self.give_pane_the_keys();
     }
 
     /// The pane was closed: no pane.
@@ -179,22 +189,28 @@ impl App {
         }
     }
 
-    /// Run after every frame. A live pane that the frame drew over the whole
+    /// Run after every frame; whether it changed anything, so the frame is
+    /// drawn again. A live pane that the frame drew over the whole
     /// board takes the keys, as the board cannot be seen. An open pane whose
     /// inner size is not the size last asked for asks for a resize; one still
     /// opening asks nothing, and a frame too small to draw the pane asks
     /// nothing, so the agent keeps its size.
-    pub fn fit_pane(&mut self) {
+    pub fn fit_pane(&mut self) -> bool {
         let covers = self.pane_covers_board();
         let drawn = self.frame.pane_inner;
-        let Some(pane) = self.pane.as_mut() else {
-            return;
+        let Some(pane) = self.pane.as_ref() else {
+            return false;
         };
-        if covers && pane.is_live() {
-            pane.keys = Side::Pane;
+        let mut changed = false;
+        if covers && pane.is_live() && pane.keys == Side::Board {
+            self.give_pane_the_keys();
+            changed = true;
         }
+        let Some(pane) = self.pane.as_mut() else {
+            return changed;
+        };
         if pane.phase != PanePhase::Open || drawn.is_empty() {
-            return;
+            return changed;
         }
         let size = (drawn.width, drawn.height);
         if size != pane.size {
@@ -203,7 +219,9 @@ impl App {
                 cols: size.0,
                 rows: size.1,
             });
+            changed = true;
         }
+        changed
     }
 
     /// The size to attach at, from the last frame's content area; `None` when
@@ -277,13 +295,24 @@ impl App {
             return;
         };
         if pane.has_ended() {
-            let identifier = pane.identifier.clone();
-            self.set_status(format!(
-                "{identifier}'s agent has exited: g w closes its pane"
-            ));
+            let status = format!(
+                "{}'s agent {}: g w closes its pane",
+                pane.identifier,
+                pane.ended_as()
+            );
+            self.set_status(status);
             return;
         }
-        pane.keys = Side::Pane;
+        self.give_pane_the_keys();
+    }
+
+    /// Give the pane the keys. The board gives them up, so a chord begun on
+    /// it ends: a key typed after coming back must not finish it.
+    pub(super) fn give_pane_the_keys(&mut self) {
+        if let Some(pane) = self.pane.as_mut() {
+            pane.keys = Side::Pane;
+            self.end_chord();
+        }
     }
 
     /// Whether the last frame drew the pane over the whole board.
@@ -493,7 +522,7 @@ mod tests {
         let mut app = app();
         opening(&mut app);
         app.frame.pane_inner = Rect::new(114, 1, 80, 30);
-        app.fit_pane();
+        assert!(!app.fit_pane());
         assert!(sent(&app).is_empty());
     }
 
@@ -797,8 +826,8 @@ mod tests {
         let mut app = app();
         opening(&mut app);
         app.pane_event(PaneEvent::Opened { cols: 80, rows: 24 }, Instant::now());
-        app.fit_pane();
-        app.fit_pane();
+        assert!(app.fit_pane());
+        assert!(!app.fit_pane());
         assert_eq!(sent(&app), [PaneCommand::Resize { cols: 86, rows: 38 }]);
         assert_eq!(pane(&app).size, (86, 38));
     }
@@ -810,7 +839,7 @@ mod tests {
         opening(&mut app);
         app.pane_event(PaneEvent::Opened { cols: 80, rows: 24 }, Instant::now());
         app.frame.pane_inner = Rect::ZERO;
-        app.fit_pane();
+        assert!(!app.fit_pane());
         assert!(sent(&app).is_empty());
     }
 
@@ -843,7 +872,7 @@ mod tests {
         opened(&mut app);
         press(&mut app, leave());
         covering(&mut app);
-        app.fit_pane();
+        assert!(app.fit_pane());
         assert_eq!(keys(&app), Side::Pane);
         app.outbox.pane.clear();
         press(&mut app, plain('j'));
@@ -859,7 +888,7 @@ mod tests {
         opened(&mut app);
         app.pane_event(PaneEvent::Exited, Instant::now());
         covering(&mut app);
-        app.fit_pane();
+        assert!(!app.fit_pane());
         guard_passed(&mut app);
         press(&mut app, plain('j'));
         assert_eq!(app.selected_index(), 0);
@@ -880,5 +909,64 @@ mod tests {
         let mut app = app();
         app.pane_event(PaneEvent::Screen(screen("a")), Instant::now());
         assert!(app.pane.is_none());
+    }
+
+    /// A chord begun on the board ends when the pane takes the keys, so a
+    /// key typed after coming back does not finish it.
+    #[test]
+    fn a_chord_begun_on_the_board_ends_when_the_pane_takes_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        press(&mut app, plain('g'));
+        press(&mut app, leave());
+        assert_eq!(app.view.pending_chord, None);
+        press(&mut app, leave());
+        press(&mut app, plain('w'));
+        assert!(app.outbox.requests.is_empty());
+    }
+
+    /// A lost pane covering the board says it is gone when a key is
+    /// swallowed: its agent may still run.
+    #[test]
+    fn a_lost_pane_over_the_board_says_it_is_gone_when_a_key_is_swallowed() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Lost("x".into()), Instant::now());
+        covering(&mut app);
+        guard_passed(&mut app);
+        press(&mut app, plain('j'));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42's agent is gone: Ctrl+\\ closes its pane")
+        );
+    }
+
+    /// The leave key beside a lost pane says it is gone and how to close it.
+    #[test]
+    fn the_leave_key_beside_a_lost_pane_says_it_is_gone() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Lost("x".into()), Instant::now());
+        guard_passed(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Board);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42's agent is gone: g w closes its pane")
+        );
+    }
+
+    /// While the pane covers the board, the wheel scrolls no list or detail.
+    #[test]
+    fn the_wheel_does_nothing_while_the_pane_covers_the_board() {
+        let mut app = app();
+        opened(&mut app);
+        covering(&mut app);
+        app.frame.pane_area = Rect::new(26, 0, 174, 39);
+        app.wheel(30, 4, 1);
+        app.wheel(30, 39, 1);
+        app.wheel(5, 20, 1);
+        assert_eq!(app.selected_index(), 0);
     }
 }
