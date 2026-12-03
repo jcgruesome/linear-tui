@@ -43,6 +43,7 @@ type there too. Until you type, they keep their single keys: `j` / `k` to move,
 | `h` / `l` | Fold / unfold a Favorites folder (while the sidebar has focus) |
 | `g` `a` / `g` `b` / `g` `e` | Active / Backlog / All issues of the current team |
 | `g` `m` / `g` `v` / `g` `p` / `g` `c` | Go to My Issues / Views / Projects / Cycles |
+| `g` `s` | Go to Settings ([configuration.md](configuration.md#settings-screen)) |
 | `1`-`5` | Team issues / My Issues / Projects / Cycles / Views |
 | `Ctrl+d` / `Ctrl+u` | Half page down / up |
 | `PgDn` / `PgUp` | Full page down / up |

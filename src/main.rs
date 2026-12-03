@@ -135,6 +135,7 @@ async fn main() -> Result<()> {
     let app = new_app(
         &config,
         settings,
+        &config_path,
         &token_store,
         &origin,
         restored,
@@ -246,6 +247,7 @@ fn reopen(
 fn new_app(
     config: &Config,
     settings: entity::Settings,
+    config_path: &Path,
     token_store: &TokenStore,
     origin: &entity::Origin,
     restored: Option<entity::snapshot::ViewSnapshot>,
@@ -262,6 +264,7 @@ fn new_app(
     });
     app.apply_config(config);
     app.settings = settings;
+    app.config_file = Some(config::home_relative(config_path));
     app.workspaces = workspace_entries(token_store);
     if let Some(snapshot) = restored {
         tracing::info!(updated_at = %snapshot.updated_at, "restoring the last view");
@@ -349,6 +352,7 @@ impl Switcher {
                 let app = new_app(
                     &config,
                     settings,
+                    &self.config_path,
                     &self.token_store,
                     &self.origin,
                     restored,

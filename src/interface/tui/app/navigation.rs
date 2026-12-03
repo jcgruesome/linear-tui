@@ -15,6 +15,8 @@ pub struct Navigation {
     /// Destination to return to with it — an issue opened from Favorites
     /// points the sidebar at the favorite while it is open.
     pub detail_return_nav: Nav,
+    /// Screen to return to when the settings screen is left.
+    pub settings_return: Screen,
     /// The project whose page is open, or was last.
     pub current_project: Option<Project>,
     /// The cycle whose page is open, or was last.
@@ -32,9 +34,21 @@ impl Default for Navigation {
             team: 0,
             detail_return: Screen::IssueList,
             detail_return_nav: Nav::Team(0, TeamSection::Issues),
+            settings_return: Screen::IssueList,
             current_project: None,
             current_cycle: None,
             global_search: None,
+        }
+    }
+}
+
+impl Navigation {
+    /// The page the user is on: the screen, or under the settings screen,
+    /// the one it was opened from.
+    pub fn page(&self) -> Screen {
+        match self.screen {
+            Screen::Settings => self.settings_return,
+            screen => screen,
         }
     }
 }
@@ -51,7 +65,7 @@ impl App {
             Screen::IssueList | Screen::ProjectDetail | Screen::CycleDetail => {
                 self.open_issue_detail()
             }
-            Screen::IssueDetail => {}
+            Screen::IssueDetail | Screen::Settings => {}
         }
     }
 

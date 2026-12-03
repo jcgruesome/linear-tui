@@ -374,6 +374,13 @@ impl Config {
     /// The entry for `workspace` — the repository — or for `cwd` itself,
     /// the more specific one first.
     pub fn workspace(&self, workspace: &Path, cwd: &Path) -> Option<&WorkspaceConfig> {
+        self.workspace_key(workspace, cwd)
+            .and_then(|key| self.workspaces.get(key))
+    }
+
+    /// The path [`Config::workspace`]'s entry is filed under, as the file
+    /// spells it (`~/dev/storefront`).
+    pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
         let expand = |key: &str| match (key.strip_prefix("~/"), &home) {
             (Some(rest), Some(home)) => home.join(rest),
@@ -381,10 +388,10 @@ impl Config {
         };
         let matches = |dir: &Path| {
             let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            self.workspaces.iter().find_map(|(key, entry)| {
+            self.workspaces.keys().find_map(|key| {
                 let path = expand(key);
                 let path = fs::canonicalize(&path).unwrap_or(path);
-                (path == dir).then_some(entry)
+                (path == dir).then_some(key.as_str())
             })
         };
         matches(cwd).or_else(|| matches(workspace))
@@ -420,6 +427,16 @@ impl Config {
 
     pub fn path() -> Result<PathBuf> {
         Ok(Self::config_dir()?.join("config.toml"))
+    }
+}
+
+/// `path` as a person writes it: under the home directory, from `~`.
+pub fn home_relative(path: &Path) -> String {
+    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    match home.as_deref().map(|home| path.strip_prefix(home)) {
+        Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(Ok(rest)) => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
     }
 }
 

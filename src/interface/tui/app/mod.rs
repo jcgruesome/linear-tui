@@ -21,6 +21,7 @@ mod outbox;
 mod palette;
 mod popups;
 mod restore;
+mod settings;
 mod sidebar;
 mod snapshot;
 #[cfg(test)]
@@ -130,6 +131,9 @@ pub enum Screen {
     CycleDetail,
     /// The index of saved views.
     ViewList,
+    /// linear-tui's own settings (`g s`). It is never recorded: a snapshot
+    /// taken on it records the screen it was opened from.
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +148,8 @@ pub enum InputMode {
     Title,
     /// Rewriting an issue's description, where there is no `$EDITOR`.
     Description,
+    /// Typing a setting's new value on the settings screen.
+    Setting,
 }
 
 /// The open popup, and what it acts on.
@@ -168,6 +174,8 @@ pub enum Popup {
     AssigneeChange(IssueId),
     /// Pick one of the open issue's comments to reply to, edit, or delete.
     CommentPick(CommentAction),
+    /// Pick one of a setting's choices.
+    SettingChoice(Key),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,6 +230,13 @@ pub struct App {
     /// linear-tui's settings, as config.toml held them when last read or
     /// written.
     pub settings: Settings,
+    /// config.toml's path as the settings screen shows it, the home
+    /// directory written as `~`. `None` until the main loop says.
+    pub config_file: Option<String>,
+    /// The path this directory's settings are filed under in config.toml:
+    /// as the file spells it when it has an entry here, else the repository
+    /// from `~`. `None` while the directory is not known.
+    pub settings_directory: Option<String>,
 
     // Taken from the config by `apply_config`.
     pub theme: Theme,
@@ -307,6 +322,8 @@ impl App {
             switch_to: None,
             directory: None,
             settings: Settings::default(),
+            config_file: None,
+            settings_directory: None,
             // Set by `apply_config` below.
             theme: Theme::from_name(Default::default()),
             items_per_page: 0,
@@ -332,7 +349,8 @@ impl App {
     /// Take on what `config` says: the theme, the page size, the team to
     /// open on, the sidebar and its width, how lists are grouped, and the
     /// hand-off, agents, and show commands for the directory (see
-    /// [`Applied::read`]). The one place config reaches the app: `new` calls
+    /// [`Applied::read`]), and where the settings screen files this
+    /// directory's settings. The one place config reaches the app: `new` calls
     /// it, the main loop again once it has said where linear-tui runs, and
     /// again once a setting is saved.
     ///
@@ -342,6 +360,11 @@ impl App {
     /// changed in the file. A new page size applies to the next page
     /// fetched; the lists on screen are not fetched again.
     pub fn apply_config(&mut self, config: &Config) {
+        self.settings_directory = self.directory.as_ref().map(|d| {
+            config
+                .workspace_key(&d.workspace, &d.cwd)
+                .map_or_else(|| crate::config::home_relative(&d.workspace), String::from)
+        });
         let next = Applied::read(config, self.directory.as_ref());
         let last = self.applied.replace(next.clone());
         // Whether a setting is taken: the first time, or when it changed.

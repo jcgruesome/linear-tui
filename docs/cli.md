@@ -65,8 +65,9 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 ````
 
 - `- Focus:` is where keys go: a screen (`issue_list`, `issue_detail`,
-  `project_list`, …), the `sidebar`, a text field (`comment field`,
-  `new issue: title`, …), or `go_to` while a `g` chord waits for its key.
+  `project_list`, …, `settings`), the `sidebar`, a text field (`comment field`,
+  `new issue: title`, `setting field`, …), or `go_to` while a `g` chord waits
+  for its key.
 - `- Open:` names what is open over the screen: a picker (`status picker`),
   the command palette, the help, or an error — which any key dismisses.
 - `- Issue:` is the issue under the cursor, or open.

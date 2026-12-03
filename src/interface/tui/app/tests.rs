@@ -1858,3 +1858,267 @@ fn a_fresh_reading_replaces_the_settings_without_a_status() {
     assert_eq!(app.view.status_message, None);
     assert_eq!(app.view.error_popup, None);
 }
+
+// --------------------------------------------------------------- settings
+
+use crate::core::usecase::settings::{Change, Request as SettingsRequest};
+use crossterm::event::KeyCode;
+
+/// Press `codes` as a person would, through the key table.
+fn press(app: &mut App, codes: &[KeyCode]) {
+    use crossterm::event::{KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    for &code in codes {
+        crate::interface::tui::keys::handle_key(
+            app,
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            },
+        );
+    }
+}
+
+/// The keys of `text`, one per character.
+fn chars(text: &str) -> Vec<KeyCode> {
+    text.chars().map(KeyCode::Char).collect()
+}
+
+/// An app on its issue list, its settings read from a file at revision 3.
+fn settings_app(settings: Settings) -> App {
+    let mut app = app_with(Vec::new());
+    app.settings = Settings {
+        revision: 3,
+        ..settings
+    };
+    app
+}
+
+/// The settings screen open on its `section`th section (General is 0).
+fn on_section(settings: Settings, section: usize) -> App {
+    let mut app = settings_app(settings);
+    press(&mut app, &chars("gs"));
+    press(&mut app, &vec![KeyCode::Tab; section]);
+    app.outbox.requests.clear();
+    app
+}
+
+/// The changes waiting to be written.
+fn writes(app: &App) -> Vec<Change> {
+    app.outbox
+        .requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Settings(SettingsRequest::Write(change)) => Some(change.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn change(key: &str, value: Option<Value>) -> Change {
+    Change {
+        key: Key::parse(key).unwrap(),
+        value,
+        revision: 3,
+    }
+}
+
+#[test]
+fn g_s_opens_settings_and_esc_returns() {
+    let mut app = settings_app(Settings::default());
+    press(&mut app, &chars("gs"));
+    assert_eq!(app.nav.screen, Screen::Settings);
+    press(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.nav.screen, Screen::IssueList);
+
+    // `q` steps back too, to wherever it was opened from.
+    app.nav.screen = Screen::CycleList;
+    press(&mut app, &chars("gs"));
+    assert_eq!(app.nav.screen, Screen::Settings);
+    press(&mut app, &chars("q"));
+    assert_eq!(app.nav.screen, Screen::CycleList);
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn opening_settings_reads_the_file_again() {
+    let mut app = settings_app(Settings::default());
+    app.open_settings();
+    assert!(
+        app.outbox
+            .requests
+            .contains(&Request::Settings(SettingsRequest::Read)),
+        "{:?}",
+        app.outbox.requests
+    );
+}
+
+#[test]
+fn tab_moves_between_sections_and_resets_the_row() {
+    let mut app = on_section(Settings::default(), 0);
+    press(&mut app, &[KeyCode::Down, KeyCode::Char('j')]);
+    assert_eq!(app.view.settings_row, 2);
+    press(&mut app, &[KeyCode::Tab]);
+    assert_eq!(app.view.settings_section, 1);
+    assert_eq!(app.view.settings_row, 0);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Up]);
+    assert_eq!(app.view.settings_row, 0);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::BackTab]);
+    assert_eq!(app.view.settings_section, 0);
+    assert_eq!(app.view.settings_row, 0);
+    // The cursor stops at the last row.
+    press(&mut app, &[KeyCode::Char('j'); 9]);
+    assert_eq!(app.view.settings_row, 2);
+}
+
+#[test]
+fn enter_on_a_switch_asks_for_the_opposite() {
+    // Appearance: Theme, Sidebar, Sidebar width.
+    let mut app = on_section(Settings::default(), 1);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Enter]);
+    assert_eq!(
+        writes(&app),
+        [change("ui.sidebar", Some(Value::Switch(false)))]
+    );
+
+    let off = settings_with("ui.sidebar", Value::Switch(false), 3);
+    let mut app = on_section(off, 1);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Char(' ')]);
+    assert_eq!(
+        writes(&app),
+        [change("ui.sidebar", Some(Value::Switch(true)))]
+    );
+}
+
+#[test]
+fn enter_on_a_choice_opens_its_choices_on_the_current_one() {
+    let ocean = settings_with("ui.theme", Value::Text("ocean".into()), 3);
+    let mut app = on_section(ocean, 1);
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(
+        app.view.popup,
+        Popup::SettingChoice(Key::parse("ui.theme").unwrap())
+    );
+    // default, light, ocean.
+    assert_eq!(app.view.popup_index, 2);
+    assert!(writes(&app).is_empty());
+
+    press(&mut app, &[KeyCode::Up, KeyCode::Enter]);
+    assert_eq!(app.view.popup, Popup::None);
+    assert_eq!(
+        writes(&app),
+        [change("ui.theme", Some(Value::Text("light".into())))]
+    );
+}
+
+#[test]
+fn a_refused_value_keeps_the_field_open_and_writes_nothing() {
+    let mut app = on_section(Settings::default(), 1);
+    press(
+        &mut app,
+        &[KeyCode::Char('j'), KeyCode::Char('j'), KeyCode::Enter],
+    );
+    assert_eq!(app.view.input_mode, InputMode::Setting);
+    assert_eq!(app.view.setting.value, "26");
+
+    press(&mut app, &[KeyCode::Backspace, KeyCode::Backspace]);
+    press(&mut app, &chars("3"));
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.view.input_mode, InputMode::Setting);
+    assert_eq!(app.view.setting.value, "3");
+    assert_eq!(
+        app.view.setting_error.as_deref(),
+        Some("ui.sidebar_width: must be 18 to 48")
+    );
+    assert!(writes(&app).is_empty());
+
+    // Esc gives up on it, and stays on the screen.
+    press(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.view.input_mode, InputMode::Normal);
+    assert_eq!(app.view.setting_error, None);
+    assert_eq!(app.nav.screen, Screen::Settings);
+    assert!(writes(&app).is_empty());
+}
+
+#[test]
+fn a_typed_value_is_asked_for_and_closes_the_field() {
+    // Agents: Let agents control this app, Hand-off command, ...
+    let mut app = on_section(Settings::default(), 2);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Enter]);
+    assert_eq!(app.view.setting.value, "");
+    press(&mut app, &chars("run x"));
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.view.input_mode, InputMode::Normal);
+    assert_eq!(
+        writes(&app),
+        [change("agent.handoff", Some(Value::Text("run x".into())))]
+    );
+}
+
+#[test]
+fn x_asks_to_unset_the_row() {
+    let team = settings_with("ui.default_team", Value::Text("Core".into()), 3);
+    let mut app = on_section(team.clone(), 0);
+    press(&mut app, &chars("x"));
+    assert_eq!(writes(&app), [change("ui.default_team", None)]);
+
+    let mut app = on_section(team, 0);
+    press(&mut app, &[KeyCode::Backspace]);
+    assert_eq!(writes(&app), [change("ui.default_team", None)]);
+}
+
+#[test]
+fn the_directory_section_uses_the_entry_already_in_the_file() {
+    let home = directories::BaseDirs::new()
+        .unwrap()
+        .home_dir()
+        .to_path_buf();
+    let repo = home.join("linear-tui-settings-test-no-such-repo");
+    let spelled = repo.display().to_string();
+    let key = |name: &str| format!("workspaces.\"{spelled}\".{name}");
+
+    // config.toml spells the directory out in full: that spelling is kept.
+    let mut app = settings_app(settings_with(&key("team"), Value::Text("WEB".into()), 3));
+    app.directory = Some(Directory {
+        workspace: repo.clone(),
+        cwd: repo.join("src"),
+    });
+    let file = format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n");
+    app.apply_config(&Config::parse(&file).unwrap());
+    press(&mut app, &chars("gs"));
+    press(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab]);
+    let rows = app.settings_rows();
+    let keys: Vec<String> = rows.iter().map(|r| r.key.to_string()).collect();
+    assert_eq!(
+        keys,
+        [key("team"), key("handoff"), key("agents"), key("show")]
+    );
+    assert_eq!(rows[0].value, Some(Value::Text("WEB".into())));
+
+    // With no entry, the directory is written from the home directory.
+    app.apply_config(&Config::default());
+    let first = app.settings_rows()[0].key.to_string();
+    assert_eq!(
+        first,
+        "workspaces.\"~/linear-tui-settings-test-no-such-repo\".team"
+    );
+}
+
+#[test]
+fn a_snapshot_on_settings_records_the_screen_it_was_opened_from() {
+    let mut app = settings_app(Settings::default());
+    app.nav.screen = Screen::CycleList;
+    app.open_settings();
+    let origin = Origin {
+        workspace: "/r".into(),
+        cwd: "/r".into(),
+        pid: 1,
+        herdr_pane: None,
+    };
+    let snapshot = app.snapshot(&origin, "now".into()).unwrap();
+    assert_eq!(
+        snapshot.screen,
+        crate::core::entity::snapshot::Screen::CycleList
+    );
+}

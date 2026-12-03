@@ -139,7 +139,7 @@ impl App {
 
     /// Which of the five issue lists the current screen is showing.
     pub fn issue_source(&self) -> IssueSource {
-        match self.nav.screen {
+        match self.nav.page() {
             Screen::ProjectDetail => IssueSource::Project,
             Screen::CycleDetail => IssueSource::Cycle,
             _ => match self.nav.dest {
@@ -194,7 +194,7 @@ impl App {
     pub fn focused_issue(&self) -> Option<&Issue> {
         match self.nav.screen {
             Screen::IssueDetail => self.store.current_issue.as_ref(),
-            Screen::ViewList | Screen::ProjectList | Screen::CycleList => None,
+            Screen::ViewList | Screen::ProjectList | Screen::CycleList | Screen::Settings => None,
             _ => self.visible_issues().get(self.selected_index()).copied(),
         }
     }

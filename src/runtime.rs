@@ -194,10 +194,11 @@ impl Runtime {
         let mut moved = false;
         while let Ok(msg) = self.rx.try_recv() {
             self.app.outbox.inflight = self.app.outbox.inflight.saturating_sub(1);
-            let read = matches!(msg, Message::SettingsChanged(_) | Message::SettingsRead(_));
+            let saved = matches!(msg, Message::SettingsChanged(_));
+            let read = saved || matches!(msg, Message::SettingsRead(_));
             self.app.handle_message(msg);
             if read {
-                self.apply_read_config();
+                self.apply_read_config(saved);
             }
             moved = true;
         }
@@ -206,14 +207,20 @@ impl Runtime {
 
     /// A setting was saved, or the settings read again: read config.toml
     /// back and apply what changed in it, so the change shows at once. A new
-    /// agents command is run in place of the old.
-    fn apply_read_config(&mut self) {
+    /// agents command is run in place of the old. `saved` says which it was,
+    /// for the words of a file that cannot be read.
+    fn apply_read_config(&mut self, saved: bool) {
         let config = match Config::load_from(&self.config_path) {
             Ok(config) => config,
-            Err(e) => {
+            Err(e) if saved => {
                 return self.app.set_error(format!(
                     "Saved, but config.toml could not be read back: {e:#}"
                 ));
+            }
+            Err(e) => {
+                return self
+                    .app
+                    .set_error(format!("config.toml could not be read: {e:#}"));
             }
         };
         let agents_command = self.app.agents_command.clone();

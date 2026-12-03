@@ -15,11 +15,7 @@ use crate::core::entity::{
 pub enum Request {
     /// Read the file as it is now: the settings screen asks on opening, so
     /// an edit made elsewhere is what the next change is judged against.
-    // The settings screen (task 6) sends it; until then only tests do.
-    #[allow(dead_code)]
     Read,
-    // The settings screen (task 6) sends it; until then only tests do.
-    #[allow(dead_code)]
     Write(Change),
 }
 

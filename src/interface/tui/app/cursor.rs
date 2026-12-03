@@ -27,6 +27,7 @@ impl App {
                 Self::nav_by(len, &mut self.view.selected_view_index, delta);
             }
             Screen::IssueDetail => {}
+            Screen::Settings => self.move_setting(delta),
             // Every issue list scrolls the same way, whichever one it is.
             Screen::IssueList | Screen::ProjectDetail | Screen::CycleDetail => {
                 let len = self.visible_issues().len();

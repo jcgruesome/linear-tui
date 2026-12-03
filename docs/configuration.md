@@ -38,6 +38,34 @@ team = "WEB"
 # handoff = "path/to/cmux.sh"           # this directory's own hand-off command
 ```
 
+## Settings screen
+
+`g s` (or *Settings* in the `Ctrl+K` palette) opens linear-tui's settings in
+four sections: General, Appearance, Agents, and This directory, the settings
+for the directory linear-tui runs in. The file's path is top right, and the
+help of the setting under the cursor is below the rows. A value drawn dim with
+"(default)" after it is the default, not set in the file; "(none)" means the
+setting has no value.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓`, `j` / `k` | Move between settings |
+| `Tab` / `Shift+Tab` | Next / previous section |
+| `Enter`, `Space` | Change: flip a switch, pick from a list, or type a value (`Enter` saves, `Esc` gives up) |
+| `x`, `Backspace` | Unset, back to the default |
+| `Esc`, `q` | Back to where you were |
+
+A value that does not fit, such as a sidebar width out of range, is refused
+with the reason in place of the help, and nothing is written. A saved setting
+takes effect at once, except `agent.control`, which waits for the next start.
+Credentials never appear here: `linear-tui auth` changes them. The screen
+reads the file again each time it opens, so an edit made by hand or with
+`linear-tui config set` shows.
+
+This directory's settings are filed under the path `config.toml` already
+spells for it, when it has an entry, and otherwise under the repository's path
+with your home directory written as `~`.
+
 ## `[ui]`
 
 | Key | Default | |
