@@ -25,8 +25,13 @@ impl App {
         }
     }
 
-    /// Switch to the picked workspace; the main loop does the switching.
+    /// Switch to the picked workspace; the main loop does the switching. Not
+    /// from the control channel while an agent's pane is open, as the switch
+    /// closes it.
     pub fn select_workspace(&mut self) {
+        if self.pane.is_some() && self.refuse_control() {
+            return;
+        }
         let Some(entry) = self.popup_choice().and_then(|i| self.workspaces.get(i)) else {
             return;
         };

@@ -57,7 +57,8 @@ impl App {
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
     /// pane to the front; elsewhere the show command brings it beside
-    /// linear-tui, or sends it back.
+    /// linear-tui, or sends it back. The control channel neither opens nor
+    /// closes an agent's pane.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
@@ -73,6 +74,13 @@ impl App {
             self.herdr,
             self.show.as_deref(),
         );
+        let pane = matches!(
+            outcome,
+            Ok(usecase::agent::Request::OpenPane { .. } | usecase::agent::Request::ClosePane)
+        );
+        if pane && self.refuse_control() {
+            return;
+        }
         self.run(outcome);
     }
 

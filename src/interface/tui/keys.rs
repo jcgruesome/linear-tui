@@ -17,7 +17,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::core::entity::Priority;
 use crate::interface::tui::app::{
-    App, FormField, Input, InputMode, Nav, Popup, Screen, TeamSection,
+    App, FormField, Hands, Input, InputMode, Nav, Popup, Screen, TeamSection,
 };
 use crate::interface::tui::grouping::Preset;
 use crate::interface::tui::pane_key::pane_key;
@@ -1107,10 +1107,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
     // Presses typed for an agent that has just ended are swallowed, not run
-    // as the board's bindings. Every press is the keyboard's for now.
-    let guarded = app
-        .pane_guard
-        .is_some_and(|until| std::time::Instant::now() < until);
+    // as the board's bindings. Only the person's: a press from the control
+    // channel was never typed for the agent.
+    let guarded = app.hands == Hands::Keyboard
+        && app
+            .pane_guard
+            .is_some_and(|until| std::time::Instant::now() < until);
     if guarded {
         return;
     }

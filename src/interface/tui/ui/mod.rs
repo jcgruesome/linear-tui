@@ -156,6 +156,7 @@ const MIN_WIDTH: u16 = 20;
 const MIN_HEIGHT: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
+    app.frame.overlay_areas.clear();
     let area = f.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         draw_too_small(f, app);
@@ -540,6 +541,15 @@ fn pane_status(app: &App) -> Option<String> {
         .then(|| format!("agent {} \u{b7} {leave} closes the pane", pane.ended_as()))
 }
 
+/// Clear `area` for an overlay, and record it: `tui screen` reads an overlay
+/// whole where it covers the agent's pane, as it is linear-tui's own. Every
+/// overlay clears exactly the area it draws in, through here; the palette,
+/// whose rows borrow the app, records its area itself.
+pub fn clear_overlay(f: &mut Frame, app: &mut App, area: Rect) {
+    f.render_widget(Clear, area);
+    app.frame.overlay_areas.push(area);
+}
+
 fn draw_too_small(f: &mut Frame, app: &mut App) {
     // Nothing on screen is clickable, so nothing from a larger frame may be.
     app.frame.list_rows.clear();
@@ -560,14 +570,14 @@ fn draw_too_small(f: &mut Frame, app: &mut App) {
     );
 }
 
-fn draw_error_popup(f: &mut Frame, message: &str, app: &App) {
-    let th = &app.theme;
+fn draw_error_popup(f: &mut Frame, message: &str, app: &mut App) {
     let lines: Vec<Line> = message.lines().map(|l| Line::from(l.to_string())).collect();
     let height = (lines.len() as u16 + 4).min(15);
     let width = 50.min(f.area().width.saturating_sub(4));
     let area = widgets::centered_rect(width, height, f.area());
 
-    f.render_widget(Clear, area);
+    clear_overlay(f, app, area);
+    let th = &app.theme;
     let popup = Paragraph::new(lines)
         .block(
             Block::default()
@@ -636,7 +646,8 @@ fn draw_help(f: &mut Frame, app: &mut App) {
     // runs past what the overlay can show.
     app.view.help_scroll = scroll;
 
-    f.render_widget(Clear, area);
+    clear_overlay(f, app, area);
+    let th = &app.theme;
     let help = Paragraph::new(help_text).scroll((scroll, 0)).block(
         Block::default()
             .borders(Borders::ALL)

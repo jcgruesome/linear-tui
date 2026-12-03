@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
 };
 
 use super::widgets::{avatar, centered_rect, priority_glyph, state_glyph, user_name};
@@ -92,7 +92,7 @@ fn render_popup_list(
     let width = width.min(f.area().width.saturating_sub(2));
     let area = centered_rect(width, height, f.area());
 
-    f.render_widget(Clear, area);
+    super::clear_overlay(f, app, area);
     let hint = if query.is_empty() {
         " 1-9 pick \u{00b7} type to filter \u{00b7} Esc "
     } else {

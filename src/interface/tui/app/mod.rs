@@ -221,6 +221,12 @@ pub struct App {
     /// Key presses are swallowed until then: those typed for an agent that
     /// has just ended must not run as the board's bindings.
     pub pane_guard: Option<std::time::Instant>,
+    /// Whose hands are on linear-tui: the control channel's only while the
+    /// runtime carries out one of its commands.
+    pub hands: Hands,
+    /// Whether the control channel was refused during the command it is
+    /// carrying out; the runtime takes it after each key.
+    pub control_refused: bool,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -347,6 +353,8 @@ impl App {
             panes: false,
             pane: None,
             pane_guard: None,
+            hands: Hands::Keyboard,
+            control_refused: false,
             notes: Default::default(),
             handoff: None,
             agents_command: None,
@@ -477,7 +485,13 @@ impl App {
         self.store.teams.get(self.nav.team)
     }
 
+    /// Quit. Not from the control channel while an agent's pane is open:
+    /// quitting closes the pane, and what a person types into it would go
+    /// to the shell instead.
     pub fn quit(&mut self) {
+        if self.pane.is_some() && self.refuse_control() {
+            return;
+        }
         self.should_quit = true;
     }
 

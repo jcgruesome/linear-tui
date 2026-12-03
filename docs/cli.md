@@ -67,11 +67,17 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 
 - `- Focus:` is where keys go: a screen (`issue_list`, `issue_detail`,
   `project_list`, …, `settings`), the `sidebar`, a text field (`comment field`,
-  `new issue: title`, `setting field`, …), or `go_to` while a `g` chord waits
-  for its key.
+  `new issue: title`, `setting field`, …), `go_to` while a `g` chord waits
+  for its key, or `agent_pane` while an agent's pane has the keys (no key is
+  offered then).
 - `- Open:` names what is open over the screen: a picker (`status picker`),
   the command palette, the help, or an error — which any key dismisses.
 - `- Issue:` is the issue under the cursor, or open.
+- `- Pane:` is the issue whose agent's terminal is shown in a pane. What the
+  agent drew is never reported: in the frame, the pane reads blank but for
+  `ENG-42: an agent's terminal, shown only to the person at the keyboard` on
+  its first row. Anything linear-tui draws over it (an error, the help, a
+  picker) reads as drawn.
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
   the desktop: a page it would have opened in a browser, text it would have
@@ -80,10 +86,17 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
   that run them too.
 
 With `--json`: `{ showing, lines, width, height, focus, overlay, issue,
-status, error, loading, notes, keys: [{ keys, does }], commands: [{ title,
+pane, status, error, loading, notes, keys: [{ keys, does }], commands: [{ title,
 keys }], held }`; fields are only ever added. A command that cannot be carried
 out — an unknown key, a title that names no single entry — fails on stderr
 and leaves the screen as it was.
+
+Only a person at the keyboard reaches an agent's terminal. A command that
+would open, close, or focus an agent's pane, type into it, send it the notes,
+or quit or switch workspace while a pane is open fails with `A person does
+this at the keyboard: the control channel does not reach an agent's
+terminal`; a batch of keys stops at the first such key. While the pane has
+the keys, `tui run` is refused too, and no command is listed.
 
 The instance listens on a loopback port, and writes where with a token to
 `<pid>.control` beside its view snapshot, readable only by you. Set

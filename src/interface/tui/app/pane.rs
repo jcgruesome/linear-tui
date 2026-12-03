@@ -26,6 +26,30 @@ use crate::interface::tui::pane_key::pane_key;
 )]
 pub const EXIT_GUARD: Duration = Duration::from_millis(750);
 
+/// Whose hands are on linear-tui: the person at the keyboard's, or the
+/// control channel's, for the length of one of its commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hands {
+    #[default]
+    Keyboard,
+    Control,
+}
+
+/// Why the control channel was refused: an agent's terminal is reached only
+/// by the person at the keyboard.
+pub const KEYBOARD_ONLY: &str =
+    "A person does this at the keyboard: the control channel does not reach an agent's terminal";
+
+/// Where the pane is drawn, as `tui screen` reads it: every cell of `area`
+/// (the pane with its title) is blank, but for `line` on its first row and
+/// the cells of `shown`, which overlays drew over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redaction {
+    pub area: Rect,
+    pub line: String,
+    pub shown: Vec<Rect>,
+}
+
 /// The side of the screen that has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -210,7 +234,7 @@ impl App {
         };
         let mut changed = false;
         if covers && pane.is_live() && pane.keys == Side::Board {
-            self.give_pane_the_keys();
+            self.hand_the_pane_the_keys();
             changed = true;
         }
         let Some(pane) = self.pane.as_mut() else {
@@ -246,6 +270,36 @@ impl App {
 
 /// What the keyboard and the mouse do with a pane.
 impl App {
+    /// Whether the control channel is acting; if so, note that it was refused.
+    /// Every action that would reach an agent's terminal asks this first and
+    /// does nothing when it answers true: only a person at the keyboard opens,
+    /// closes or focuses a pane, or types into one.
+    pub(super) fn refuse_control(&mut self) -> bool {
+        let control = self.hands == Hands::Control;
+        if control {
+            self.control_refused = true;
+        }
+        control
+    }
+
+    /// The line `tui screen` shows where the pane is drawn, and where.
+    /// `None` when the last frame drew no pane. The overlays the frame drew
+    /// are left to be read.
+    pub fn pane_redaction(&self) -> Option<Redaction> {
+        let pane = self.pane.as_ref()?;
+        if self.frame.pane_area.is_empty() {
+            return None;
+        }
+        Some(Redaction {
+            area: self.frame.pane_area,
+            line: format!(
+                "{}: an agent's terminal, shown only to the person at the keyboard",
+                pane.identifier
+            ),
+            shown: self.frame.overlay_areas.clone(),
+        })
+    }
+
     /// Whether key presses go to the agent: a pane opening or open holds
     /// the keys, and no overlay (an error, the help, a popup, a field being
     /// typed in) is over it.
@@ -261,12 +315,23 @@ impl App {
                 .is_some_and(|pane| pane.is_live() && pane.keys == Side::Pane)
     }
 
+    /// Whether the pane holds the keys, though an overlay may be over it for
+    /// now: what the person types next is meant for the agent.
+    pub fn pane_holds_the_keys(&self) -> bool {
+        self.pane
+            .as_ref()
+            .is_some_and(|pane| pane.keys == Side::Pane)
+    }
+
     /// A key press while the pane holds the keys. The leave key closes a
     /// pane that covers the board, and otherwise gives the board the keys.
     /// `Shift+PageUp` and `Shift+PageDown` do nothing. Any other press a
     /// terminal sends is sent to the agent once the pane is open, and
-    /// dropped while it is opening.
+    /// dropped while it is opening. None of this from the control channel.
     pub fn key_to_pane(&mut self, key: KeyEvent) {
+        if self.refuse_control() {
+            return;
+        }
         let Some(pressed) = pane_key(&key) else {
             return;
         };
@@ -292,8 +357,12 @@ impl App {
 
     /// The leave key, pressed with the board holding the keys: it closes a
     /// pane that covers the board, says how to close a pane whose agent has
-    /// ended, and otherwise gives the pane the keys.
+    /// ended, and otherwise gives the pane the keys. None of this from the
+    /// control channel.
     pub fn leave_key_pressed(&mut self) {
+        if self.refuse_control() {
+            return;
+        }
         if self.pane_covers_board() {
             self.request(agent::Request::ClosePane);
             return;
@@ -313,9 +382,20 @@ impl App {
         self.give_pane_the_keys();
     }
 
-    /// Give the pane the keys. The board gives them up, so a chord begun on
-    /// it ends: a key typed after coming back must not finish it.
+    /// Give the pane the keys, unless the control channel asks: the one way a
+    /// person's action (the leave key, a click) gives them.
     pub(super) fn give_pane_the_keys(&mut self) {
+        if self.refuse_control() {
+            return;
+        }
+        self.hand_the_pane_the_keys();
+    }
+
+    /// The pane takes the keys. The board gives them up, so a chord begun on
+    /// it ends: a key typed after coming back must not finish it. Called
+    /// unrefused only by `fit_pane`, which runs after a frame and is never
+    /// the control channel acting, however the hands are set.
+    fn hand_the_pane_the_keys(&mut self) {
         if let Some(pane) = self.pane.as_mut() {
             pane.keys = Side::Pane;
             self.end_chord();

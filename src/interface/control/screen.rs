@@ -21,7 +21,8 @@ pub struct ScreenReport {
     pub width: u16,
     pub height: u16,
     /// Where keys go: a screen (`issue_list`, `issue_detail`, …), the
-    /// `sidebar`, a text field, or a `g` chord waiting for its second key.
+    /// `sidebar`, a text field, a `g` chord waiting for its second key, or
+    /// the `agent_pane`, which only a person at the keyboard types into.
     pub focus: String,
     /// What is open over the screen: a picker, the palette, the help, an
     /// error.
@@ -30,6 +31,10 @@ pub struct ScreenReport {
     /// The issue under the cursor, or open: `ENG-42 Checkout fails`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// The issue an agent's pane shows: `ENG-42`. What the agent drew is
+    /// never read here; only a person at the keyboard sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
     /// The status line's message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -68,8 +73,14 @@ pub struct CommandEntry {
 
 /// Report the screen `app` is on. `lines` is the frame last drawn, `held`
 /// what was held back from the desktop.
+///
+/// While the agent's pane has the keys, no key here reaches the board, so
+/// none is offered; while it holds them, no command runs from the control
+/// channel, so none is listed.
 pub fn report(app: &App, lines: Vec<String>, size: (u16, u16), held: Vec<String>) -> ScreenReport {
     let ctx = keys::context(app);
+    let to_pane = app.pane_has_keys();
+    let held_by_pane = app.pane_holds_the_keys();
     ScreenReport {
         showing: app.view_label(),
         lines,
@@ -80,33 +91,50 @@ pub fn report(app: &App, lines: Vec<String>, size: (u16, u16), held: Vec<String>
         issue: app
             .focused_issue()
             .map(|i| format!("{} {}", i.identifier, i.title)),
+        pane: app.pane.as_ref().map(|pane| pane.identifier.clone()),
         status: app.view.status_message.clone(),
         error: app.view.error_popup.clone(),
         loading: app.loading(),
         notes: app.notes.len(),
-        keys: keys::hints(ctx, app.reaches_agents())
-            .into_iter()
-            .map(|h| KeyHint {
-                keys: h.keys.to_string(),
-                does: h.what.to_string(),
-            })
-            .collect(),
-        commands: keys::commands(ctx, app.reaches_agents())
-            .into_iter()
-            .filter_map(|b| {
-                let command = b.command?;
-                let keys = b.keys_label();
-                Some(CommandEntry {
-                    title: command.title.to_string(),
-                    keys: (!keys.is_empty()).then_some(keys),
+        keys: if to_pane {
+            Vec::new()
+        } else {
+            keys::hints(ctx, app.reaches_agents())
+                .into_iter()
+                .map(|h| KeyHint {
+                    keys: h.keys.to_string(),
+                    does: h.what.to_string(),
                 })
-            })
-            .collect(),
+                .collect()
+        },
+        commands: if held_by_pane {
+            Vec::new()
+        } else {
+            commands(ctx, app)
+        },
         held,
     }
 }
 
+/// The palette commands that apply in `ctx`, by title.
+fn commands(ctx: keys::Ctx, app: &App) -> Vec<CommandEntry> {
+    keys::commands(ctx, app.reaches_agents())
+        .into_iter()
+        .filter_map(|b| {
+            let command = b.command?;
+            let keys = b.keys_label();
+            Some(CommandEntry {
+                title: command.title.to_string(),
+                keys: (!keys.is_empty()).then_some(keys),
+            })
+        })
+        .collect()
+}
+
 fn focus(app: &App, ctx: keys::Ctx) -> String {
+    if app.pane_has_keys() {
+        return "agent_pane".into();
+    }
     let name = match app.view.input_mode {
         InputMode::Search => "search field",
         InputMode::Comment => "comment field",
@@ -184,6 +212,9 @@ impl ScreenReport {
         }
         if let Some(issue) = &self.issue {
             out.push_str(&format!("- Issue: {issue}\n"));
+        }
+        if let Some(pane) = &self.pane {
+            out.push_str(&format!("- Pane: {pane}\n"));
         }
         if let Some(status) = &self.status {
             out.push_str(&format!("- Status: {status}\n"));
@@ -304,5 +335,20 @@ mod tests {
         assert!(text.contains("- Held: opened https://x"));
         assert!(text.contains("## Commands here"));
         assert!(text.contains("- Change status\u{2026} (`s`)"));
+    }
+
+    /// The Markdown names the issue an agent's pane shows, after the issue
+    /// under the cursor.
+    #[test]
+    fn the_markdown_names_the_pane_after_the_issue() {
+        let mut app = app();
+        app.pane_opening("ENG-42".into(), (80, 24));
+        let report = report(&app, Vec::new(), (80, 24), Vec::new());
+        assert_eq!(report.pane.as_deref(), Some("ENG-42"));
+        assert!(
+            report
+                .markdown()
+                .contains("- Issue: ENG-42 Checkout fails\n- Pane: ENG-42\n")
+        );
     }
 }
