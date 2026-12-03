@@ -428,6 +428,15 @@ impl Host {
             if self.handle(event, Instant::now())? == Flow::End {
                 return Ok(());
             }
+            // One event per turn of the runtime. Left to tokio's budget, the
+            // loop takes 128 events a turn, and an agent that prints as fast
+            // as it can fills them all: 128 chunks queued to every client,
+            // while each client's writer gets one turn, and one wake from the
+            // socket, to send what an 8 KB socket buffer holds. Its queue
+            // fills in a few turns and the client is dropped for falling
+            // behind. Yielding here lets the writers and the I/O driver run
+            // between chunks; the agent waits on the PTY meanwhile.
+            tokio::task::yield_now().await;
         }
     }
 

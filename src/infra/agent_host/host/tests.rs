@@ -266,13 +266,24 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
 /// A client that stops reading is dropped, and the agent runs on.
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
-    let host = start_with("host-slow", "yes", |config| config.client_queue = 4);
+    // 4 MB, then a file to say so. A PTY read gives at most a few KB, so
+    // what the host has not yet queued (its backlog of 64 chunks, the PTY's
+    // buffer) is some hundreds of KB, and what a client that reads nothing
+    // can hold (four frames, both socket buffers) is under 1 MB on Linux and
+    // macOS alike: by the time the file appears, the queue has overflowed.
+    let host = start_with(
+        "host-slow",
+        "read x; yes | head -c 4000000; touch printed; cat",
+        |config| config.client_queue = 4,
+    );
     let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
-    // Never read: the host's queue for this client fills and it is dropped.
-    // Meanwhile the host still answers.
+    stalled.send(&Frame::Input(b"\n".to_vec())).await.unwrap();
+    // Not read until the agent has printed it all: the host's queue for this
+    // client fills and it is dropped. Meanwhile the host still answers.
     client::ask(&host.socket, PATIENCE).await.unwrap();
+    appears(&host.scratch, "printed").await;
     // The stalled client's stream ends once it reads what was already sent.
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -286,6 +297,31 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
     // And the agent runs on.
     let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// A client that keeps reading keeps up with an agent that prints as fast
+/// as it can: the host is not so busy taking the agent's output that it
+/// never writes it out, and drops the client for falling behind.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_keeps_reading_is_not_dropped_by_a_fast_agent() {
+    let host = start("host-fast", "yes");
+    let mut reading = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let mut frames = 0;
+    while started.elapsed() < Duration::from_secs(1) {
+        if let Err(error) = reading.next().await {
+            panic!(
+                "the client was dropped after {frames} frames, at {:?}: {error:#}",
+                started.elapsed()
+            );
+        }
+        frames += 1;
+    }
+    client::ask(&host.socket, Duration::from_secs(2))
+        .await
+        .unwrap();
 }
 
 /// Asking never resizes the agent.
