@@ -15,7 +15,19 @@ use anyhow::{Context, Result};
 /// The data goes to a sibling temporary file created owner-only, which is then
 /// renamed over the target, so a crash mid-write leaves the old file intact
 /// rather than a truncated one, and no reader ever sees looser permissions.
+///
+/// A `path` that exists is resolved first, so a symbolic link keeps pointing
+/// at its target, which is what gets replaced. A path that does not exist is
+/// used as given.
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
+    let resolved;
+    let path = if path.exists() {
+        resolved = fs::canonicalize(path)
+            .with_context(|| format!("Failed to resolve {}", path.display()))?;
+        resolved.as_path()
+    } else {
+        path
+    };
     let dir = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -125,6 +137,32 @@ mod tests {
         fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
         open_append(&log).unwrap();
         let mode = fs::metadata(&log).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// A file kept elsewhere behind a symbolic link (a dotfiles repository)
+    /// stays there: the link's target is replaced, and the link stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_symlink_replaces_the_target_and_keeps_the_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch("symlink");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let target = dir.join("dotfiles").join("secret.json");
+        fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        write(&path, b"new").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 }
