@@ -50,6 +50,15 @@ mod spawn;
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub use spawn::{list, serve_from_args, start, stop};
 
+/// Whether this build can show an agent's terminal in a pane.
+pub const PANES: bool = cfg!(all(unix, feature = "agent-terminal"));
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+mod watch;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+pub use watch::HostWatch;
+
 /// The agents hosted by linear-tui. This build has none to list.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub async fn list() -> Result<Vec<Hosted>> {
@@ -76,6 +85,9 @@ pub fn serve_from_args(_args: &[String]) -> Result<()> {
 
 #[cfg(all(test, unix, feature = "agent-terminal"))]
 mod scratch;
+
+#[cfg(all(test, unix, feature = "agent-terminal"))]
+pub(crate) mod support;
 
 /// The emulator version pinned in `Cargo.toml`.
 #[cfg(all(unix, feature = "agent-terminal"))]

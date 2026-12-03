@@ -483,6 +483,24 @@ fn an_issue_a_herdr_agent_works_on_carries_its_state() {
     assert!(text.contains("docs · g w to go"), "{text}");
 }
 
+#[test]
+fn an_issue_a_hosted_agent_works_on_carries_its_state() {
+    let mut app = app();
+    app.set_hosted(vec![crate::core::entity::Hosted {
+        identifier: "ENG-1".into(),
+        organization: None,
+        command: vec!["claude".into()],
+        cwd: "/work".into(),
+        status: crate::core::entity::AgentStatus::Working,
+        title: String::new(),
+        showable: true,
+    }]);
+    let lines = render(&mut app, 120, 20);
+    let row = |id: &str| lines.iter().find(|l| l.contains(id)).unwrap().clone();
+    assert!(row("ENG-1").contains('\u{25cf}'), "{}", row("ENG-1"));
+    assert!(!row("ENG-2").contains('\u{25cf}'), "{}", row("ENG-2"));
+}
+
 /// A status says how the last action went: the next key press ends it, and a
 /// half-typed chord shows what can follow even while one is up.
 #[test]

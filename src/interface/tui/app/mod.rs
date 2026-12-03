@@ -203,8 +203,17 @@ pub struct App {
     /// Whether there is a terminal to lend `$EDITOR`. A headless instance
     /// has none, and edits a description in a field instead.
     pub external_editor: bool,
-    /// herdr's agents and the issues they work on, from the plugin.
+    /// The agents shown on rows and details: the running hosted agents of
+    /// the organisation, then `watched`. Composed by `compose_agents`.
     pub agents: Vec<crate::core::entity::AgentLink>,
+    /// What herdr or the `agents` command last said.
+    watched: Vec<crate::core::entity::AgentLink>,
+    /// Every host the watcher found, of any organisation.
+    hosted: Vec<crate::core::entity::Hosted>,
+    /// The hosts of the organisation on screen, exited ones too.
+    hosted_here: Vec<crate::core::entity::Hosted>,
+    /// Whether this build can show an agent's terminal in a pane.
+    pub panes: bool,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -320,6 +329,10 @@ impl App {
             herdr: false,
             external_editor: false,
             agents: Vec::new(),
+            watched: Vec::new(),
+            hosted: Vec::new(),
+            hosted_here: Vec::new(),
+            panes: false,
             notes: Default::default(),
             handoff: None,
             agents_command: None,

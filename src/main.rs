@@ -161,6 +161,10 @@ async fn run(args: Vec<String>) -> Result<()> {
     );
     let workspace = origin.workspace.clone();
     let mut runtime = Runtime::new(app, client, config_path.clone(), origin.clone(), recorder);
+    // The agents linear-tui hosts, for the terminal and for `--headless`,
+    // inside herdr and out.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    runtime.watch_hosts(snapshot::state_dir()?);
 
     // Agents drive this instance through the control channel.
     let endpoint = match control_file {
@@ -275,6 +279,7 @@ fn new_app(
     let mut app = App::new(config);
     // Inside herdr, the actions that hand work to its plugin are offered.
     app.herdr = herdr::available();
+    app.panes = infra::agent_host::PANES;
     // The directory's own team and commands, now that it is known.
     app.directory = Some(app::Directory {
         workspace: origin.workspace.clone(),

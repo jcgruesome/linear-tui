@@ -17,9 +17,11 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::core::entity::Origin;
+use crate::core::entity::{Hosted, Origin};
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
+#[cfg(all(unix, feature = "agent-terminal"))]
+use crate::infra::agent_host::HostWatch;
 use crate::infra::agents::CommandWatch;
 use crate::infra::disk::snapshot::{Recorder, timestamp_now};
 use crate::infra::dispatch;
@@ -51,6 +53,13 @@ pub struct Runtime {
     agents: Option<AgentWatch>,
     /// What the user's own command says the agents work on; outside herdr.
     listed: Option<CommandWatch>,
+    /// The hosts linear-tui started, listed in the background; only once
+    /// `watch_hosts` is called.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    hosts: Option<HostWatch>,
+    /// The hosts the watcher last listed. It speaks only when its answer
+    /// changes, so a new session is given them from here.
+    hosted: Vec<Hosted>,
     last_tick: Instant,
     /// Whether the next [`Runtime::draw`] has anything new to show.
     dirty: bool,
@@ -90,6 +99,9 @@ impl Runtime {
             recorder,
             agents,
             listed,
+            #[cfg(all(unix, feature = "agent-terminal"))]
+            hosts: None,
+            hosted: Vec::new(),
             last_tick: Instant::now(),
             dirty: true,
             control: None,
@@ -106,16 +118,27 @@ impl Runtime {
     /// the next. Answers still on their way from the last session have
     /// nowhere to land. The view recorder, the control channel, and the
     /// commands waiting on it carry over. The agents are listed by the new
-    /// app's command, which config.toml, read again, may have changed.
-    pub fn restart(&mut self, app: App, client: LinearClient) {
+    /// app's command, which config.toml, read again, may have changed. The
+    /// hosted agents carry over: they belong to this machine, not to a
+    /// workspace.
+    pub fn restart(&mut self, mut app: App, client: LinearClient) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.listed = command_watch(&app, &self.origin);
+        app.set_hosted(self.hosted.clone());
         self.app = app;
         self.client = Arc::new(client);
         self.tx = tx;
         self.rx = rx;
         self.cache = ui::Cache::default();
         self.dirty = true;
+    }
+
+    /// List the hosts under `state_dir` in the background from now on. Not
+    /// done by [`Runtime::new`], so that tests never read the real state
+    /// directory.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    pub fn watch_hosts(&mut self, state_dir: PathBuf) {
+        self.hosts = Some(HostWatch::start(state_dir));
     }
 
     /// Take commands from agents.
@@ -345,13 +368,36 @@ impl Runtime {
             self.app.set_agents(list);
             self.dirty = true;
         }
+        // Taken once, before the watchers, so that each is asked.
+        let agents_changed = std::mem::take(&mut self.app.outbox.agents_changed);
         if let Some(watch) = &mut self.listed {
-            if std::mem::take(&mut self.app.outbox.agents_changed) {
+            if agents_changed {
                 watch.ask();
             }
             if let Some(list) = watch.poll() {
                 self.app.set_agents(list);
                 self.dirty = true;
+            }
+        }
+        #[cfg(all(unix, feature = "agent-terminal"))]
+        if let Some(watch) = &mut self.hosts {
+            if agents_changed {
+                watch.ask();
+            }
+            match watch.poll() {
+                Some(Ok(list)) => {
+                    self.hosted.clone_from(&list);
+                    self.app.set_hosted(list);
+                    self.dirty = true;
+                }
+                // The rows stay as they were: what could not be read is not
+                // known to have gone.
+                Some(Err(reason)) => {
+                    self.app
+                        .set_status(format!("Hosted agents could not be read: {reason}"));
+                    self.dirty = true;
+                }
+                None => {}
             }
         }
 
@@ -577,6 +623,72 @@ mod tests {
         app.agents_command = Some("echo []".into());
         runtime.restart(app, client());
         assert!(runtime.listed.is_some());
+    }
+
+    /// An app in the organisation `acme`, which the stub hosts run for.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn app_in_acme() -> App {
+        let mut app = App::new(&Config::default());
+        app.store.organization =
+            Some(serde_json::from_str(r#"{"id":"acme","name":"Acme","urlKey":"acme"}"#).unwrap());
+        app
+    }
+
+    /// A runtime for the tests of the host watcher.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn watching_runtime() -> Runtime {
+        let origin = Origin {
+            workspace: std::env::temp_dir(),
+            cwd: std::env::temp_dir(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        Runtime::new(
+            app_in_acme(),
+            LinearClient::with_header("unused".into()),
+            "/nonexistent/config.toml".into(),
+            origin,
+            None,
+        )
+    }
+
+    /// Settle until `done` holds of the app, or fail at the deadline.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    async fn settle_until(runtime: &mut Runtime, what: &str, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + crate::infra::agent_host::support::PATIENCE;
+        while !done(&runtime.app) {
+            assert!(Instant::now() < deadline, "{what} did not happen");
+            runtime.settle(false, Instant::now());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The runtime feeds the watcher's hosts to the app.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[tokio::test]
+    async fn hosted_agents_reach_the_rows() {
+        let running = crate::infra::agent_host::support::start("rows", "cat");
+        let mut runtime = watching_runtime();
+        runtime.watch_hosts(running.state_dir());
+        settle_until(&mut runtime, "the host reaching the app", |app| {
+            app.hosted_on("ENG-42").is_some()
+        })
+        .await;
+    }
+
+    /// A workspace switch keeps the hosted agents.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[tokio::test]
+    async fn a_workspace_switch_keeps_the_hosted_agents() {
+        let running = crate::infra::agent_host::support::start("keeps", "cat");
+        let mut runtime = watching_runtime();
+        runtime.watch_hosts(running.state_dir());
+        settle_until(&mut runtime, "the host reaching the app", |app| {
+            app.hosted_on("ENG-42").is_some()
+        })
+        .await;
+        runtime.restart(app_in_acme(), LinearClient::with_header("unused".into()));
+        assert!(runtime.app.hosted_on("ENG-42").is_some());
     }
 
     /// Wait for the runtime to receive an answer to what it sent.

@@ -19,7 +19,7 @@ use crate::core::entity::{AgentStatus, HostStart, Hosted, is_identifier};
 use crate::infra::disk::snapshot::{STATE_DIR_ENV, state_dir};
 
 /// How long a host has to answer `list` before it is listed as unknown.
-const ASK_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const ASK_LIMIT: Duration = Duration::from_secs(2);
 /// How long a stop may take: the host's own wait between the hang-up and
 /// the kill, then 5 more.
 const STOP_LIMIT: Duration = host::KILL_AFTER.saturating_add(Duration::from_secs(5));
@@ -48,7 +48,7 @@ pub async fn list() -> Result<Vec<Hosted>> {
 
 /// [`list`], in the state directory `state_dir`, giving each host `limit`
 /// to answer.
-async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hosted>> {
+pub(super) async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hosted>> {
     let agents = Agents::open(state_dir)?;
     let mut found = Vec::new();
     for identifier in agents.sockets()? {

@@ -53,7 +53,7 @@ const REQUEST_BACKLOG: usize = 256;
 /// progress, and its write speed does not change with it (measured: 64 B to
 /// 1 MiB alike), so it costs at most 64 KiB per host and per snapshot. An
 /// attach inside a longer sequence waits for it to end.
-const CONTINUATION_MAX: usize = 64 * 1024;
+pub(super) const CONTINUATION_MAX: usize = 64 * 1024;
 /// How long an attach may wait for a sequence too long to copy to end.
 const ATTACH_WAIT: Duration = Duration::from_secs(2);
 /// How long after the agent's exit its output may still arrive, when a

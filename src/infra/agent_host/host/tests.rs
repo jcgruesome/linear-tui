@@ -1,179 +1,24 @@
 //! The host against stub agents on real PTYs, and the attach invariant.
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream as StdStream;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread::JoinHandle;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ghostty_vt::render::{CellIterator, RowIterator};
-use ghostty_vt::{RenderState, Terminal, snapshot};
+use ghostty_vt::{Terminal, snapshot};
 use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use super::pty::{leader_exited, signal_outcome};
 use super::*;
-use crate::core::entity::{AgentStatus, HostStart};
+use crate::core::entity::AgentStatus;
 use crate::infra::agent_host::client::{self, Attached};
 use crate::infra::agent_host::protocol::{
-    ClientHello, Frame, HostHello, PROTOCOL, Purpose, read_frame, write_frame,
+    ClientHello, Frame, PROTOCOL, Purpose, read_frame, write_frame,
 };
-use crate::infra::agent_host::scratch::{Scratch, scratch};
-
-/// How long any one wait in these tests may take before it fails.
-const PATIENCE: Duration = Duration::from_secs(10);
-
-// ---------------------------------------------------------------- helpers
-
-/// The terminal's viewport as text, one line per row, through the render
-/// state, as a pane would read it.
-pub(crate) fn screen(term: &Terminal) -> String {
-    let mut state = RenderState::new().unwrap();
-    let mut rows = RowIterator::new().unwrap();
-    let mut cells = CellIterator::new().unwrap();
-    let snapshot = state.update(term).unwrap();
-    let mut lines = Vec::new();
-    let mut row_iter = rows.update(&snapshot).unwrap();
-    while let Some(row) = row_iter.next() {
-        let mut line = String::new();
-        let mut cell_iter = cells.update(row).unwrap();
-        while let Some(cell) = cell_iter.next() {
-            let before = line.len();
-            cell.graphemes_utf8(&mut line).unwrap();
-            if line.len() == before {
-                line.push(' ');
-            }
-        }
-        lines.push(line.trim_end().to_owned());
-    }
-    lines.join("\n")
-}
-
-/// Feed `bytes` to `term` and throw away what it would answer: only the
-/// host answers the agent.
-fn feed(term: &mut Terminal, bytes: &[u8]) {
-    term.vt_write(bytes);
-    term.events().for_each(drop);
-}
-
-/// A host running on a thread of its own. Dropping it stops the host and
-/// its agent, whether the test passed or not.
-struct Running {
-    socket: PathBuf,
-    thread: Option<JoinHandle<Result<()>>>,
-    scratch: Scratch,
-}
-
-impl Running {
-    /// Wait for `serve` to return, and give its result.
-    fn finish(&mut self) -> Result<()> {
-        let thread = self.thread.take().expect("the host is still running");
-        let deadline = Instant::now() + PATIENCE;
-        while !thread.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "the host did not return within {PATIENCE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        thread.join().expect("the host thread panicked")
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        // Blocking on purpose: a drop cannot await. Ask the host to stop,
-        // then wait for it to close the connection.
-        if let Ok(mut stream) = StdStream::connect(&self.socket) {
-            let hello = Frame::ClientHello(ClientHello {
-                protocol: PROTOCOL,
-                emulator: EMULATOR.into(),
-                purpose: Purpose::Ask,
-            });
-            let mut bytes = hello.encode();
-            bytes.extend(Frame::Stop.encode());
-            if stream.write_all(&bytes).is_ok() {
-                stream.set_read_timeout(Some(PATIENCE)).unwrap();
-                let mut sink = Vec::new();
-                let _ = stream.read_to_end(&mut sink);
-            }
-        }
-        let deadline = Instant::now() + PATIENCE;
-        while !thread.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !thread.is_finished() && !std::thread::panicking() {
-            panic!("the host did not stop within {PATIENCE:?}");
-        }
-    }
-}
-
-fn config_for(scratch: &Path, script: &str) -> HostConfig {
-    let start = HostStart {
-        identifier: "ENG-42".into(),
-        cwd: scratch.to_path_buf(),
-        command: vec!["sh".into(), "-c".into(), script.into()],
-        organization: Some("acme".into()),
-    };
-    let mut config = HostConfig::new(scratch.join("state"), start);
-    config.linger = Duration::from_secs(30);
-    config.kill_after = Duration::from_secs(2);
-    // These hosts share the test process: it keeps its own signals.
-    config.own_signals = false;
-    config
-}
-
-/// Start a host on a `sh -c script` stub and wait until it is ready.
-fn start(name: &str, script: &str) -> Running {
-    start_with(name, script, |_| {})
-}
-
-fn start_with(name: &str, script: &str, tweak: impl FnOnce(&mut HostConfig)) -> Running {
-    let scratch = scratch(name);
-    let mut config = config_for(&scratch, script);
-    tweak(&mut config);
-    let socket = scratch.join("state/agents/ENG-42.sock");
-    let (tx, rx) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        serve(config, move |ready| {
-            tx.send(ready).unwrap();
-        })
-    });
-    let mut running = Running {
-        socket,
-        thread: Some(thread),
-        scratch,
-    };
-    match rx.recv_timeout(PATIENCE) {
-        Ok(Ok(())) => running,
-        Ok(Err(reason)) => {
-            let result = running.finish();
-            panic!("the host did not start: {reason} ({result:?})")
-        }
-        Err(error) => panic!("the host did not say it was ready: {error}"),
-    }
-}
-
-/// Ask until `done` holds for the answer, or fail at the deadline.
-async fn ask_until(socket: &Path, what: &str, done: impl Fn(&HostHello) -> bool) -> HostHello {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let hello = client::ask(socket, PATIENCE).await.unwrap();
-        if done(&hello) {
-            return hello;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{what} did not happen within {PATIENCE:?}; the host says {hello:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+use crate::infra::agent_host::support::{
+    PATIENCE, Running, ask_until, config_for, feed, scratch, screen, start, start_with,
+    stuck_watched,
+};
 
 /// An attached client with its own terminal, kept as the host's mirror.
 struct Mirror {
@@ -929,37 +774,12 @@ fn a_snapshot_inside_a_sequence_longer_than_the_continuation_fails() {
     snapshot::encode(&term).unwrap();
 }
 
-/// The length of the unfinished clipboard write the mid-sequence stubs print.
-const LONG: usize = CONTINUATION_MAX + 4096;
-
-/// A host whose agent prints the start of a clipboard write (OSC 52) longer
-/// than the continuation, then waits for a file named `go` before ending it
-/// and setting the title to `done`, then prints `ended`. Gives the host
-/// and a client that has seen the whole unfinished sequence, so the host is
-/// inside it.
+/// A host whose agent is inside an escape sequence too long to copy
+/// (`stuck_watched`), and a client that has seen all of it.
 async fn inside_a_long_sequence(name: &str) -> (Running, Mirror) {
-    let script = format!(
-        "read x; printf '\\033]52;c;'; head -c {LONG} /dev/zero | tr '\\0' q; \
-         while [ ! -e go ]; do sleep 0.05; done; printf '\\007\\033]2;done\\007ended'; cat"
-    );
-    let host = start(name, &script);
-    let mut first = Mirror::attach(&host.socket, 100, 30).await;
-    first
-        .attached
-        .send(&Frame::Input(b"\n".to_vec()))
-        .await
-        .unwrap();
-    let deadline = Instant::now() + PATIENCE;
-    let mut seen = 0;
-    while seen < LONG {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let frame = tokio::time::timeout(left, first.attached.next())
-            .await
-            .expect("the long sequence did not arrive")
-            .unwrap();
-        if let Frame::Output(bytes) = &frame {
-            seen += bytes.iter().filter(|b| **b == b'q').count();
-        }
+    let (host, attached, frames) = stuck_watched(name).await;
+    let mut first = Mirror::from(attached);
+    for frame in frames {
         first.apply(frame);
     }
     (host, first)
@@ -977,7 +797,7 @@ async fn an_attach_inside_a_long_escape_sequence_waits_for_its_end() {
     // A waiting attacher's size waits too.
     let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
     assert_eq!((hello.cols, hello.rows), (100, 30));
-    std::fs::write(host.scratch.join("go"), b"").unwrap();
+    host.release();
     let mut second = Mirror::from(attaching.await.unwrap());
     first
         .attached

@@ -2,12 +2,37 @@
 //! The rules are `usecase::agent`; this resolves which issue is meant.
 
 use super::*;
-use crate::core::entity::AgentLink;
+use crate::core::entity::{AgentLink, Hosted};
 
 impl App {
-    /// Take the plugin's latest list of agents.
+    /// Take the latest list of agents from herdr or the `agents` command.
     pub fn set_agents(&mut self, agents: Vec<AgentLink>) {
-        self.agents = agents;
+        self.watched = agents;
+        self.compose_agents();
+    }
+
+    /// Take the watcher's latest list of hosted agents.
+    pub fn set_hosted(&mut self, hosted: Vec<Hosted>) {
+        self.hosted = hosted;
+        self.compose_agents();
+    }
+
+    /// The agents of every source, as rows show them: see
+    /// `usecase::agent::hosted_rows`. Done again whenever a source, or the
+    /// organisation they are judged against, changes.
+    pub(super) fn compose_agents(&mut self) {
+        let organization = self.store.organization.as_ref().map(|o| o.id.as_str());
+        let rows = usecase::agent::hosted_rows(&self.hosted, organization);
+        self.agents = rows.links;
+        self.agents.extend(self.watched.iter().cloned());
+        self.hosted_here = rows.hosted;
+    }
+
+    /// The host of `identifier`, among those of the organisation on screen.
+    pub fn hosted_on(&self, identifier: &str) -> Option<&Hosted> {
+        self.hosted_here
+            .iter()
+            .find(|h| h.identifier.eq_ignore_ascii_case(identifier))
     }
 
     /// The agent shown on `identifier`'s row and detail.
@@ -15,10 +40,15 @@ impl App {
         usecase::agent::agent_for(&self.agents, identifier)
     }
 
-    /// Whether `g w` can reach an agent here: inside herdr, or wherever a
-    /// show command is configured.
+    /// Whether `g w` can reach an agent here: inside herdr, wherever a show
+    /// command is configured, or where a hosted agent works on the focused
+    /// issue.
     pub fn reaches_agents(&self) -> bool {
-        self.herdr || self.show.is_some()
+        self.herdr
+            || self.show.is_some()
+            || self
+                .focused_issue()
+                .is_some_and(|issue| self.hosted_on(&issue.identifier).is_some())
     }
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
@@ -28,11 +58,13 @@ impl App {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
+        // The agent may have moved, or the hosts changed since the last look.
+        self.outbox.agents_changed = true;
         let outcome = usecase::agent::jump(
             &self.agents,
-            &[],
+            &self.hosted_here,
             None,
-            false,
+            self.panes,
             &identifier,
             self.herdr,
             self.show.as_deref(),
@@ -337,6 +369,132 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// A host of `identifier` in `organization`, as the watcher lists it.
+    fn hosted(
+        identifier: &str,
+        status: crate::core::entity::AgentStatus,
+        organization: Option<&str>,
+    ) -> crate::core::entity::Hosted {
+        crate::core::entity::Hosted {
+            identifier: identifier.into(),
+            organization: organization.map(String::from),
+            command: vec!["claude".into()],
+            cwd: "/work".into(),
+            status,
+            title: String::new(),
+            showable: true,
+        }
+    }
+
+    fn working(identifier: &str, organization: Option<&str>) -> crate::core::entity::Hosted {
+        hosted(
+            identifier,
+            crate::core::entity::AgentStatus::Working,
+            organization,
+        )
+    }
+
+    fn acme() -> crate::core::entity::Organization {
+        serde_json::from_str(r#"{"id":"acme","name":"Acme","urlKey":"acme"}"#).unwrap()
+    }
+
+    fn herdr_link() -> AgentLink {
+        serde_json::from_str(
+            r#"{"pane":"w1:p1","agent":"claude","status":"working","issue":"ENG-42"}"#,
+        )
+        .unwrap()
+    }
+
+    /// A hosted agent still running marks the row of its issue.
+    #[test]
+    fn a_hosted_agent_marks_its_issue_row() {
+        let mut app = app();
+        app.set_hosted(vec![working("ENG-42", None)]);
+        let link = app.agent_for("ENG-42").unwrap();
+        assert_eq!(link.source, crate::core::entity::AgentSource::Host);
+    }
+
+    /// The agents command or herdr answering does not forget the hosts.
+    #[test]
+    fn the_other_watchers_answer_does_not_drop_hosted_rows() {
+        let mut app = app();
+        app.set_hosted(vec![working("ENG-42", None)]);
+        app.set_agents(vec![]);
+        assert!(app.agent_for("ENG-42").is_some());
+    }
+
+    /// The hosts answering does not forget herdr's or the command's agents.
+    #[test]
+    fn hosted_rows_do_not_drop_the_other_watchers_agents() {
+        let mut app = app();
+        app.set_agents(vec![herdr_link()]);
+        app.set_hosted(vec![]);
+        assert!(app.agent_for("ENG-42").is_some());
+    }
+
+    /// An issue identifier does not tell two workspaces apart, so a host of
+    /// another organisation marks nothing here.
+    #[test]
+    fn a_host_of_another_organisation_marks_no_row() {
+        let mut app = app();
+        app.store.organization = Some(acme());
+        app.set_hosted(vec![working("ENG-42", Some("other"))]);
+        assert!(app.agent_for("ENG-42").is_none());
+        assert!(app.hosted_on("ENG-42").is_none());
+    }
+
+    /// Hosts listed before Linear says which workspace this is mark no row;
+    /// once it does, they do.
+    #[test]
+    fn rows_follow_the_organisation_once_it_is_known() {
+        let mut app = app();
+        app.set_hosted(vec![working("ENG-42", Some("acme"))]);
+        assert!(app.agent_for("ENG-42").is_none());
+        app.handle_message(Message::Viewer {
+            id: "me".into(),
+            organization: Some(acme()),
+        });
+        assert!(app.agent_for("ENG-42").is_some());
+        assert!(app.hosted_on("ENG-42").is_some());
+    }
+
+    /// With a hosted agent on the focused issue, `g w` answers by opening
+    /// its pane, with no herdr and no show command.
+    #[test]
+    fn g_w_answers_for_a_hosted_agent_with_no_herdr_and_no_show_command() {
+        let mut app = app();
+        app.panes = true;
+        app.set_hosted(vec![working("ENG-42", None)]);
+        press(&mut app, "gw");
+        assert_eq!(
+            app.outbox.requests,
+            [Request::Agent(
+                crate::core::usecase::agent::Request::OpenPane {
+                    identifier: "ENG-42".into()
+                }
+            )]
+        );
+    }
+
+    /// Where `g w` reaches nothing, it is not offered, so it does nothing.
+    #[test]
+    fn g_w_stays_silent_without_herdr_a_show_command_or_a_hosted_agent() {
+        let mut app = app();
+        press(&mut app, "gw");
+        assert!(app.outbox.requests.is_empty());
+        assert_eq!(app.view.status_message, None);
+    }
+
+    /// `g w` lists the hosts again, as the agent may have moved.
+    #[test]
+    fn g_w_asks_the_hosts_again() {
+        let mut app = app();
+        app.panes = true;
+        app.set_hosted(vec![working("ENG-42", None)]);
+        press(&mut app, "gw");
+        assert!(app.outbox.agents_changed);
     }
 
     /// An app that can hand ENG-42 off: a command, and Linear's answer about

@@ -49,6 +49,7 @@ impl App {
             }
             Message::Viewer { id, organization } => {
                 usecase::user::take_viewer(&mut self.store, id, organization);
+                self.compose_agents();
                 if self.nav.dest == Nav::MyIssues {
                     self.reload_current_tab();
                 }
