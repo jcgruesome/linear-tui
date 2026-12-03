@@ -103,6 +103,14 @@ async fn run_request(
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)
         }
+        Request::Agent(agent::Request::StartHost(start)) => {
+            crate::infra::agent_host::start(start).await?;
+            Ok(Message::HostStarted(Box::new(start.clone())))
+        }
+        Request::Agent(agent::Request::StopHost { identifier }) => {
+            crate::infra::agent_host::stop(identifier).await?;
+            Ok(Message::HostStopped(identifier.clone()))
+        }
         Request::Settings(settings::Request::Read) => {
             Ok(match crate::infra::settings::read(config) {
                 Ok(settings) => Message::SettingsRead(settings),

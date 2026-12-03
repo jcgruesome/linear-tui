@@ -264,7 +264,19 @@ mod tests {
         fn handoff_command(&self, _: &Path) -> Option<String> {
             unreachable!()
         }
-        fn agents(&self) -> Vec<AgentLink> {
+        async fn agents(&self) -> Result<Vec<AgentLink>> {
+            unreachable!()
+        }
+        async fn hosted(&self) -> Result<Vec<crate::core::entity::Hosted>> {
+            unreachable!()
+        }
+        fn is_dir(&self, _: &Path) -> bool {
+            unreachable!()
+        }
+        async fn agent(
+            &self,
+            _: crate::core::usecase::agent::Request,
+        ) -> Result<crate::core::message::Message> {
             unreachable!()
         }
         fn settings(&self) -> Result<Settings> {

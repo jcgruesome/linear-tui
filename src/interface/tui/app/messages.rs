@@ -213,6 +213,14 @@ impl App {
                 self.outbox.agents_changed = true;
                 self.set_status("Moved the agent");
             }
+            Message::HostStarted(start) => {
+                self.outbox.agents_changed = true;
+                self.set_status(format!("{}: agent started", start.identifier));
+            }
+            Message::HostStopped(identifier) => {
+                self.outbox.agents_changed = true;
+                self.set_status(format!("{identifier}: agent stopped"));
+            }
             Message::HandedOff(launch) => {
                 self.handing_off = None;
                 self.outbox.agents_changed = true;

@@ -84,3 +84,23 @@ which is the case when linear-tui runs in one. They use `cmux tree`,
 
 Check them with `shellcheck examples/handoff/cmux-agents.sh
 examples/handoff/cmux-show.sh`.
+
+## host.sh
+
+For any terminal, with no terminal multiplexer: makes a git worktree on
+`LINEAR_TUI_BRANCH` at `<repo>-worktrees/<issue>`, like `cmux.sh`, and runs
+`linear-tui agent start` there, with the prompt as the agent's first message.
+The agent runs in a host process of linear-tui's own, which outlives
+linear-tui and the terminal. It refuses when that worktree or branch exists,
+and removes what it made when git or the start fails. It needs a linear-tui
+built with the embedded terminal (`--features agent-terminal`, or a release
+binary that has it) on PATH.
+
+- The agent cannot be seen yet: `linear-tui agent list` shows that it runs
+  and its state, and `linear-tui agent stop <issue>` ends it. An agent that
+  stops to ask (a trust or permission prompt) waits there unseen, with the
+  issue already picked up, so configure the agent to run without prompts.
+- `LINEAR_TUI_AGENT` names the agent command (default `claude`), and
+  `CLAUDE_CONFIG_DIR`, when set, reaches the agent, as with `cmux.sh`.
+
+Check it with `shellcheck examples/handoff/host.sh`.

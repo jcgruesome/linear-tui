@@ -7,7 +7,20 @@ use serde::{Deserialize, Serialize};
 
 use super::IssueId;
 
-/// A herdr agent, and the issue it works on.
+/// Where an agent was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSource {
+    /// herdr's plugin.
+    #[default]
+    Herdr,
+    /// The user's own `agents` command.
+    Command,
+    /// A host process of linear-tui's own.
+    Host,
+}
+
+/// An agent, and the issue it works on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AgentLink {
     pub pane: String,
@@ -23,10 +36,60 @@ pub struct AgentLink {
     /// `ENG-42`, read by the plugin from the checkout's branch name.
     #[serde(default)]
     pub issue: Option<String>,
+    /// Where the agent was found.
+    #[serde(default)]
+    pub source: AgentSource,
+}
+
+/// An agent in a host process of linear-tui's own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hosted {
+    /// `ENG-42`, upper case.
+    pub identifier: String,
+    /// The organisation's id.
+    pub organization: Option<String>,
+    pub command: Vec<String>,
+    pub cwd: PathBuf,
+    pub status: AgentStatus,
+    pub title: String,
+    /// Whether this linear-tui can show it: same protocol and emulator.
+    pub showable: bool,
+}
+
+impl Hosted {
+    /// The agent as the rest of linear-tui sees any agent: its pane is its
+    /// identifier, and it is named by the program it runs.
+    pub fn link(&self) -> AgentLink {
+        let agent = self
+            .command
+            .first()
+            .and_then(|program| std::path::Path::new(program).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        AgentLink {
+            pane: self.identifier.clone(),
+            workspace: None,
+            workspace_label: None,
+            agent,
+            status: self.status,
+            cwd: Some(self.cwd.clone()),
+            issue: Some(self.identifier.clone()),
+            source: AgentSource::Host,
+        }
+    }
+}
+
+/// What starting a hosted agent takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostStart {
+    pub identifier: String,
+    pub cwd: PathBuf,
+    pub command: Vec<String>,
+    pub organization: Option<String>,
 }
 
 /// herdr's agent states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentStatus {
     Working,

@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::core::entity::AgentLink;
+use crate::core::entity::{AgentLink, AgentSource};
 
 /// How often the command is run when nothing asks for it sooner.
 const EVERY: Duration = Duration::from_secs(10);
@@ -119,7 +119,13 @@ fn list(command: &str, workspace: &Path, limit: Duration) -> Vec<AgentLink> {
     match status {
         Some(status) if status.success() => crate::infra::herdr::parse_agents(&text)
             .inspect_err(|error| tracing::warn!("unreadable agents command output: {error:#}"))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            .map(|agent| AgentLink {
+                source: AgentSource::Command,
+                ..agent
+            })
+            .collect(),
         Some(status) => {
             tracing::warn!(%status, "the agents command failed");
             Vec::new()

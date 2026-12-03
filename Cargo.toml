@@ -22,6 +22,12 @@ exclude = [
     ".agents/",
 ]
 
+[features]
+# The embedded terminal for background agents. Off by default: the default
+# build needs only the toolchain, and this one links a C library (ghostty-vt)
+# that macOS downloads prebuilt and Linux builds with Zig.
+agent-terminal = ["dep:ghostty-vt", "dep:portable-pty"]
+
 [dependencies]
 # TUI
 ratatui = "0.30"
@@ -67,9 +73,18 @@ tracing-appender = "0.2"
 anyhow = "1"
 thiserror = "2"
 
+# Unix only: there is no PTY host on Windows.
 [target.'cfg(unix)'.dependencies]
-# Process groups, to stop a command along with what it started.
+# The terminal emulator an agent's screen is read from. Optional, behind
+# `agent-terminal`, so the default build keeps needing nothing outside the
+# toolchain.
+ghostty-vt = { version = "=0.9.0", default-features = false, optional = true }
+# Gives the agent a pseudo-terminal to run in. Optional, as above.
+portable-pty = { version = "0.9", optional = true }
+# Process groups and signals: to stop a command along with what it started,
+# and for the agent host, where portable-pty does not expose them.
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 wiremock = "0.6.5"
+proptest = "1"

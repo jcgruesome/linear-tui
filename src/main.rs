@@ -58,12 +58,30 @@ enum Mode {
     Headless { size: (u16, u16) },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The log goes to a file, so a host (whose stdout carries its one ready
+    // line) logs as every other launch does.
     let _log_guard = logging::init();
 
     let args: Vec<String> = std::env::args().collect();
 
+    // A hosted agent's host builds a runtime of its own on the thread that
+    // owns its terminal, so it runs outside the one every other launch uses.
+    if args.get(1).map(String::as_str) == Some("agent")
+        && args.get(2).map(String::as_str) == Some("host")
+    {
+        return infra::agent_host::serve_from_args(&args[3..]);
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?
+        .block_on(run(args))
+}
+
+/// Every launch but a host: the TUI, or a subcommand.
+async fn run(args: Vec<String>) -> Result<()> {
     // `open <ID>` and `--headless` run the TUI; every other subcommand runs
     // without it.
     let (mode, open) = match args.get(1).map(String::as_str) {

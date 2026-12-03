@@ -148,6 +148,29 @@ mod tests {
         );
     }
 
+    /// The host starting or stopping an agent is told in the status line.
+    #[test]
+    fn a_hosted_agent_starting_and_stopping_is_told() {
+        let mut app = app();
+        app.handle_message(Message::HostStarted(Box::new(
+            crate::core::entity::HostStart {
+                identifier: "ENG-42".into(),
+                cwd: "/work".into(),
+                command: vec!["claude".into()],
+                organization: None,
+            },
+        )));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42: agent started")
+        );
+        app.handle_message(Message::HostStopped("ENG-42".into()));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42: agent stopped")
+        );
+    }
+
     /// Once the show command has run, the list of agents is read again.
     #[test]
     fn a_shown_agent_asks_for_the_agents_again() {

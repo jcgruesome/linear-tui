@@ -81,3 +81,36 @@ jobs:
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # The release publishes before it builds, so this job is its guard: the
+  # feature must lint, test, and build for every target that ships it.
+  agent-terminal:
+    name: Agent terminal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: stable
+          components: clippy
+      # Linux builds ghostty-vt from source; macOS downloads a prebuilt library.
+      - if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo clippy --locked --all-targets --features agent-terminal -- -D warnings
+      - run: cargo test --locked --features agent-terminal
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --locked --features agent-terminal --target x86_64-apple-darwin
+          cargo build --locked --features agent-terminal --target aarch64-apple-darwin
+      - if: runner.os == 'Linux'
+        run: |
+          rustup target add x86_64-unknown-linux-gnu
+          cargo build --locked --features agent-terminal --target x86_64-unknown-linux-gnu

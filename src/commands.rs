@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::core::entity::{AgentLink, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, AgentStatus, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
-use crate::core::usecase::Request;
 use crate::core::usecase::settings::Change;
+use crate::core::usecase::{Request, agent};
+use crate::infra::agent_host;
 use crate::infra::disk::snapshot::{self, Shelf};
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
@@ -107,17 +108,72 @@ impl Host for Infra {
         Ok(config.settings_key(&directory, &directory))
     }
 
-    fn agents(&self) -> Vec<AgentLink> {
-        if !herdr::available() {
-            return Vec::new();
-        }
-        // No file, or one that cannot be read, means no agents are known.
-        herdr::agents_file()
-            .ok()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| herdr::parse_agents(&text).ok())
-            .unwrap_or_default()
+    async fn agents(&self) -> Result<Vec<AgentLink>> {
+        let mut agents = herdr_agents();
+        let organization = self.acting_organization().map(|org| org.id.to_string());
+        agents.extend(running_hosted(organization).await?);
+        Ok(agents)
     }
+
+    async fn hosted(&self) -> Result<Vec<Hosted>> {
+        agent_host::list().await
+    }
+
+    fn is_dir(&self, dir: &Path) -> bool {
+        dir.is_dir()
+    }
+
+    async fn agent(&self, request: agent::Request) -> Result<Message> {
+        match request {
+            agent::Request::StartHost(start) => {
+                agent_host::start(&start).await?;
+                Ok(Message::HostStarted(Box::new(start)))
+            }
+            agent::Request::StopHost { identifier } => {
+                agent_host::stop(&identifier).await?;
+                Ok(Message::HostStopped(identifier))
+            }
+            other => bail!("not a request for a hosted agent: {other:?}"),
+        }
+    }
+}
+
+/// herdr's agents, inside herdr; none anywhere else.
+fn herdr_agents() -> Vec<AgentLink> {
+    if !herdr::available() {
+        return Vec::new();
+    }
+    // No file, or one that cannot be read, means no agents are known.
+    herdr::agents_file()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| herdr::parse_agents(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The hosted agents still running in `organization`, as any agent is seen.
+/// A build without the feature hosts none.
+async fn running_hosted(organization: Option<String>) -> Result<Vec<AgentLink>> {
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    let hosted = {
+        use anyhow::Context as _;
+        agent_host::list()
+            .await
+            .context("reading the agents linear-tui hosts")?
+    };
+    #[cfg(not(all(unix, feature = "agent-terminal")))]
+    let hosted: Vec<Hosted> = Vec::new();
+    Ok(running_links(&hosted, organization.as_deref()))
+}
+
+/// The hosted agents that count as working on an issue in `organization`:
+/// those of that workspace that have not exited.
+fn running_links(hosted: &[Hosted], organization: Option<&str>) -> Vec<AgentLink> {
+    hosted
+        .iter()
+        .filter(|h| h.organization.as_deref() == organization && h.status != AgentStatus::Done)
+        .map(Hosted::link)
+        .collect()
 }
 
 /// Linear, through the client the TUI uses and its request code.
@@ -343,5 +399,37 @@ fn format_duration(seconds: i64) -> String {
         s if s >= 3600 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
         s if s >= 60 => format!("{}m", s / 60),
         s => format!("{s}s"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosted(identifier: &str, organization: &str, status: AgentStatus) -> Hosted {
+        Hosted {
+            identifier: identifier.into(),
+            organization: Some(organization.into()),
+            command: vec!["claude".into()],
+            cwd: PathBuf::from("/w"),
+            status,
+            title: String::new(),
+            showable: true,
+        }
+    }
+
+    /// A hosted agent counts as working on its issue only in the workspace
+    /// that started it, and only until it exits.
+    #[test]
+    fn only_running_agents_of_this_workspace_count() {
+        let all = [
+            hosted("ENG-1", "org-1", AgentStatus::Working),
+            hosted("ENG-2", "org-1", AgentStatus::Done),
+            hosted("ENG-3", "org-2", AgentStatus::Idle),
+        ];
+        let links = running_links(&all, Some("org-1"));
+        let issues: Vec<_> = links.iter().map(|l| l.issue.as_deref()).collect();
+        assert_eq!(issues, [Some("ENG-1")]);
+        assert_eq!(links[0].source, crate::core::entity::AgentSource::Host);
     }
 }

@@ -1,0 +1,551 @@
+//! The hosted agents, end to end: the real binary starts, lists, and stops
+//! hosts in a scratch state directory of each test's own.
+//!
+//! No Linear is involved, so these run with every `cargo test --features
+//! agent-terminal`. Every test stops what it started, pass or fail.
+#![cfg(all(unix, feature = "agent-terminal"))]
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_linear-tui");
+/// `STATE_DIR_ENV` in `src/infra/disk/snapshot/files.rs`.
+const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
+/// How long a test waits for a host to come to what it expects.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A scratch directory under `/tmp` (short, for the socket path limit),
+/// which is each test's state directory, home (and so where the log goes),
+/// and agents' directory.
+/// Dropping it stops every host it holds and kills whatever is left.
+struct Lab {
+    dir: PathBuf,
+}
+
+impl Lab {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(format!("/tmp/lta-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn dir(&self) -> &str {
+        self.dir.to_str().unwrap()
+    }
+
+    /// The binary, run in this lab.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(args)
+            .env(STATE_DIR_ENV, &self.dir)
+            .env("HOME", &self.dir)
+            .env("XDG_CONFIG_HOME", self.dir.join(".config"))
+            .current_dir(&self.dir);
+        command
+    }
+
+    /// The binary, run in this lab from a shell that ignores the signals
+    /// `ignored`, as a recipe's shell may (`trap '' INT TERM HUP`): ignored
+    /// signals stay ignored across `exec`, so the binary starts with them
+    /// ignored.
+    fn command_ignoring(&self, ignored: &str, args: &[&str]) -> Command {
+        let std = self.command(args);
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("trap '' {ignored}; exec \"$@\""))
+            .arg("sh")
+            .arg(BIN)
+            .args(args);
+        for (key, value) in std.get_envs() {
+            command.env(key, value.unwrap());
+        }
+        command.current_dir(&self.dir);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// `agent start <issue> --cwd <lab> -- <agent…>`.
+    fn start_command(&self, issue: &str, agent: &[&str]) -> Command {
+        let mut args = vec!["agent", "start", issue, "--cwd", self.dir(), "--"];
+        args.extend_from_slice(agent);
+        self.command(&args)
+    }
+
+    fn start(&self, issue: &str, agent: &[&str]) -> Output {
+        self.start_command(issue, agent).output().unwrap()
+    }
+
+    /// An agent that waits for input, its command line naming the lab so
+    /// a sweep finds it. (`; :` keeps the shell from becoming `cat`.)
+    fn cat(&self) -> [&str; 4] {
+        ["sh", "-c", "cat; :", self.dir()]
+    }
+
+    /// An agent with a child of its own, whose pid it writes to `pidfile`
+    /// in the lab. Both name the lab, so a sweep finds them.
+    fn parent(&self) -> [&str; 4] {
+        [
+            "sh",
+            "-c",
+            "sh -c 'while :; do sleep 1; done' \"$0\" & echo $! > pidfile; wait",
+            self.dir(),
+        ]
+    }
+
+    /// The pid the `parent` agent wrote.
+    fn child_pid(&self) -> u32 {
+        let pidfile = self.dir.join("pidfile");
+        let mut pid = None;
+        eventually("the agent writes its child's pid", || {
+            // Whole once it ends in a newline.
+            pid = std::fs::read_to_string(&pidfile)
+                .ok()
+                .filter(|text| text.ends_with('\n'))
+                .and_then(|text| text.trim().parse().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
+    }
+
+    /// Where the log of every command run in this lab is.
+    fn log(&self) -> String {
+        let found = find(&self.dir, "debug.log").expect("no debug.log in the lab");
+        std::fs::read_to_string(found).unwrap()
+    }
+
+    /// `agent list --json`.
+    fn list(&self) -> Vec<Value> {
+        let out = self.run(&["agent", "list", "--json"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// The pid of the host of `issue` started from this lab.
+    fn host_pid(&self, issue: &str) -> u32 {
+        let pattern = format!("agent host {issue} --cwd {}", self.dir());
+        let out = Command::new("pgrep")
+            .args(["-f", &pattern])
+            .output()
+            .unwrap();
+        let pids: Vec<u32> = text(&out.stdout)
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect();
+        let [pid] = pids.as_slice() else {
+            panic!("hosts matching {pattern:?}: {pids:?}");
+        };
+        *pid
+    }
+
+    fn agents_dir(&self) -> PathBuf {
+        self.dir.join("agents")
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        // Stop every host with a socket here; one that is gone fails, which
+        // is fine.
+        if let Ok(entries) = std::fs::read_dir(self.agents_dir()) {
+            for path in entries.flatten().map(|entry| entry.path()) {
+                if path.extension().is_some_and(|ext| ext == "sock") {
+                    let issue = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    let _ = self.run(&["agent", "stop", &issue]);
+                }
+            }
+        }
+        // Whatever is left: a host or agent whose command line names the lab.
+        let _ = Command::new("pkill")
+            .args(["-9", "-f", self.dir()])
+            .status();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Wait for `done`, or fail saying what did not happen.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} within {PATIENCE:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn identifiers(list: &[Value]) -> Vec<&str> {
+    list.iter()
+        .map(|agent| agent["identifier"].as_str().unwrap())
+        .collect()
+}
+
+/// Whether `pid` runs: it exists and is not a zombie, which a process
+/// whose parent is gone may stay where nothing reaps orphans.
+fn alive(pid: u32) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = text(&out.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+fn signal(name: &str, pid: u32) {
+    let sent = Command::new("kill")
+        .args([&format!("-{name}"), &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -{name} {pid}");
+}
+
+/// The first file called `name` under `dir`.
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find(&path, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// A host sent `signal` from `lab` stops its agent and the agent's child,
+/// removes its files, and exits.
+fn a_signal_stops_the_host(lab: &Lab, signal_name: &str) {
+    let host = lab.host_pid("ENG-1");
+    let child = lab.child_pid();
+    assert!(alive(child));
+    signal(signal_name, host);
+    eventually("the host exits", || !alive(host));
+    eventually("the agent's child ends", || !alive(child));
+    assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
+    assert!(lab.list().is_empty());
+}
+
+fn has_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// A started agent outlives the command that started it.
+#[test]
+fn a_started_agent_outlives_its_starter() {
+    let lab = Lab::new("outlives");
+    let out = lab.start("ENG-1", &lab.cat());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).trim_end(),
+        format!("ENG-1: agent started (sh -c cat; : {})", lab.dir())
+    );
+    let list = lab.list();
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+    assert_eq!(list[0]["cwd"], lab.dir());
+}
+
+/// Starting twice on one issue is refused, and names `g w`.
+#[test]
+fn starting_twice_on_one_issue_is_refused() {
+    let lab = Lab::new("twice");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let out = lab.start("ENG-1", &lab.cat());
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("already working on ENG-1"), "{stderr}");
+    assert!(stderr.contains("`g w`"), "{stderr}");
+}
+
+/// Two starts at once: one wins.
+#[test]
+fn of_two_starts_at_once_one_wins() {
+    let lab = Lab::new("race");
+    let spawn = || {
+        lab.start_command("ENG-1", &lab.cat())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (first, second) = (spawn(), spawn());
+    let outcomes = [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ];
+    let won = outcomes.iter().filter(|out| out.status.success()).count();
+    assert_eq!(won, 1, "{outcomes:?}");
+    assert_eq!(identifiers(&lab.list()), ["ENG-1"]);
+}
+
+/// A command that cannot start fails the start and leaves nothing behind.
+#[test]
+fn a_command_that_cannot_start_leaves_nothing_behind() {
+    let lab = Lab::new("nostart");
+    let out = lab.start("ENG-1", &["/no/such/agent"]);
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("/no/such/agent"), "{stderr}");
+    assert!(lab.list().is_empty());
+    assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
+}
+
+/// A command that cannot start says why in one short line that names the
+/// program and none of its arguments, however long the prompt it was given.
+#[test]
+fn a_command_that_cannot_start_says_why_in_one_short_line() {
+    let lab = Lab::new("whynot");
+    let prompt: String = (1..=40)
+        .map(|n| format!("prompt line {n} of the issue's notes\n"))
+        .collect();
+    let out = lab.start("ENG-1", &["/no/such/agent", &prompt]);
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    let message = stderr.trim_end();
+    assert!(!message.contains('\n'), "{message}");
+    assert!(message.len() <= 200, "{} bytes: {message}", message.len());
+    assert!(message.contains("No such file or directory"), "{message}");
+    assert!(message.contains("/no/such/agent"), "{message}");
+    assert!(!message.contains("prompt line"), "{message}");
+    // The reason comes before the program it is about.
+    let reason = message.find("No such file or directory").unwrap();
+    assert!(
+        reason < message.rfind("/no/such/agent").unwrap(),
+        "{message}"
+    );
+}
+
+/// Stopping ends the agent and frees the issue.
+#[test]
+fn stopping_frees_the_issue() {
+    let lab = Lab::new("stop");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let out = lab.run(&["agent", "stop", "eng-1"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim_end(), "ENG-1: agent stopped");
+    assert!(lab.list().is_empty());
+    eventually("the stopped host exits", || !alive(pid));
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+}
+
+/// A dead host's socket is cleared, and a new start succeeds.
+#[test]
+fn a_dead_hosts_socket_is_cleared_and_a_new_start_succeeds() {
+    let lab = Lab::new("dead");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let killed = Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    eventually("the killed host is gone", || !alive(pid));
+    assert!(lab.list().is_empty());
+    assert!(!lab.agents_dir().join("ENG-1.sock").exists());
+    // The agent the host left behind ends when its terminal hangs up; the
+    // lab's sweep kills it if not.
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+}
+
+/// An agent that exits at once is listed as done, and replaced by a new start.
+#[test]
+fn an_agent_that_exits_at_once_is_listed_as_done_and_replaced() {
+    let lab = Lab::new("done");
+    let out = lab.start("ENG-1", &["true"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    eventually("the agent is listed as done", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["status"] == "done")
+    });
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let list = lab.list();
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+}
+
+/// `SIGTERM` to the host stops its agent as `agent stop` does.
+#[test]
+fn a_terminated_host_stops_its_agent() {
+    let lab = Lab::new("term");
+    let out = lab.start("ENG-1", &lab.parent());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "TERM");
+}
+
+/// `SIGTERM` stops the agent even when the host was started from a shell
+/// that ignores it, as the recipe's shell does.
+#[test]
+fn a_host_started_where_signals_are_ignored_still_stops_on_them() {
+    let lab = Lab::new("trapped");
+    let mut args = vec!["agent", "start", "ENG-1", "--cwd", lab.dir(), "--"];
+    let agent = lab.parent();
+    args.extend_from_slice(&agent);
+    let out = lab
+        .command_ignoring("INT TERM HUP", &args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "TERM");
+}
+
+/// `SIGINT` to the host stops its agent too.
+#[test]
+fn an_interrupted_host_stops_its_agent() {
+    let lab = Lab::new("int");
+    let out = lab.start("ENG-1", &lab.parent());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    a_signal_stops_the_host(&lab, "INT");
+}
+
+/// `SIGHUP` to the host, as its starter's terminal closing sends, changes
+/// nothing: it and its agent run on.
+#[test]
+fn a_host_outlives_a_hang_up() {
+    let lab = Lab::new("hup");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let host = lab.host_pid("ENG-1");
+    signal("HUP", host);
+    // A hang-up that ended the host would have done so by now; one that
+    // came late could only let this pass, never fail it.
+    std::thread::sleep(Duration::from_millis(300));
+    let list = lab.list();
+    assert!(alive(host));
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_ne!(list[0]["status"], "done");
+}
+
+/// A host started with `SIGCHLD` ignored still sees its agent exit, and
+/// keeps its last screen, rather than the system reaping the agent under
+/// it and the host ending.
+#[test]
+fn a_host_started_with_sigchld_ignored_sees_its_agent_exit() {
+    let lab = Lab::new("chld");
+    // By hand, so nothing between the shell and the host sets its own
+    // SIGCHLD handling (the starter's runtime does, which an exec resets).
+    let mut host: Child = lab
+        .command_ignoring(
+            "CHLD",
+            &["agent", "host", "ENG-1", "--cwd", lab.dir(), "--", "true"],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(host.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    eventually("the agent is listed as done", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["status"] == "done")
+    });
+    let out = lab.run(&["agent", "stop", "ENG-1"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(host.wait().unwrap().success());
+}
+
+/// The agent starts in `--cwd`, while the host holds on to no directory:
+/// it runs in `/`.
+#[test]
+fn the_agent_starts_in_its_directory_and_the_host_in_the_root() {
+    let lab = Lab::new("cwd");
+    let agent = ["sh", "-c", "pwd -P > where; cat; :", lab.dir()];
+    assert!(lab.start("ENG-1", &agent).status.success());
+    let place = lab.dir.join("where");
+    let mut said = String::new();
+    // Whole once it ends in a newline: the file exists before `pwd` writes.
+    eventually("the agent says where it is", || {
+        said = std::fs::read_to_string(&place).unwrap_or_default();
+        said.ends_with('\n')
+    });
+    let wanted = std::fs::canonicalize(&lab.dir).unwrap();
+    assert_eq!(said.trim_end(), wanted.to_str().unwrap());
+    let host = lab.host_pid("ENG-1").to_string();
+    let out = Command::new("lsof")
+        .args(["-a", "-p", &host, "-d", "cwd", "-Fn"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&out.stdout).lines().any(|line| line == "n/"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// The host is in a session of its own.
+#[test]
+fn the_host_is_in_a_session_of_its_own() {
+    let lab = Lab::new("session");
+    assert!(lab.start("ENG-1", &lab.cat()).status.success());
+    let pid = lab.host_pid("ENG-1");
+    let raw = i32::try_from(pid).unwrap();
+    let host = rustix::process::Pid::from_raw(raw).unwrap();
+    let session = rustix::process::getsid(Some(host)).unwrap();
+    assert_eq!(session, host);
+    assert_ne!(session, rustix::process::getsid(None).unwrap());
+}
+
+/// `agent host` typed by hand with arguments it does not take says how it
+/// is used, and does not wait for anything.
+#[test]
+fn agent_host_by_hand_says_how_it_is_used() {
+    let lab = Lab::new("byhand");
+    let out = lab.run(&["agent", "host", "ENG-1"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("Usage: linear-tui agent host <ISSUE> --cwd <dir>"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!has_files(&lab.agents_dir()));
+}
+
+/// A host that ends in error says why in the log, as nobody reads its
+/// stderr once it has started.
+#[test]
+fn a_host_that_ends_in_error_says_why_in_the_log() {
+    let lab = Lab::new("logged");
+    let out = lab.run(&[
+        "agent",
+        "host",
+        "ENG-1",
+        "--cwd",
+        lab.dir(),
+        "--",
+        "/no/such/agent",
+    ]);
+    assert!(!out.status.success());
+    let log = lab.log();
+    assert!(
+        log.contains("ERROR") && log.contains("the agent host ended in error: "),
+        "{log}"
+    );
+    assert!(log.contains("/no/such/agent"), "{log}");
+}

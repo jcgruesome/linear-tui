@@ -9,8 +9,8 @@ use serde_json::json;
 
 use super::Host;
 use super::args::Args;
-use super::issue::is_identifier;
 use crate::core::entity::Organization;
+use crate::core::entity::is_identifier;
 use crate::core::entity::snapshot::{self as snap, Destination, ViewSnapshot};
 use crate::core::entity::timestamp;
 

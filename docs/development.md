@@ -134,7 +134,8 @@ Around the use cases:
   its own beyond what the screen needs; `cli/` does the same for a
   subcommand, and `control/` drives `tui/` for an agent.
 - In `src/infra/`, `dispatch` carries out the returned request against
-  Linear or herdr.
+  Linear or herdr, and `agent_host` starts, lists, and stops the agents
+  linear-tui hosts itself.
 
 ## Tests
 
@@ -146,6 +147,7 @@ Around the use cases:
 | store, entity | consistency (every copy patched, pages merged, stale pages dropped), value rules | `src/core/store/`, `src/core/entity/` |
 | interface | intents and state transitions, rendering against ratatui's `TestBackend`, key and palette dispatch, the screen an agent reads, the CLI's output | `src/interface/` |
 | infra | API decoding against `tests/fixtures/`, requests against a `wiremock` server, snapshot files | `src/infra/` |
+| hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
 | architecture | the layers depend inwards | `tests/architecture.rs` |
 | specification | the use case layer's shape, that every use case can be done from the command line, and that every use case has an end-to-end scenario | `tests/usecase_spec.rs` |
 | end to end | the real binary against real Linear workspaces, one scenario per use case at least | `tests/e2e/`, see below |
