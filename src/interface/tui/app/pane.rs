@@ -14,13 +14,14 @@ use crate::interface::tui::pane_key::pane_key;
 
 /// How long after the agent ends, or its connection goes, the key presses
 /// typed for it are swallowed rather than run as the board's bindings.
-// rustc 1.88 counts a use inside code that is itself unused as a use, and
-// later releases do not, so `expect` would fail on one or the other.
+// Only a build with the embedded terminal opens a pane, so only there does
+// one end. rustc 1.88 counts a use inside code that is itself unused as a
+// use, and later releases do not, so `expect` would fail on one or the other.
 #[cfg_attr(
-    not(test),
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
     allow(
         dead_code,
-        reason = "the runtime opens and ends panes in a later change"
+        reason = "only a build with the embedded terminal opens a pane"
     )
 )]
 pub const EXIT_GUARD: Duration = Duration::from_millis(750);
@@ -33,12 +34,12 @@ pub enum Side {
 }
 
 /// Where a pane is in its life. `Opening`: the attach has not answered yet.
-// As for `EXIT_GUARD`: only the unused `pane_event` ends a pane.
+// As for `EXIT_GUARD`: only the runtime of that build ends a pane.
 #[cfg_attr(
-    not(test),
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
     allow(
         dead_code,
-        reason = "the runtime opens and ends panes in a later change"
+        reason = "only a build with the embedded terminal opens a pane"
     )
 )]
 #[derive(Debug, Clone, PartialEq)]
@@ -86,10 +87,10 @@ impl PaneView {
 
     /// Give the board the keys; whether the pane had them.
     #[cfg_attr(
-        not(test),
+        all(not(test), not(all(unix, feature = "agent-terminal"))),
         allow(
             dead_code,
-            reason = "the runtime opens and ends panes in a later change"
+            reason = "only a build with the embedded terminal opens a pane"
         )
     )]
     fn take_keys(&mut self) -> bool {
@@ -101,10 +102,10 @@ impl PaneView {
 
 /// What the runtime tells the app of the pane, and asks of it.
 #[cfg_attr(
-    not(test),
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
     expect(
         dead_code,
-        reason = "the runtime opens and ends panes in a later change"
+        reason = "only a build with the embedded terminal opens a pane"
     )
 )]
 impl App {
@@ -124,7 +125,13 @@ impl App {
     }
 
     /// The pane was closed: no pane.
-    #[expect(dead_code, reason = "the runtime closes panes in a later change")]
+    #[cfg_attr(
+        not(all(unix, feature = "agent-terminal")),
+        expect(
+            dead_code,
+            reason = "only a build with the embedded terminal closes a pane"
+        )
+    )]
     pub fn pane_closed(&mut self) {
         self.pane = None;
     }

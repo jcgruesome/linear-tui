@@ -37,13 +37,6 @@ mod keys;
 mod spawn;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the runtime opens a pane, from a later commit of this plan"
-    )
-)]
 pub mod pane;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
