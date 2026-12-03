@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,9 +60,10 @@ pub(crate) struct Running {
     thread: Option<JoinHandle<Result<()>>>,
     /// The scratch directory; a host started beside another uses the other's.
     pub(crate) scratch: PathBuf,
-    /// Removes the directory when the host that made it is dropped, so a
-    /// host started beside it must be dropped first (declare it later).
-    _owner: Option<Scratch>,
+    /// Shared with every host started beside this one: the directory is
+    /// removed when the last of them is dropped, after its host has stopped,
+    /// so they may be dropped in any order.
+    owner: Arc<Scratch>,
 }
 
 impl Running {
@@ -153,17 +154,17 @@ pub(crate) fn start_with(name: &str, script: &str, tweak: impl FnOnce(&mut HostC
     let owner = scratch(name);
     let mut config = config_for(&owner, script);
     tweak(&mut config);
-    launch(config, owner.to_path_buf(), Some(owner))
+    launch(config, Arc::new(owner))
 }
 
 /// A second host, on `identifier`, in the state directory of `first`.
 pub(crate) fn start_beside(first: &Running, identifier: &str, script: &str) -> Running {
     let config = config_on(&first.scratch, identifier, script);
-    launch(config, first.scratch.clone(), None)
+    launch(config, Arc::clone(&first.owner))
 }
 
 /// Serve `config` on a thread, and wait until the host is ready.
-fn launch(config: HostConfig, scratch: PathBuf, owner: Option<Scratch>) -> Running {
+fn launch(config: HostConfig, owner: Arc<Scratch>) -> Running {
     let socket = config
         .state_dir
         .join(format!("agents/{}.sock", config.start.identifier));
@@ -176,8 +177,8 @@ fn launch(config: HostConfig, scratch: PathBuf, owner: Option<Scratch>) -> Runni
     let mut running = Running {
         socket,
         thread: Some(thread),
-        scratch,
-        _owner: owner,
+        scratch: owner.to_path_buf(),
+        owner,
     };
     match rx.recv_timeout(PATIENCE) {
         Ok(Ok(())) => running,

@@ -2,6 +2,8 @@
 //! socket.
 
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +23,10 @@ type Answer = Result<Vec<Hosted>, String>;
 pub struct HostWatch {
     latest: Arc<Mutex<Option<Answer>>>,
     ask: mpsc::Sender<()>,
+    /// How many listings have completed, each counted once its answer is
+    /// held, so a test can wait for one instead of guessing how long it takes.
+    #[cfg(test)]
+    listings: Arc<AtomicUsize>,
 }
 
 impl HostWatch {
@@ -34,6 +40,10 @@ impl HostWatch {
         let latest = Arc::new(Mutex::new(None));
         let (ask, asked) = mpsc::channel();
         let shared = Arc::clone(&latest);
+        #[cfg(test)]
+        let listings = Arc::new(AtomicUsize::new(0));
+        #[cfg(test)]
+        let counted = Arc::clone(&listings);
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -48,6 +58,8 @@ impl HostWatch {
                     *shared.lock().expect("hosts lock") = Some(answer.clone());
                     last = Some(answer);
                 }
+                #[cfg(test)]
+                counted.fetch_add(1, Ordering::SeqCst);
                 // A host answers for itself as soon as it serves, so an ask
                 // lists again at once.
                 match asked.recv_timeout(every) {
@@ -56,7 +68,12 @@ impl HostWatch {
                 }
             }
         });
-        Self { latest, ask }
+        Self {
+            latest,
+            ask,
+            #[cfg(test)]
+            listings,
+        }
     }
 
     /// The answer, when it changed since the last look.
@@ -66,8 +83,10 @@ impl HostWatch {
 
     /// List again at once: an agent was started or stopped.
     pub fn ask(&self) {
-        // The thread ends only when this is dropped.
-        self.ask.send(()).expect("the host watcher is running");
+        // The thread ends only when this is dropped, unless it panicked.
+        self.ask
+            .send(())
+            .expect("the host watcher's thread has stopped, so nothing lists the hosts");
     }
 }
 
@@ -129,7 +148,14 @@ mod tests {
         let mut watch = HostWatch::start(running.state_dir());
         next(&mut watch, "the first answer").unwrap();
         watch.ask();
-        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + PATIENCE;
+        while watch.listings.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the second listing did not complete within {PATIENCE:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(watch.poll(), None);
     }
 
