@@ -633,6 +633,95 @@ mod tests {
         assert_eq!(runtime.app.theme, light);
     }
 
+    /// A runtime working on the config file at `path`, its settings as read
+    /// from it (or none, when `read` is false).
+    fn on_config(path: &std::path::Path, read: bool) -> Runtime {
+        let mut app = App::new(&Config::load_from(path).unwrap());
+        if read {
+            app.settings = crate::infra::settings::read(path).unwrap();
+        }
+        app.outbox.requests.clear();
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        Runtime::new(app, client, path.to_path_buf(), origin, None)
+    }
+
+    /// Send what the app queued and take the answers, until nothing is left
+    /// to send or to wait for.
+    async fn settle(runtime: &mut Runtime) {
+        for _ in 0..200 {
+            runtime.send_queued(Instant::now());
+            if runtime.app.outbox.inflight == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            runtime.receive();
+        }
+        panic!("the settings never settled");
+    }
+
+    fn scratch_config(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-runtime-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Two changes asked for before the first is answered both land: the
+    /// second waits for the first and is judged against what it left.
+    #[tokio::test]
+    async fn two_changes_asked_back_to_back_both_land() {
+        let path = scratch_config("back-to-back", "[ui]\ntheme = \"ocean\"\nsidebar = true\n");
+        let mut runtime = on_config(&path, true);
+        runtime.app.nav.screen = crate::interface::tui::app::Screen::Settings;
+        // Appearance: theme, sidebar, sidebar width.
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        runtime.app.view.settings_row = 0;
+        runtime.app.unset_setting_under_cursor();
+        settle(&mut runtime).await;
+
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[ui]\nsidebar = false\n"
+        );
+        assert_eq!(
+            runtime.app.settings,
+            crate::infra::settings::read(&path).unwrap()
+        );
+    }
+
+    /// Opening the settings and changing a row in one go: the change waits
+    /// for the file to be read, and the screen ends with the new value.
+    #[tokio::test]
+    async fn opening_the_settings_and_changing_a_row_at_once_shows_the_change() {
+        let path = scratch_config("open-and-change", "[ui]\ntheme = \"ocean\"\n");
+        let mut runtime = on_config(&path, false);
+        runtime.app.open_settings();
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        settle(&mut runtime).await;
+
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"ocean\"\nsidebar = false\n"
+        );
+        let row = runtime.app.setting_under_cursor().unwrap();
+        assert_eq!(row.value, Some(crate::core::entity::Value::Switch(false)));
+    }
+
     /// A test terminal the runtime can draw on.
     fn terminal() -> Terminal<TestBackend> {
         Terminal::new(TestBackend::new(80, 20)).unwrap()

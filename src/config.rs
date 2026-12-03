@@ -449,11 +449,25 @@ pub fn read_file(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Held while config.toml is read, checked, and written back, so two tasks
+/// of one process never interleave and one's change never drops the
+/// other's. (Another process is not held off.)
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold off every other write of config.toml from this process until the
+/// guard is dropped.
+pub fn lock_for_writing() -> Result<std::sync::MutexGuard<'static, ()>> {
+    WRITING
+        .lock()
+        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))
+}
+
 /// Set or remove each key of `changes` in the config file at `path`, keep
 /// everything else, and write the file back owner-only: it can hold an API
 /// key and a client secret. Refused, with the file untouched, when the
 /// result no longer parses as a config.
 pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -> Result<()> {
+    let _writing = lock_for_writing()?;
     let mut text = read_file(path)?.unwrap_or_default();
     for (key, value) in changes {
         let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
@@ -1137,6 +1151,31 @@ mod tests {
         );
         let after = edit(&after, &path("~/b"), None).unwrap();
         assert_eq!(after, "[workspaces]\n# here\n# there\n");
+    }
+
+    /// `linear-tui auth`'s writes take their turn with the settings' own.
+    #[test]
+    fn an_edit_of_the_file_waits_for_another_under_way() {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-turns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let other = lock_for_writing().unwrap();
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                edit_file(&path, &[(&["auth", "api_key"], Some("k".into()))])
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!writer.is_finished(), "the edit did not wait its turn");
+        assert!(!path.exists());
+        drop(other);
+        writer.join().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[auth]\napi_key = \"k\"\n"
+        );
     }
 
     /// Removing a key the file does not hold leaves the file as it was.

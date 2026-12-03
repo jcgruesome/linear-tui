@@ -34,6 +34,7 @@ pub use input::*;
 pub use lists::*;
 pub use navigation::*;
 pub use outbox::*;
+pub use settings::SettingsAsk;
 pub use sidebar::*;
 pub use view::*;
 
@@ -230,6 +231,13 @@ pub struct App {
     /// linear-tui's settings, as config.toml held them when last read or
     /// written.
     pub settings: Settings,
+    /// Whether a settings request (a read or a write) is under way. At
+    /// most one is, so each change is judged against what the one before
+    /// it left.
+    pub settings_busy: bool,
+    /// What was asked of the settings while a request was under way, in
+    /// the order asked; each is done once the answer before it has come.
+    pub settings_held: std::collections::VecDeque<SettingsAsk>,
     /// config.toml's path as the settings screen shows it, the home
     /// directory written as `~`. `None` until the main loop says.
     pub config_file: Option<String>,
@@ -322,6 +330,8 @@ impl App {
             switch_to: None,
             directory: None,
             settings: Settings::default(),
+            settings_busy: false,
+            settings_held: Default::default(),
             config_file: None,
             settings_directory: None,
             // Set by `apply_config` below.

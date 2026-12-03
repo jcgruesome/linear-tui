@@ -40,6 +40,7 @@ pub fn read(path: &Path) -> Result<Settings> {
 pub fn write(path: &Path, change: &Change) -> Result<Settings> {
     let definition =
         definition(&change.key).with_context(|| format!("{} is not a setting", change.key))?;
+    let _writing = config::lock_for_writing()?;
     let text = config::read_file(path)?;
     let on_disk = text.as_deref().map_or(0, revision);
     if on_disk != change.revision {
@@ -255,6 +256,40 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             before.replace("theme = \"ocean\"\n", "")
+        );
+    }
+
+    /// Writes from two tasks of one process take turns: a write waits while
+    /// another (here, `linear-tui auth`'s kind) holds config.toml, so the
+    /// two never interleave their read, check, and write.
+    #[test]
+    fn a_write_waits_for_another_under_way() {
+        let path = scratch("turns");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[ui]\ntheme = \"ocean\"\n").unwrap();
+        let revision = read(&path).unwrap().revision;
+
+        let other = config::lock_for_writing().unwrap();
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                write(
+                    &path,
+                    &change("ui.sidebar", Some(Value::Switch(false)), revision),
+                )
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!writer.is_finished(), "the write did not wait its turn");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"ocean\"\n"
+        );
+        drop(other);
+        writer.join().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"ocean\"\nsidebar = false\n"
         );
     }
 

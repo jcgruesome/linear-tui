@@ -6,6 +6,16 @@ use super::*;
 use crate::core::entity::settings::{self as setting, Kind};
 use crate::core::usecase::settings::{self as settings_usecase, Row};
 
+/// Something asked of the settings while a request was under way, held
+/// until its answer comes. A change is held as asked, the key and the value
+/// typed, and judged only when its turn comes, against the settings as the
+/// answers before it left them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsAsk {
+    Read,
+    Change { key: Key, value: Option<String> },
+}
+
 impl App {
     /// Open the settings screen on its first row, remembering the screen it
     /// was opened from. The file is read again, so an edit made by hand or
@@ -19,7 +29,11 @@ impl App {
         self.view.sidebar.focus = false;
         self.view.settings_section = 0;
         self.view.settings_row = 0;
-        self.request(settings_usecase::Request::Read);
+        if self.settings_busy {
+            self.settings_held.push_back(SettingsAsk::Read);
+        } else {
+            self.send_settings(settings_usecase::Request::Read);
+        }
     }
 
     /// Back to the screen the settings screen was opened from.
@@ -175,10 +189,49 @@ impl App {
     }
 
     /// Have the use case judge `value` for `key` against the settings last
-    /// read, and send the change to be written.
+    /// read, and send the change to be written. While another settings
+    /// request is under way the change is held, and judged when its turn
+    /// comes: a refusal then shows as an error.
     fn ask(&mut self, key: &Key, value: Option<&str>) -> Result<(), Refusal> {
+        if self.settings_busy {
+            self.settings_held.push_back(SettingsAsk::Change {
+                key: key.clone(),
+                value: value.map(str::to_string),
+            });
+            return Ok(());
+        }
         let change = settings_usecase::change(&self.settings, &key.to_string(), value)?;
-        self.request(settings_usecase::Request::Write(change));
+        self.send_settings(settings_usecase::Request::Write(change));
         Ok(())
+    }
+
+    fn send_settings(&mut self, request: settings_usecase::Request) {
+        self.settings_busy = true;
+        self.request(request);
+    }
+
+    /// A settings request was answered: do the first thing held since, and
+    /// show the refusal of each held change that is refused on the way.
+    pub(super) fn settings_answered(&mut self) {
+        self.settings_busy = false;
+        while let Some(held) = self.settings_held.pop_front() {
+            match held {
+                SettingsAsk::Read => {
+                    return self.send_settings(settings_usecase::Request::Read);
+                }
+                SettingsAsk::Change { key, value } => {
+                    match settings_usecase::change(
+                        &self.settings,
+                        &key.to_string(),
+                        value.as_deref(),
+                    ) {
+                        Ok(change) => {
+                            return self.send_settings(settings_usecase::Request::Write(change));
+                        }
+                        Err(refusal) => self.set_error(refusal.to_string()),
+                    }
+                }
+            }
+        }
     }
 }

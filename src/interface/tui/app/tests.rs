@@ -1901,7 +1901,64 @@ fn on_section(settings: Settings, section: usize) -> App {
     press(&mut app, &chars("gs"));
     press(&mut app, &vec![KeyCode::Tab; section]);
     app.outbox.requests.clear();
+    // The file is read again on opening; a change waits for that reading.
+    let read = app.settings.clone();
+    app.handle_message(Message::SettingsRead(read));
     app
+}
+
+/// A change asked for while the settings are being read or written waits
+/// for the answer, and is judged against what the answer says.
+#[test]
+fn a_change_asked_for_while_one_is_under_way_waits_its_turn() {
+    let team = settings_with("ui.default_team", Value::Text("Core".into()), 3);
+    let mut app = on_section(team, 0);
+    press(&mut app, &chars("x"));
+    assert_eq!(writes(&app), [change("ui.default_team", None)]);
+    app.outbox.requests.clear();
+
+    // Asked again before the first is answered: held, nothing sent.
+    press(&mut app, &chars("x"));
+    assert!(writes(&app).is_empty());
+
+    // The answer comes with the file now at revision 4: the held change is
+    // judged against it.
+    let after = Settings {
+        revision: 4,
+        ..Settings::default()
+    };
+    app.handle_message(Message::SettingsChanged(after));
+    assert_eq!(
+        writes(&app),
+        [Change {
+            revision: 4,
+            ..change("ui.default_team", None)
+        }]
+    );
+}
+
+/// A held change refused when its turn comes shows its refusal.
+#[test]
+fn a_held_change_refused_in_its_turn_says_why() {
+    let mut app = settings_app(Settings::default());
+    app.open_settings();
+    // Appearance, Sidebar width, typed while the file is being read.
+    app.view.settings_section = 1;
+    app.view.settings_row = 2;
+    press(
+        &mut app,
+        &[KeyCode::Enter, KeyCode::Backspace, KeyCode::Backspace],
+    );
+    press(&mut app, &chars("3"));
+    press(&mut app, &[KeyCode::Enter]);
+    app.outbox.requests.clear();
+
+    app.handle_message(Message::SettingsRead(app.settings.clone()));
+    assert!(writes(&app).is_empty());
+    assert_eq!(
+        app.view.error_popup.as_deref(),
+        Some("ui.sidebar_width: must be 18 to 48")
+    );
 }
 
 /// The changes waiting to be written.
