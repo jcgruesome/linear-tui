@@ -1132,13 +1132,14 @@ mod tests {
     }
 
     /// The example `config.toml` in `docs/configuration.md`.
-    fn documented_example() -> &'static str {
+    fn documented_example() -> String {
         let doc = include_str!("../docs/configuration.md");
-        // The fence's line may end in `\r\n`: Windows checkouts convert it.
-        let fence = doc.find("```toml").expect("the example");
-        let start = fence + doc[fence..].find('\n').expect("the example's first line") + 1;
+        // A Windows checkout ends the lines in `\r\n`, and an edit writes
+        // `\n` back, so the example is compared with `\n` throughout.
+        let doc = doc.replace("\r\n", "\n");
+        let start = doc.find("```toml\n").expect("the example") + "```toml\n".len();
         let end = start + doc[start..].find("```").expect("the example's end");
-        &doc[start..end]
+        doc[start..end].to_string()
     }
 
     /// An unset never deletes a comment: not the commented-out keys under
@@ -1147,6 +1148,7 @@ mod tests {
     #[test]
     fn an_unset_on_the_documented_example_keeps_every_comment() {
         let example = documented_example();
+        let example = example.as_str();
         let storefront = || {
             vec![
                 "workspaces".to_string(),

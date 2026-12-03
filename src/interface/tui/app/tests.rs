@@ -2133,7 +2133,9 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
         .to_path_buf();
     let repo = home.join("linear-tui-settings-test-no-such-repo");
     let spelled = repo.display().to_string();
-    let key = |name: &str| format!("workspaces.\"{spelled}\".{name}");
+    // Written as the screen writes a key, which quotes a path only when it
+    // must: a Windows path has no `/` in it.
+    let key = |name: &str| Key(vec!["workspaces".into(), spelled.clone(), name.into()]).to_string();
 
     // config.toml spells the directory out in full: that spelling is kept.
     let mut app = settings_app(settings_with(&key("team"), Value::Text("WEB".into()), 3));
