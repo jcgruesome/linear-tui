@@ -14,10 +14,12 @@
 
 1. The feature and its CI, the host, the protocol, the three commands, the recipe (merged, `docs/superpowers/plans/2026-12-01-agent-host.md`).
 2. **This plan (UPR-173):** rows and the watcher, `g w`, layout, focus, keys, painting, cursor, latency, the control channel's refusals.
-3. Scrollback, paste, the wheel, `Ctrl+S` into the pane.
+3. Scrollback, the wheel, `Ctrl+S` into the pane.
 4. Release binaries with the feature, and the user docs (README, `docs/agents.md`, troubleshooting).
 
-Out of this plan, by that split: scrollback, bracketed paste and the paste encoder, the wheel, `notes::send` into the pane, release CI, README and `docs/agents.md`. Until plan 3: `Shift+PageUp` and `Shift+PageDown` are kept by linear-tui while the pane has the keys and do nothing; the wheel over the pane does nothing; a paste arrives as key presses, as it does today; `Ctrl+S` with the board focused sends the notes where it sends them today.
+Out of this plan, by that split: scrollback, the wheel, `notes::send` into the pane, release CI, README and `docs/agents.md`. Until plan 3: `Shift+PageUp` and `Shift+PageDown` are kept by linear-tui while the pane has the keys and do nothing; the wheel over the pane does nothing; `Ctrl+S` with the board focused sends the notes where it sends them today.
+
+Paste is in this plan (Task 10), moved from plan 3 after review (my call; the spec leaves the split to the builder). Without it a paste reaches the agent as key presses, so every line of a pasted block is submitted on its own. Pasting is the first thing a person does in an agent's terminal, and main must be safe to use between the two plans.
 
 ## Global Constraints
 
@@ -65,6 +67,13 @@ Each is marked "(my call)" where it is used. In one place:
 - A screen larger than the pane's area shows its bottom rows and its left columns. The spec says "the part of the grid around the cursor, bottom left first"; this does not follow the cursor sideways (see Task 5 for when it can happen at all).
 - `PaneEvent::Opened` carries the size the mirror was attached at, not the first screen: the screen comes through the latest-only slot like every other, and the title and state follow as their own events.
 - A pane that fails to open says `ENG-42 could not be shown: {reason}` in the status line.
+- While the pane covers the board, the board never has the keys: no binding runs on rows nobody can see (Task 7). The spec says this of the leave key and `g w` only.
+- The 150 ms of a held frame run from the first batch held back, and a hold that begins again does not push them back (Task 4).
+- The engine publishes a screen at most every 4 ms (Task 4).
+- The 750 ms key guard is for the keyboard only: a key from the control channel is never swallowed (Task 7).
+- `tui screen` hides the pane but not an overlay drawn over it (Task 9).
+- Through the control channel `g w` on a hosted agent is refused, in a `--headless` instance too: the refusal comes before the hold. The hold stays as a second guard (Tasks 8 and 9).
+- Steps marked "for the person" are never run by an implementing agent: they start the real TUI with the real config and state directory.
 - A hosted list that cannot be read is told once in the status line and the rows are kept.
 
 ---
@@ -506,26 +515,30 @@ impl Pane {
 - `open` clamps the size to `1..=MAX_COLS` by `1..=MAX_ROWS`, spawns one `std::thread` and returns the handle. The thread builds a current-thread tokio runtime (as `host::serve` does), finds the socket, attaches with `ATTACH_LIMIT`, decodes the snapshot into the mirror `Terminal`, and creates the `Reader` and the `KeyEncoder` there. `Attached` never crosses a thread, so nothing depends on it being `Send` (the report only inferred that).
 - **The attach.** It is awaited in a `select!` with `commands.recv()`: a `Close`, or the handle dropped, ends the thread and with it the attach; any other command that comes before the attach is dropped (the app sends none then). Success: `PaneEvent::Opened { cols, rows }` with the mirror's own `cols()` and `rows()` after the decode (the host's hello may predate its resize), then `Title(hello.title)` and `Status(hello.status)`, then the first screen through the slot. Anything that fails before that (no socket, no host, the host's `Refused`, the limit, a snapshot that does not decode) is `PaneEvent::Lost(reason)` with the error's words, which for a refusal are the host's own, and the thread returns.
 - The loop is one `tokio::select!` over three arms: `attached.next()`, `commands.recv()`, and a sleep until the hold's deadline (only while one is set).
-- **A batch.** After `next()` gives a frame, take the frames already readable, up to 64, without waiting (`select! { biased; frame = attached.next() => .., () = std::future::ready(()) => break }`). Apply each: `Output` to `vt_write`; `Size { cols, rows }` to `resize(cols, rows, 0, 0)`; `Title` and `State` become `PaneEvent::Title` and `Status`; `Exited` becomes `PaneEvent::Exited` and sets `exited`. Then drain `term.events()`: note whether a `RenderHold(true)` is among them and drop the rest: `PtyWrite`, since only the host answers the agent, and `ClipboardWrite`, `Bell` and `DesktopNotification`, which the spec does not pass to the outer terminal in the first version. Then decide through `Hold` whether to publish.
+- **A batch.** After `next()` gives a frame, take the frames already readable, up to 64, without waiting (`select! { biased; frame = attached.next() => .., () = std::future::ready(()) => break }`). Apply each: `Output` to `vt_write`; `Size { cols, rows }` to `resize(cols, rows, 0, 0)`; `Title` and `State` become `PaneEvent::Title` and `Status`; `Exited` becomes `PaneEvent::Exited` and sets `exited`. Then drain `term.events()` and drop them all: `PtyWrite`, since only the host answers the agent, and `ClipboardWrite`, `Bell` and `DesktopNotification`, which the spec does not pass to the outer terminal in the first version. Then decide through `Hold` whether to publish.
 - **Publishing.** `reader.read(&term)` into the slot, replacing any screen not yet taken. Events other than screens go through the channel.
+- **Pace** (`PUBLISH_EVERY: Duration = 4 ms`). A read copies every cell, and a screen the UI never takes is work thrown away. When the last publish was under `PUBLISH_EVERY` ago, the batch only marks the screen stale, and the sleep arm wakes at `last + PUBLISH_EVERY` to publish it. A lone key's echo is never delayed: nothing was published just before it. The sleep arm therefore wakes at the earlier of this and the hold's deadline.
+- **A thread that dies.** `Pane::poll` reads a disconnected event channel as `PaneEvent::Lost("the pane's engine stopped")`, once, unless `Exited` or `Lost` was already told. A panic on the engine's thread must not leave a pane that looks alive and takes keys.
 - **Synchronized output.** The terminal never ends a hold itself and has no clock, so the engine keeps the limit, without touching the mirror's modes (it stays the host's twin):
 
 ```rust
 struct Hold { since: Option<Instant> }
 impl Hold {
-    /// After a batch: `began` says a hold began in it, `held` that the terminal is held now
+    /// After a batch, or when the deadline comes: `held` says the terminal is held now
     /// (`term.mode(Mode::SYNC_OUTPUT)`). Whether to publish now.
-    fn after_batch(&mut self, began: bool, held: bool, now: Instant) -> bool {
+    fn after_batch(&mut self, held: bool, now: Instant) -> bool {
         if !held { self.since = None; return true; }
-        if began || self.since.is_none() { self.since = Some(now); }
-        self.since.is_some_and(|since| now.duration_since(since) >= HOLD_LIMIT)
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) < HOLD_LIMIT { return false; }
+        self.since = Some(now);   // shown anyway: the next forced picture is 150 ms away
+        true
     }
     /// When a frame held back must be shown anyway.
     fn deadline(&self) -> Option<Instant> { self.since.map(|since| since + HOLD_LIMIT) }
 }
 ```
 
-  When a batch is not published, the third arm sleeps until `deadline()` and then publishes whatever the terminal has. Past the limit, batches publish as they come until the hold ends. The mode is read after the snapshot is decoded too, so an attach in the middle of a hold starts the clock then.
+  The clock starts at the first batch held back and nothing pushes it back. An agent that ends one hold and begins the next inside one batch (the host joins up to 64 frames) is held at the end of every batch; were the clock started again each time, the pane would show nothing for as long as the agent kept printing. When a batch is not published, the sleep arm wakes at `deadline()` and calls `after_batch(true, now)`, which publishes whatever the terminal has. While the agent stays held, a picture is forced every 150 ms, not on every batch. The mode is read after the snapshot is decoded too, so an attach in the middle of a hold starts the clock then.
 - **Commands.** `Key`: dropped once `exited`; otherwise `keys.encode(&term, &key)` and, when it gave bytes, `attached.send(&Frame::Input(bytes))`. `Resize`: clamped as in `open`, sent as `Frame::Resize`; the mirror is resized when the host's `Size` comes back, never before. `Close`, or the handle dropped: return.
 - **Ends.** An error from `next()` or `send()` before the exit is `PaneEvent::Lost(reason)` with the error's words, and the thread returns. After `Exited` a closed connection is the end of the host's linger: the thread returns quietly. A ghostty call that fails is `Lost("the agent's screen could not be read: {error}")`.
 - **`Reader::read`.** `cols` and `rows` from the render snapshot; one `PaneCell` per column of every row. Text through `graphemes_utf8`. `raw_cell()?.wide()`: `Wide` is `PaneWide::Wide`, `SpacerTail` is `PaneWide::Spacer` with no text, `Narrow` and `SpacerHead` are `Narrow`. Colours from `style()?.fg_color` and `.bg_color`: `StyleColor::None` is `Default`, `Palette(PaletteIndex(n))` is `Indexed(n)`, `Rgb(c)` is `Rgb(c.r, c.g, c.b)`. A cell whose `content_tag()` is `BgColorPalette` or `BgColorRgb` takes its background from `bg_color_palette()` or `bg_color_rgb()`. Never `CellIteration::fg_color()` or `bg_color()`: they flatten the palette to RGB. `underline` is any `Underline` but `None`. The cursor is `Some((x, y))` when `cursor().visible` and `cursor().viewport` is `Some`. `snapshot.clean()` after the read.
@@ -550,10 +563,15 @@ impl Hold {
 - [ ] **Step 2: Write the failing tests.** `Hold` and `Reader`, with no host:
 
 ```rust
-fn a_held_frame_is_kept_back()                    // after_batch(true, true, t) == false; deadline() == Some(t + 150 ms)
-fn a_frame_held_150_ms_is_shown()                 // then after_batch(false, true, t + 150 ms) == true
-fn ending_the_hold_shows_the_frame_at_once()      // after_batch(false, false, t + 10 ms) == true; deadline() == None
-fn a_new_hold_starts_the_clock_again()            // began at t + 200 ms -> false; deadline() == Some(t + 350 ms)
+fn a_held_frame_is_kept_back()                    // after_batch(true, t) == false; deadline() == Some(t + 150 ms)
+fn a_frame_held_150_ms_is_shown()                 // then after_batch(true, t + 150 ms) == true
+fn ending_the_hold_shows_the_frame_at_once()      // after_batch(false, t + 10 ms) == true; deadline() == None
+fn a_hold_that_goes_on_does_not_push_the_limit_back()
+    // held at t, t + 50 ms, t + 100 ms: false each time, deadline() still Some(t + 150 ms)
+fn a_picture_forced_at_the_limit_starts_the_next_150_ms()
+    // after_batch(true, t + 150 ms) == true; then after_batch(true, t + 160 ms) == false; deadline() == Some(t + 300 ms)
+fn a_new_hold_after_a_shown_frame_starts_its_own_clock()
+    // after_batch(false, t) then after_batch(true, t + 200 ms) == false; deadline() == Some(t + 350 ms)
 
 fn palette_default_and_rgb_colours_are_kept_apart()
     // fed "\x1b[31mA\x1b[38;5;200mB\x1b[38;2;1;2;3mC\x1b[0mD": fg Indexed(1), Indexed(200), Rgb(1, 2, 3), Default
@@ -601,11 +619,19 @@ fn a_fast_agent_leaves_one_screen_waiting_not_a_queue()
     // `yes`; open; 1 s without polling; poll() has exactly one Screen and no Lost;
     // client::ask still answers within 2 s
 fn dropping_the_pane_leaves_the_agent_running()       // drop; ask_until status != Done; open again shows the same text
+fn an_agent_that_holds_every_batch_is_still_shown()
+    // `while :; do printf '\033[?2026lx\033[?2026h'; done`: a screen with "x" arrives within 1 s, and another after it
+fn screens_are_published_no_faster_than_every_4_ms()
+    // `yes`; poll every 1 ms for 200 ms: at most 60 Screen events
+fn an_engine_that_stops_is_told_as_lost()
+    // a Pane built over a closed event channel (a test constructor): poll() == [Lost("the pane's engine stopped")], then []
 ```
+
+  **Time limits in these tests.** Every "under 100 ms" here and in Task 8 is written as under 500 ms: each one tells "did not wait" from the host's 2 seconds, and a loaded CI runner must not fail it.
 
 - [ ] **Step 3: Run** `cargo test --features agent-terminal agent_host::pane`; expect compile failure.
 - [ ] **Step 4: Implement.** Declare `pub mod pane;` under the gate with `#[cfg_attr(not(test), expect(dead_code, reason = "the runtime opens a pane, from a later commit of this plan"))]`, and remove the attributes on `protocol`, `client` and `keys`. Run `cargo clippy --all-targets --features agent-terminal -- -D warnings`. It passes: go on. It says the expectation on `pane` is unfulfilled: remove that attribute. It still warns of dead code in `protocol`, `client` or `keys`: put their attributes back with the reason "used by the pane engine, which the runtime opens from a later commit", and remove all of them in Task 8.
-- [ ] **Step 5: Run** the engine tests 5 times in a row (`for i in 1 2 3 4 5; do cargo test --features agent-terminal agent_host::pane || break; done`); every run passes. A test that fails once in five is a bug: fix it, never retry it. Run both verifies. `pgrep -f 'sh -c'` shows no stub left behind.
+- [ ] **Step 5: Run** the engine tests 5 times in a row (`for i in 1 2 3 4 5; do cargo test --features agent-terminal agent_host::pane || break; done`); every run passes. A test that fails once in five is a bug: fix it, never retry it. Run both verifies. No stub is left behind: `pgrep -fl "$TMPDIR"` names no process under a scratch directory of these tests (a bare `sh -c` pattern would match the machine's own processes).
 - [ ] **Step 6: Commit** as `feat(agent): mirror a hosted agent's terminal for a pane`.
 
 ---
@@ -808,7 +834,9 @@ impl App {
 **The rules.**
 
 - **Who has the keys.** `pane_has_keys()`: there is a pane, its phase is `Opening` or `Open`, `keys == Side::Pane`, and no overlay is open (no error popup, no help, no popup, `InputMode::Normal`). An overlay over the pane takes the keys until it closes (my call).
-- **`handle_key`, in this order:** (1) before `pane_guard`: the press is swallowed. (2) `pane_has_keys()`: `key_to_pane(key)` and return. This is before the `Ctrl+C` check, so `Ctrl+C` reaches the agent. (3) Everything as today down to the popups. (4) A pane is open, the mode is `Normal`, and the press is the leave key: `leave_key_pressed()` and return. (5) The binding table.
+- **The board is never driven blind.** While the pane covers the board (`pane_covers_board()`), the board does not have the keys. A live pane has them: a frame that comes to cover the board while the board had the keys gives them to the pane (in `fit_pane`, which runs after every frame). An ended pane that covers the board has nobody to give them to: the leave key closes it and every other press is swallowed, with the status `ENG-42's agent has exited: Ctrl+\ closes its pane`. (My call: the spec says "`g w` would act on a row the user cannot see", and every other binding would too.)
+- **Events with no pane.** `pane_event` with `app.pane` empty does nothing: the rest of a batch can follow the `Lost` that closed an opening pane.
+- **`handle_key`, in this order:** (1) before `pane_guard`, with `hands == Hands::Keyboard`: the press is swallowed. A key from the control channel is never swallowed: its command would report a key that did nothing. (Until Task 9 adds `Hands`, every press counts as the keyboard's.) (2) `pane_has_keys()`: `key_to_pane(key)` and return. This is before the `Ctrl+C` check, so `Ctrl+C` reaches the agent. (3) Everything as today down to the popups. (4) A pane is open, the mode is `Normal`, and the press is the leave key: `leave_key_pressed()` and return. (5) The binding table.
 - **`key_to_pane`:** the leave key closes the pane when it covers the board (`request(agent::Request::ClosePane)`), and otherwise gives the keys to the board. `Shift+PageUp` and `Shift+PageDown` (`PaneKey::scrolls`) do nothing. Any other press that `pane_key` reads is pushed as `PaneCommand::Key` in phase `Open`, and dropped in phase `Opening`: a key pressed before the attach answers is neither sent nor run as a binding. Nothing else answers.
 - **`leave_key_pressed`:** the pane covers the board: `ClosePane`. The pane has ended (`has_ended()`): nothing, and the status `ENG-42's agent has exited: g w closes its pane`. Otherwise the pane gets the keys.
 - **Click.** After the overlay checks of `App::click` and before anything else: with a pane open, a left click inside `frame.pane_area` gives the pane the keys (unless it has ended) and does nothing more; a click anywhere else gives them to the board and then acts as it does today. The wheel over `frame.pane_area` does nothing in this plan.
@@ -861,7 +889,14 @@ fn a_frame_too_small_to_draw_sends_no_resize()     // frame.pane_inner == Rect::
 fn the_pane_is_sized_from_the_last_frame()
     // content Rect::new(26, 0, 174, 39) -> Some((86, 38)); Rect::new(0, 0, 100, 29) -> Some((100, 28)); ZERO -> None
 fn a_pane_that_was_not_tried_says_why()            // pane_refused(words): no pane, the status is the words
+fn a_pane_that_comes_to_cover_the_board_takes_the_keys()
+    // board has the keys; frame.pane_area = frame.content_area; fit_pane: keys Pane; j is sent to the agent
+fn an_ended_pane_that_covers_the_board_answers_only_the_leave_key()
+    // Exited, covering, guard in the past: j moves no cursor and q does not quit; the leave key asks ClosePane
+fn an_event_with_no_pane_does_nothing()            // pane_event(Screen(..), now) with app.pane None: no panic, no pane
 ```
+
+  `shrinking_under_120_columns_covers_the_board_and_the_leave_key_then_closes` below also asserts that the pane has the keys after the second render.
 
   In `render_tests.rs`:
 
@@ -952,7 +987,8 @@ fn a_terminal_fed_known_bytes_is_painted_with_its_colours()
 - [ ] **Step 2: Run** `cargo test --features agent-terminal runtime`; expect compile failure.
 - [ ] **Step 3: Implement.** Keep the gated code in one block of `runtime.rs`, each method with its counterpart for the other build, so neither build has an unused item.
 - [ ] **Step 4: Run** both verifies and `cargo +1.88 check --locked --all-targets`; expect PASS. Run the gated runtime tests 5 times in a row; every run passes.
-- [ ] **Step 5: Check by hand**, in a build with the feature: `linear-tui agent start <ISSUE> --cwd . -- sh -c 'cat'` on an issue of yours, open linear-tui, `g w`, type, `Ctrl+\`, `g w`. Typing feels immediate; `Ctrl+C` in the pane reaches `cat`: the pane's title says `exited`, the row's mark goes, and linear-tui stays.
+- [ ] **Step 4b: Measure the idle cost of the 5 ms poll.** In a gated, ignored test beside `timings`: a pane on `cat`, 2,000 passes of the loop's body (send_queued, settle, `will_draw`) with nothing arriving; print the mean. Run it with `--release -- --ignored --nocapture`. Under 50 microseconds a pass (1% of one core at 200 passes a second): go on. More: stop and report the figure.
+- [ ] **Step 5: For the person, not for an implementing agent** (it starts the real TUI with the real config). In a build with the feature: `linear-tui agent start <ISSUE> --cwd . -- sh -c 'cat'` on an issue of yours, open linear-tui, `g w`, type, `Ctrl+\`, `g w`. Typing feels immediate; `Ctrl+C` in the pane reaches `cat`: the pane's title says `exited`, the row's mark goes, and linear-tui stays.
 - [ ] **Step 6: Commit** as `feat(tui): open an agent's terminal in a pane with g w`.
 
 ---
@@ -976,7 +1012,7 @@ impl App {
     /// Whether the control channel is acting; if so, note that it was refused.
     fn refuse_control(&mut self) -> bool;
     /// The line `tui screen` shows where the pane is drawn, and where.
-    pub fn pane_redaction(&self) -> Option<(Rect, String)>;
+    pub fn pane_redaction(&self) -> Option<Redaction>;   // Redaction { area: Rect, line: String, shown: Vec<Rect> }
 }
 // control/screen.rs: ScreenReport gains  pub pane: Option<String>  (the issue the pane shows)
 ```
@@ -991,7 +1027,7 @@ impl App {
 
 `run` with a title that reaches none of these still runs: it acts on the board, not on the agent's terminal.
 
-**The screen.** `text_of` takes the redaction: `fn text_of(buffer: &Buffer, hidden: Option<&(Rect, String)>) -> Vec<String>`. Every cell of the `Rect` (the pane with its title) reads as a blank, and its first row carries the line, cut to the pane's width: `ENG-42: an agent's terminal, shown only to the person at the keyboard`. `Runtime::draw` passes `app.pane_redaction()`, so the reply to every command is redacted, not only `tui screen`. The report gains `pane` (the issue), `focus` is `agent_pane` while the pane has the keys, and `keys` is empty then.
+**The screen.** `text_of` takes the redaction: `fn text_of(buffer: &Buffer, hidden: Option<&Redaction>) -> Vec<String>`. Every cell of the `Rect` (the pane with its title) reads as a blank, and its first row carries the line, cut to the pane's width: `ENG-42: an agent's terminal, shown only to the person at the keyboard`. Cells an overlay drew over the pane are left as drawn: an error, the help or a picker is linear-tui's own text, and an agent driving the board must be able to read all of it. `FrameState` gains `overlay_areas: Vec<Rect>`, cleared at the start of `ui::draw` and pushed to by every overlay that draws (error popup, help, palette, pickers, text fields); `pane_redaction()` returns the pane's `Rect` with those to leave out. `Runtime::draw` passes `app.pane_redaction()`, so the reply to every command is redacted, not only `tui screen`. The report gains `pane` (the issue), `focus` is `agent_pane` while the pane has the keys, and `keys` is empty then.
 
 - [ ] **Step 1: Write the failing tests** in `runtime.rs` (both builds: the app's pane is set through `pane_opening` and the `Opened` event, no host is needed). Helpers `controlled() -> (Runtime, UnboundedSender<Asked>, Terminal<TestBackend>)` and `asked(runtime, tx, command) -> Reply`.
 
@@ -1018,6 +1054,13 @@ async fn the_screen_names_the_issue_and_hides_the_pane()
     // "ENG-42: an agent's terminal, shown only to the person at the keyboard";
     // screen["pane"] == "ENG-42"; the board's rows are still there
 async fn the_report_says_the_pane_has_the_keys()         // screen["focus"] == "agent_pane"; screen["keys"] is empty
+async fn an_overlay_over_the_pane_is_read_whole()
+    // pane open with "secret"; the help overlay open over it; Command::Screen: every line of the help is whole,
+    // no line has "secret"
+async fn a_key_from_the_control_channel_is_not_swallowed_after_an_exit()
+    // pane had the keys; Exited just now (the guard is set); Press "j": the cursor moved one row
+async fn a_headless_instance_refuses_g_w_on_a_hosted_agent()
+    // hold_external; Press "gw": error KEYBOARD_ONLY, nothing held
 ```
 
 - [ ] **Step 2: Run** `cargo test runtime`; expect failure.
@@ -1027,14 +1070,61 @@ async fn the_report_says_the_pane_has_the_keys()         // screen["focus"] == "
 
 ---
 
-### Task 10: Docs
+### Task 10: Paste
+
+Moved here from plan 3 (see the head of this plan).
+
+**Files:**
+- Modify: `src/main.rs:395-440` (`TerminalGuard`), `src/interface/tui/event.rs:36-70`, `src/core/entity/pane.rs`, `src/infra/agent_host/pane.rs`, `src/interface/tui/app/pane.rs`
+
+**Interfaces:**
+- Consumes: `ghostty_vt::paste::encode(data: &mut [u8], bracketed: bool, buf: &mut [u8]) -> Result<usize>` (crate `src/paste.rs:71`; it has no `encode_to_vec`, and answers `Error::OutOfSpace { required }` when `buf` is too small), `Mode::BRACKETED_PASTE`; crossterm `EnableBracketedPaste`, `DisableBracketedPaste`, `Event::Paste(String)`; the largest `Frame::Input` the protocol takes (read `protocol.rs`).
+- Produces: `PaneCommand::Paste(String)`; `App::paste(&mut self, text: String)`.
+
+**The rules** (the spec's "Paste"):
+
+- `TerminalGuard` turns bracketed paste on in `enter` and `resume`, and off in `suspend` and when it is dropped, beside the mouse.
+- `event::handle` gives `Event::Paste(text)` to `app.paste(text)`. The control channel has no paste, so `Hands` is not asked.
+- The pane has the keys, phase `Open`: `PaneCommand::Paste(text)`. Phase `Opening`, or before `pane_guard`: dropped.
+- The board has the keys and a text field is in front (`InputMode` is not `Normal`): the text is typed into it, each character as the key press it is today, a line break as `Enter`. No text field: nothing happens. (Today a paste on the board runs its letters as bindings; the spec ends that.)
+- The engine, on `Paste`: dropped once `exited`. Otherwise `paste::encode` with `term.mode(Mode::BRACKETED_PASTE)?`, into a buffer grown to `required` when the first try is too small, sent as `Frame::Input`, in pieces no larger than the protocol's limit. An agent that does not take bracketed paste gets the lines as typed, as in any terminal.
+
+- [ ] **Step 1: Write the failing tests.** Engine (`agent_host::pane`):
+
+```rust
+fn a_paste_is_wrapped_for_an_agent_that_takes_bracketed_paste()
+    // `printf '\033[?2004h'; cat -v`: Paste("a\nb") -> the screen has "^[[200~a" and "b^[[201~"
+fn a_paste_is_typed_for_an_agent_that_does_not()      // `cat -v`: Paste("a\nb") -> "a" and "b" on two lines, no "200~"
+fn a_paste_larger_than_one_frame_arrives_whole()      // 200,000 characters into `wc -c` ended by Ctrl+D: the count
+fn a_paste_after_the_exit_is_dropped()
+```
+
+  App (`app::pane`) and `event.rs`:
+
+```rust
+fn a_paste_goes_to_the_agent_when_the_pane_has_the_keys()   // sent() == [Paste("a\nb")]
+fn a_paste_while_opening_is_dropped()
+fn a_paste_on_the_board_runs_no_binding()                   // Paste("q"): should_quit is false
+fn a_paste_into_a_text_field_is_typed_into_it()             // the title field of a new issue holds the text
+```
+
+  Runtime, gated: `a_pasted_block_comes_back_on_screen_as_one_paste` (`printf '\033[?2004h'; cat -v`).
+
+- [ ] **Step 2: Run** them; expect compile failure.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** both verifies and the engine tests 5 times in a row; expect PASS.
+- [ ] **Step 5: Commit** as `feat(tui): paste into an agent's terminal as one paste`.
+
+---
+
+### Task 11: Docs
 
 **Files:**
 - Modify: `docs/keybindings.md:102-116`, `docs/configuration.md:91-98`, `docs/cli.md:39-80` (and its `config` section), `docs/development.md` (the layers and the tests table near `:150`), `AGENTS.md:45-170` (Project Structure)
 
 - [ ] **Step 1: `docs/keybindings.md`.** The `g` `w` row says first: on an issue with an agent linear-tui hosts, its terminal opens in a pane beside the board, `g` `w` again closes it, and the agent keeps running. A new table, "In an agent's pane": `Ctrl+\` moves the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it; it closes the pane when the pane covers the board, under 120 columns); every other key goes to the agent, `Ctrl+C` included; `Shift+PageUp` and `Shift+PageDown` are kept for scrolling; a click gives the keys to the side it lands on. The line about rows says hosted agents mark rows in any terminal. The `Ctrl+c` row says "except in an agent's pane".
 - [ ] **Step 2: `docs/configuration.md`.** A `leave_key` row under `[agent]`: default `ctrl+\`, how it is spelled, that it needs Ctrl or Alt or a function key, that a value in the file that does not read as such a key stops linear-tui at launch with an error naming `agent.leave_key`, that `Ctrl+\` is also read as `Ctrl+4` in terminals without the Kitty keyboard protocol, and that it needs a build with the feature to matter.
-- [ ] **Step 3: `docs/cli.md`.** Under `tui`: the `- Pane:` line and `pane` in the JSON; `agent_pane` among the values of `- Focus:`; that the pane's area is one line naming the issue; the refusal, word for word, with the list of what is refused (opening, closing, focusing, any key or text while the pane has the keys, sending the notes while a pane is open) and that the command exits non-zero. Under `--headless`: `g w` on a hosted agent is held (`- Held:`). Under `config`: the `key` kind.
+- [ ] **Step 3: `docs/cli.md`.** Under `tui`: the `- Pane:` line and `pane` in the JSON; `agent_pane` among the values of `- Focus:`; that the pane's area is one line naming the issue; the refusal, word for word, with the list of what is refused (opening, closing, focusing, any key or text while the pane has the keys, sending the notes while a pane is open) and that the command exits non-zero. Under `--headless`: `g w` on a hosted agent is refused like any other key that would open a pane. Under `config`: the `key` kind. In `docs/keybindings.md`, the pane's table also says a paste goes to the agent as one paste, and that a paste on the board goes to the text field in front or nowhere.
 - [ ] **Step 4: `docs/development.md` and `AGENTS.md`.** One paragraph on how the pane crosses the layers (plain data in `core/entity/pane.rs`, the engine in `infra/agent_host/pane.rs`, painting in `interface/tui/ui/pane.rs`, `runtime.rs` joins them), and that no ghostty-vt handle leaves the engine's thread. The tests table gains the pane's rows. AGENTS.md's Project Structure names the new files. This is the project's own map, not the user docs of plan 4.
 - [ ] **Step 5: Check.** `git diff -U0 -- docs AGENTS.md | grep '^+' | grep -c "$(printf '\342\200\224')"` prints 0: no line added carries the dash this project does not write. `mise run verify` passes.
 - [ ] **Step 6: Commit** as `docs(agent): the agent pane, its keys and its setting`.
@@ -1043,7 +1133,7 @@ async fn the_report_says_the_pane_has_the_keys()         // screen["focus"] == "
 
 ## After the last task
 
-- Both verifies pass; `cargo +1.88 check --locked --all-targets` passes; `pgrep -f 'agent host'` prints nothing.
-- By hand, from the spec's Testing section, in a build with the feature: Claude Code in Apple Terminal, in Ghostty, and inside tmux. Open with `g w`, type, leave with `Ctrl+\` (Apple Terminal reports it as `Ctrl+4`), resize the window through 120 columns both ways, close, quit linear-tui, confirm with `linear-tui agent list` that the agent lives, launch again and `g w`. In a second shell, `linear-tui tui screen` shows the one line and not the agent's text, and `linear-tui tui press gw` fails with the refusal.
+- Both verifies pass; `cargo +1.88 check --locked --all-targets` passes; `pgrep -fl "$TMPDIR"` names no host under a scratch directory (a bare `agent host` pattern would also match the person's own agents, which must be left alone).
+- For the person, not for an implementing agent. By hand, from the spec's Testing section, in a build with the feature: paste a block of several lines into Claude Code and see one paste. Claude Code in Apple Terminal, in Ghostty, and inside tmux. Open with `g w`, type, leave with `Ctrl+\` (Apple Terminal reports it as `Ctrl+4`), resize the window through 120 columns both ways, close, quit linear-tui, confirm with `linear-tui agent list` that the agent lives, launch again and `g w`. In a second shell, `linear-tui tui screen` shows the one line and not the agent's text, and `linear-tui tui press gw` fails with the refusal.
 - Self-review for Risks, Gaps, Elevation. Known gaps to state in the pull request: the outer terminal's colours are not sent, so an agent that asks for them hears the host's dark default; an exited agent marks no row, so nothing on the board says `g w` can still show it.
 - Open the pull request (`Part of UPR-168`, `Closes UPR-173`), with plan 3 filed as its own issue.
