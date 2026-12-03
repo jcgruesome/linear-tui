@@ -248,10 +248,6 @@ pub(crate) async fn stuck_watched(name: &str) -> (Running, Attached, Vec<Frame>)
 
 /// [`stuck_watched`], without keeping the client: the host stays inside the
 /// sequence, so an attach waits.
-#[expect(
-    dead_code,
-    reason = "the tests of the pane's attach come in later tasks"
-)]
 pub(crate) async fn stuck_in_a_long_sequence(name: &str) -> Running {
     stuck_watched(name).await.0
 }

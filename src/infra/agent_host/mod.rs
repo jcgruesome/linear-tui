@@ -16,13 +16,6 @@ pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a re
      or build with `--features agent-terminal`)";
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`decode` serves `client::attach`, which the pane uses"
-    )
-)]
 pub mod protocol;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -35,27 +28,23 @@ pub mod state;
 pub mod host;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`attach` and what it returns are for the pane, from a later plan"
-    )
-)]
 pub mod client;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the pane engine encodes keys, from the next commit"
-    )
-)]
 mod keys;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
 mod spawn;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the runtime opens a pane, from a later commit of this plan"
+    )
+)]
+pub mod pane;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub use spawn::{list, serve_from_args, start, stop};

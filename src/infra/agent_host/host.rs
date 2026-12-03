@@ -75,8 +75,8 @@ const DEFAULT_BG: RgbColor = RgbColor {
 
 /// The largest terminal a client may ask for. Beyond it a client is in
 /// error: its attach is refused, or it is dropped.
-const MAX_COLS: u16 = 1000;
-const MAX_ROWS: u16 = 500;
+pub(super) const MAX_COLS: u16 = 1000;
+pub(super) const MAX_ROWS: u16 = 500;
 
 /// Whether a client may ask for a terminal of `cols` by `rows`.
 fn size_allowed(cols: u16, rows: u16) -> bool {
