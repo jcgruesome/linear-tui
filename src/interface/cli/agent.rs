@@ -264,6 +264,16 @@ mod tests {
         }
     }
 
+    /// A directory at the root, spelled as an absolute path where the tests
+    /// run: Windows wants a drive before the root.
+    fn at_root(name: &str) -> String {
+        if cfg!(windows) {
+            format!("C:\\{name}")
+        } else {
+            format!("/{name}")
+        }
+    }
+
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_string()).collect()
     }
@@ -284,8 +294,9 @@ mod tests {
     #[tokio::test]
     async fn start_asks_for_a_host_with_the_command_after_the_dashes() {
         let host = FakeHost::new(Vec::new());
+        let dir = at_root("w");
         let out = start(
-            &args(&["eng-42", "--cwd", "/w", "--", "claude", "--verbose"]),
+            &args(&["eng-42", "--cwd", &dir, "--", "claude", "--verbose"]),
             &host,
         )
         .await
@@ -295,7 +306,7 @@ mod tests {
             host.sent.borrow().as_slice(),
             [usecase::agent::Request::StartHost(HostStart {
                 identifier: "ENG-42".into(),
-                cwd: PathBuf::from("/w"),
+                cwd: PathBuf::from(&dir),
                 command: args(&["claude", "--verbose"]),
                 organization: Some("org-1".into()),
             })]
@@ -343,10 +354,11 @@ mod tests {
             dirs_exist: false,
             ..FakeHost::new(Vec::new())
         };
-        let err = start(&args(&["ENG-42", "--cwd", "/nope", "--", "claude"]), &host)
+        let dir = at_root("nope");
+        let err = start(&args(&["ENG-42", "--cwd", &dir, "--", "claude"]), &host)
             .await
             .unwrap_err();
-        assert_eq!(err.to_string(), "No such directory: /nope");
+        assert_eq!(err.to_string(), format!("No such directory: {dir}"));
         assert!(host.sent.borrow().is_empty());
     }
 
