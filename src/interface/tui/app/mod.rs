@@ -218,6 +218,9 @@ pub struct App {
     pub panes: bool,
     /// The agent's terminal on screen beside the board, if one is open.
     pub pane: Option<PaneView>,
+    /// Key presses are swallowed until then: those typed for an agent that
+    /// has just ended must not run as the board's bindings.
+    pub pane_guard: Option<std::time::Instant>,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -343,6 +346,7 @@ impl App {
             hosted_here: Vec::new(),
             panes: false,
             pane: None,
+            pane_guard: None,
             notes: Default::default(),
             handoff: None,
             agents_command: None,

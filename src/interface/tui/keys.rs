@@ -20,6 +20,7 @@ use crate::interface::tui::app::{
     App, FormField, Input, InputMode, Nav, Popup, Screen, TeamSection,
 };
 use crate::interface::tui::grouping::Preset;
+use crate::interface::tui::pane_key::pane_key;
 
 /// Where a key is pressed. A binding lists the contexts it applies in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1105,6 +1106,21 @@ pub fn help_rows(section: Section, herdr: bool) -> impl Iterator<Item = &'static
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+    // Presses typed for an agent that has just ended are swallowed, not run
+    // as the board's bindings. Every press is the keyboard's for now.
+    let guarded = app
+        .pane_guard
+        .is_some_and(|until| std::time::Instant::now() < until);
+    if guarded {
+        return;
+    }
+
+    // The agent's pane holding the keys gets every press, Ctrl+C too.
+    if app.pane_has_keys() {
+        app.key_to_pane(key);
+        return;
+    }
+
     if ctrl && key.code == KeyCode::Char('c') {
         app.quit();
         return;
@@ -1141,6 +1157,28 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.view.popup != Popup::None {
         handle_popup_keys(app, key);
         return;
+    }
+
+    if let Some(pane) = &app.pane
+        && app.view.input_mode == InputMode::Normal
+    {
+        if pane_key(&key).is_some_and(|pressed| app.leave_key.is_pressed_as(&pressed)) {
+            app.leave_key_pressed();
+            return;
+        }
+        // The board is never driven blind: under a pane that covers it, a
+        // press reaches no binding.
+        if app.pane_covers_board() {
+            if pane.has_ended() {
+                let status = format!(
+                    "{}'s agent has exited: {} closes its pane",
+                    pane.identifier,
+                    app.leave_key.label()
+                );
+                app.set_status(status);
+            }
+            return;
+        }
     }
 
     let ctx = context(app);

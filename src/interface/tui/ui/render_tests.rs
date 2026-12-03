@@ -291,6 +291,84 @@ fn a_frame_too_small_records_no_pane() {
     assert_eq!(app.frame.content_area, ratatui::layout::Rect::ZERO);
 }
 
+/// The last line of `lines`, the status bar.
+fn status_bar(lines: &[String]) -> &str {
+    lines.last().expect("a frame has lines")
+}
+
+/// With the pane holding the keys, the status bar says so and names the
+/// leave key as configured.
+#[test]
+fn the_status_bar_says_the_agent_has_the_keys() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    app.pane.as_mut().unwrap().keys = crate::interface::tui::app::Side::Pane;
+    let lines = render(&mut app, 200, 40);
+    assert!(
+        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ back to linear-tui"),
+        "{}",
+        status_bar(&lines)
+    );
+    app.leave_key = crate::core::entity::PaneKey::leave_key("alt+x").unwrap();
+    let lines = render(&mut app, 200, 40);
+    assert!(
+        status_bar(&lines).contains("agent has the keys \u{b7} Alt+x back to linear-tui"),
+        "{}",
+        status_bar(&lines)
+    );
+}
+
+/// With the board holding the keys beside a live pane, the status bar ends
+/// with the key to the agent.
+#[test]
+fn with_the_board_focused_the_status_bar_names_the_key_to_the_agent() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    let lines = render(&mut app, 200, 40);
+    assert!(
+        status_bar(&lines).trim_end().ends_with("Ctrl+\\ agent"),
+        "{}",
+        status_bar(&lines)
+    );
+}
+
+/// A frame under 120 columns covers the board: the pane takes the keys, the
+/// status bar says the leave key closes it, and it does.
+#[test]
+fn shrinking_under_120_columns_covers_the_board_and_the_leave_key_then_closes() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    render(&mut app, 200, 40);
+    app.fit_pane();
+    assert_eq!(
+        app.pane.as_ref().unwrap().keys,
+        crate::interface::tui::app::Side::Board
+    );
+    render(&mut app, 100, 30);
+    app.fit_pane();
+    assert_eq!(
+        app.pane.as_ref().unwrap().keys,
+        crate::interface::tui::app::Side::Pane
+    );
+    let lines = render(&mut app, 100, 30);
+    assert!(
+        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ closes the pane"),
+        "{}",
+        status_bar(&lines)
+    );
+    crate::interface::tui::keys::handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(
+        app.outbox.requests,
+        [crate::core::usecase::Request::Agent(
+            crate::core::usecase::agent::Request::ClosePane
+        )]
+    );
+}
+
 /// A pane still opening shows its title and no screen.
 #[test]
 fn a_pane_still_opening_shows_its_title_and_no_screen() {

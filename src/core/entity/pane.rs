@@ -3,14 +3,16 @@
 //! engine and its owner say to each other. Drawing is `interface`'s job and
 //! talking to the host is `infra`'s; these are only the values between them.
 
-#![expect(
-    dead_code,
-    reason = "the engine and the pane's screen that use these come in later changes"
-)]
-
 use super::AgentStatus;
 
 /// A colour of a cell, as the terminal in the agent set it.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(
+        dead_code,
+        reason = "only the agent-terminal engine reads colours from a terminal"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaneColor {
     #[default]
@@ -21,6 +23,13 @@ pub enum PaneColor {
 
 /// `Wide` holds the text and fills this column and the next. `Spacer` is the
 /// column a wide cell fills to its left: it has no text and is never painted.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(
+        dead_code,
+        reason = "only the agent-terminal engine reads wide cells from a terminal"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaneWide {
     #[default]
@@ -286,6 +295,10 @@ fn ctrl_alias(key: &str) -> Option<&'static str> {
 }
 
 /// What the pane's owner says to its engine.
+#[cfg_attr(
+    not(all(unix, feature = "agent-terminal")),
+    expect(dead_code, reason = "only the agent-terminal engine closes a pane")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneCommand {
     Key(PaneKey),
@@ -294,6 +307,13 @@ pub enum PaneCommand {
 }
 
 /// What the pane's engine says to its owner.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(
+        dead_code,
+        reason = "only the agent-terminal engine says what a pane did"
+    )
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaneEvent {
     /// The attach succeeded, at this size.

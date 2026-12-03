@@ -1,7 +1,29 @@
 //! A hosted agent's terminal as the app holds it: who has the keys, where the
 //! pane is in its life, and the last screen the agent drew.
 
-use crate::core::entity::{AgentStatus, PaneScreen};
+use std::time::{Duration, Instant};
+
+use crossterm::event::KeyEvent;
+use ratatui::layout::Rect;
+
+use super::{App, InputMode, Popup};
+use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
+use crate::core::usecase::agent;
+use crate::interface::tui::pane_key::pane_key;
+use crate::interface::tui::ui::layout::{inner, split};
+
+/// How long after the agent ends, or its connection goes, the key presses
+/// typed for it are swallowed rather than run as the board's bindings.
+// rustc 1.88 counts a use inside code that is itself unused as a use, and
+// later releases do not, so `expect` would fail on one or the other.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the runtime opens and ends panes in a later change"
+    )
+)]
+pub const EXIT_GUARD: Duration = Duration::from_millis(750);
 
 /// The side of the screen that has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,11 +33,15 @@ pub enum Side {
 }
 
 /// Where a pane is in its life. `Opening`: the attach has not answered yet.
-#[derive(Debug, Clone, PartialEq)]
+// As for `EXIT_GUARD`: only the unused `pane_event` ends a pane.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the app opens and ends panes in a later change")
+    allow(
+        dead_code,
+        reason = "the runtime opens and ends panes in a later change"
+    )
 )]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PanePhase {
     Opening,
     Open,
@@ -40,8 +66,819 @@ pub struct PaneView {
 
 impl PaneView {
     /// Whether the agent has exited or the connection to it is gone.
-    #[expect(dead_code, reason = "the app ends panes in a later change")]
     pub fn has_ended(&self) -> bool {
         matches!(self.phase, PanePhase::Exited | PanePhase::Lost(_))
+    }
+
+    /// Whether the agent can still be typed to: opening or open.
+    fn is_live(&self) -> bool {
+        !self.has_ended()
+    }
+
+    /// Give the board the keys; whether the pane had them.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the runtime opens and ends panes in a later change"
+        )
+    )]
+    fn take_keys(&mut self) -> bool {
+        let had = self.keys == Side::Pane;
+        self.keys = Side::Board;
+        had
+    }
+}
+
+/// What the runtime tells the app of the pane, and asks of it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the runtime opens and ends panes in a later change"
+    )
+)]
+impl App {
+    /// The runtime began an attach at `size`: show the pane at once, in phase
+    /// `Opening`, and give it the keys.
+    pub fn pane_opening(&mut self, identifier: String, size: (u16, u16)) {
+        self.pane = Some(PaneView {
+            identifier,
+            title: String::new(),
+            status: AgentStatus::Unknown,
+            screen: PaneScreen::default(),
+            phase: PanePhase::Opening,
+            keys: Side::Pane,
+            size,
+        });
+    }
+
+    /// The pane was closed: no pane.
+    #[expect(dead_code, reason = "the runtime closes panes in a later change")]
+    pub fn pane_closed(&mut self) {
+        self.pane = None;
+    }
+
+    /// No attach was tried: no pane, and the reason in the status line.
+    pub fn pane_refused(&mut self, reason: String) {
+        self.pane = None;
+        self.set_status(reason);
+    }
+
+    /// What the pane's engine said. With no pane it does nothing: the rest
+    /// of a batch can follow the `Lost` that closed an opening pane.
+    ///
+    /// When the agent exits or its connection goes, the board gets the keys
+    /// back; if the pane had them, the presses typed for the agent in the
+    /// next [`EXIT_GUARD`] are swallowed, so they do not run as bindings.
+    pub fn pane_event(&mut self, event: PaneEvent, now: Instant) {
+        let Some(pane) = self.pane.as_mut() else {
+            return;
+        };
+        match event {
+            PaneEvent::Opened { cols, rows } => {
+                pane.phase = PanePhase::Open;
+                pane.size = (cols, rows);
+            }
+            PaneEvent::Screen(screen) => pane.screen = screen,
+            PaneEvent::Title(title) => pane.title = title,
+            PaneEvent::Status(status) => pane.status = status,
+            PaneEvent::Exited => {
+                pane.phase = PanePhase::Exited;
+                let had_keys = pane.take_keys();
+                self.guard_keys(had_keys, now);
+            }
+            PaneEvent::Lost(reason) => match pane.phase {
+                PanePhase::Open => {
+                    let identifier = pane.identifier.clone();
+                    pane.phase = PanePhase::Lost(reason.clone());
+                    let had_keys = pane.take_keys();
+                    self.guard_keys(had_keys, now);
+                    self.set_status(format!("{identifier}: {reason}"));
+                    self.outbox.agents_changed = true;
+                }
+                PanePhase::Opening => {
+                    let identifier = pane.identifier.clone();
+                    let had_keys = pane.keys == Side::Pane;
+                    self.pane = None;
+                    self.guard_keys(had_keys, now);
+                    self.set_status(format!("{identifier} could not be shown: {reason}"));
+                    self.outbox.agents_changed = true;
+                }
+                // Already ended: there is nothing more to lose.
+                PanePhase::Exited | PanePhase::Lost(_) => {}
+            },
+        }
+    }
+
+    /// Swallow key presses until [`EXIT_GUARD`] from `now`, when the pane
+    /// had the keys.
+    fn guard_keys(&mut self, had_keys: bool, now: Instant) {
+        if had_keys {
+            self.pane_guard = Some(now + EXIT_GUARD);
+        }
+    }
+
+    /// Run after every frame. A live pane that the frame drew over the whole
+    /// board takes the keys, as the board cannot be seen. An open pane whose
+    /// inner size is not the size last asked for asks for a resize; one still
+    /// opening asks nothing, and a frame too small to draw the pane asks
+    /// nothing, so the agent keeps its size.
+    pub fn fit_pane(&mut self) {
+        let covers = self.pane_covers_board();
+        let drawn = self.frame.pane_inner;
+        let Some(pane) = self.pane.as_mut() else {
+            return;
+        };
+        if covers && pane.is_live() {
+            pane.keys = Side::Pane;
+        }
+        if pane.phase != PanePhase::Open || drawn.is_empty() {
+            return;
+        }
+        let size = (drawn.width, drawn.height);
+        if size != pane.size {
+            pane.size = size;
+            self.outbox.pane.push(PaneCommand::Resize {
+                cols: size.0,
+                rows: size.1,
+            });
+        }
+    }
+
+    /// The size to attach at, from the last frame's content area; `None` when
+    /// nothing was drawn.
+    pub fn pane_attach_size(&self) -> Option<(u16, u16)> {
+        let content = self.frame.content_area;
+        if content.is_empty() {
+            return None;
+        }
+        let shares = split(content, true);
+        let area = inner(shares.pane, shares.board.width > 0);
+        Some((area.width, area.height))
+    }
+}
+
+/// What the keyboard and the mouse do with a pane.
+impl App {
+    /// Whether key presses go to the agent: a pane opening or open holds
+    /// the keys, and no overlay (an error, the help, a popup, a field being
+    /// typed in) is over it.
+    pub fn pane_has_keys(&self) -> bool {
+        let overlay = self.view.error_popup.is_some()
+            || self.view.show_help
+            || self.view.popup != Popup::None
+            || self.view.input_mode != InputMode::Normal;
+        !overlay
+            && self
+                .pane
+                .as_ref()
+                .is_some_and(|pane| pane.is_live() && pane.keys == Side::Pane)
+    }
+
+    /// A key press while the pane holds the keys. The leave key closes a
+    /// pane that covers the board, and otherwise gives the board the keys.
+    /// `Shift+PageUp` and `Shift+PageDown` do nothing. Any other press a
+    /// terminal sends is sent to the agent once the pane is open, and
+    /// dropped while it is opening.
+    pub fn key_to_pane(&mut self, key: KeyEvent) {
+        let Some(pressed) = pane_key(&key) else {
+            return;
+        };
+        if self.leave_key.is_pressed_as(&pressed) {
+            if self.pane_covers_board() {
+                self.request(agent::Request::ClosePane);
+            } else if let Some(pane) = self.pane.as_mut() {
+                pane.keys = Side::Board;
+            }
+            return;
+        }
+        if pressed.scrolls() {
+            return;
+        }
+        if self
+            .pane
+            .as_ref()
+            .is_some_and(|pane| pane.phase == PanePhase::Open)
+        {
+            self.outbox.pane.push(PaneCommand::Key(pressed));
+        }
+    }
+
+    /// The leave key, pressed with the board holding the keys: it closes a
+    /// pane that covers the board, says how to close a pane whose agent has
+    /// ended, and otherwise gives the pane the keys.
+    pub fn leave_key_pressed(&mut self) {
+        if self.pane_covers_board() {
+            self.request(agent::Request::ClosePane);
+            return;
+        }
+        let Some(pane) = self.pane.as_mut() else {
+            return;
+        };
+        if pane.has_ended() {
+            let identifier = pane.identifier.clone();
+            self.set_status(format!(
+                "{identifier}'s agent has exited: g w closes its pane"
+            ));
+            return;
+        }
+        pane.keys = Side::Pane;
+    }
+
+    /// Whether the last frame drew the pane over the whole board.
+    pub fn pane_covers_board(&self) -> bool {
+        self.frame.pane_area != Rect::ZERO && self.frame.pane_area == self.frame.content_area
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::core::entity::{Hosted, PaneCell, PaneCommand, PaneEvent, PaneKey};
+    use crate::core::usecase::{Request, agent};
+    use crate::interface::tui::app::{App, IssueSource, ListRow};
+    use crate::interface::tui::pane_key::pane_key;
+
+    fn hosted(identifier: &str) -> Hosted {
+        Hosted {
+            identifier: identifier.into(),
+            organization: None,
+            command: vec!["claude".into()],
+            cwd: "/work".into(),
+            status: AgentStatus::Working,
+            title: String::new(),
+            showable: true,
+        }
+    }
+
+    /// `ENG-42` and `ENG-51`, both hosted, in a build that shows panes, with
+    /// the frame's areas as a 200 by 40 draw with a pane leaves them.
+    fn app() -> App {
+        let mut app = App::new(&Config::default());
+        app.store.teams =
+            vec![serde_json::from_str(r#"{"id":"t","name":"Engineering","key":"ENG"}"#).unwrap()];
+        app.store.issues[IssueSource::Team].items = vec![
+            serde_json::from_str(r#"{"id":"i1","identifier":"ENG-42","title":"a","priority":0}"#)
+                .unwrap(),
+            serde_json::from_str(r#"{"id":"i2","identifier":"ENG-51","title":"b","priority":0}"#)
+                .unwrap(),
+        ];
+        app.panes = true;
+        app.set_hosted(vec![hosted("ENG-42"), hosted("ENG-51")]);
+        app.frame.content_area = Rect::new(26, 0, 174, 39);
+        app.frame.pane_area = Rect::new(113, 0, 87, 39);
+        app.frame.pane_inner = Rect::new(114, 1, 86, 38);
+        app.frame.list_area = Rect::new(26, 3, 87, 2);
+        app.frame.list_rows = vec![
+            ListRow::Issue {
+                ordinal: 0,
+                depth: 0,
+            },
+            ListRow::Issue {
+                ordinal: 1,
+                depth: 0,
+            },
+        ];
+        app.outbox.requests.clear();
+        app
+    }
+
+    fn opening(app: &mut App) {
+        app.pane_opening("ENG-42".into(), (86, 38));
+    }
+
+    fn opened(app: &mut App) {
+        opening(app);
+        let now = Instant::now();
+        app.pane_event(PaneEvent::Opened { cols: 86, rows: 38 }, now);
+        app.pane_event(PaneEvent::Title("\u{2733} Claude Code".into()), now);
+        app.pane_event(PaneEvent::Status(AgentStatus::Working), now);
+    }
+
+    fn press(app: &mut App, key: KeyEvent) {
+        crate::interface::tui::keys::handle_key(app, key);
+    }
+
+    fn plain(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn leave() -> KeyEvent {
+        ctrl('\\')
+    }
+
+    fn sent(app: &App) -> Vec<PaneCommand> {
+        app.outbox.pane.clone()
+    }
+
+    fn pane(app: &App) -> &PaneView {
+        app.pane.as_ref().expect("a pane")
+    }
+
+    fn keys(app: &App) -> Side {
+        pane(app).keys
+    }
+
+    fn key_of(event: KeyEvent) -> PaneKey {
+        pane_key(&event).expect("a key")
+    }
+
+    fn screen(text: &str) -> PaneScreen {
+        PaneScreen {
+            cols: 1,
+            rows: 1,
+            cells: vec![PaneCell {
+                text: text.into(),
+                ..PaneCell::default()
+            }],
+            cursor: None,
+        }
+    }
+
+    fn close_pane() -> Vec<Request> {
+        vec![Request::Agent(agent::Request::ClosePane)]
+    }
+
+    fn requests(app: &App) -> Vec<Request> {
+        app.outbox.requests.iter().cloned().collect()
+    }
+
+    /// Makes the pane cover the board, as a frame under 120 columns does.
+    fn covering(app: &mut App) {
+        app.frame.pane_area = app.frame.content_area;
+        app.frame.pane_inner = Rect::new(26, 1, 174, 38);
+    }
+
+    /// Ends the guard an exit or a loss set.
+    fn guard_passed(app: &mut App) {
+        app.pane_guard = Some(Instant::now() - Duration::from_secs(1));
+    }
+
+    /// The pane shows as soon as the attach begins, opening, with the keys.
+    #[test]
+    fn a_pane_shows_at_once_as_opening_and_has_the_keys() {
+        let mut app = app();
+        opening(&mut app);
+        assert_eq!(pane(&app).phase, PanePhase::Opening);
+        assert_eq!(keys(&app), Side::Pane);
+        assert_eq!(pane(&app).screen, PaneScreen::default());
+        assert!(app.pane_has_keys());
+    }
+
+    /// A key pressed before the attach answers is neither sent nor run as a
+    /// binding.
+    #[test]
+    fn keys_pressed_while_opening_are_not_sent_and_run_no_binding() {
+        let mut app = app();
+        opening(&mut app);
+        let (dest, screen) = (app.nav.dest, app.nav.screen);
+        for c in ['q', 'g', 'm'] {
+            press(&mut app, plain(c));
+        }
+        assert!(!app.should_quit);
+        assert_eq!((app.nav.dest, app.nav.screen), (dest, screen));
+        assert!(sent(&app).is_empty());
+    }
+
+    /// The leave key gives the keys to the board while the pane is opening.
+    #[test]
+    fn the_leave_key_works_while_opening() {
+        let mut app = app();
+        opening(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Board);
+    }
+
+    /// Once the attach answers, the pane is open at the size the host has.
+    #[test]
+    fn once_opened_the_pane_is_open_at_the_hosts_size() {
+        let mut app = app();
+        opening(&mut app);
+        app.pane_event(PaneEvent::Opened { cols: 80, rows: 24 }, Instant::now());
+        assert_eq!(pane(&app).phase, PanePhase::Open);
+        assert_eq!(pane(&app).size, (80, 24));
+    }
+
+    /// An attach refused or failed closes the pane, says why, and guards
+    /// the keys typed for the agent.
+    #[test]
+    fn an_attach_that_fails_closes_the_pane_and_says_why() {
+        let mut app = app();
+        opening(&mut app);
+        app.pane_event(PaneEvent::Lost("no host".into()), Instant::now());
+        assert!(app.pane.is_none());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42 could not be shown: no host")
+        );
+        assert!(app.outbox.agents_changed);
+        press(&mut app, plain('q'));
+        assert!(!app.should_quit);
+    }
+
+    /// While the attach has not answered, no resize is asked for.
+    #[test]
+    fn nothing_is_asked_of_the_host_while_opening() {
+        let mut app = app();
+        opening(&mut app);
+        app.frame.pane_inner = Rect::new(114, 1, 80, 30);
+        app.fit_pane();
+        assert!(sent(&app).is_empty());
+    }
+
+    /// With the pane holding the keys, a key goes to the agent, not to a
+    /// binding.
+    #[test]
+    fn a_key_goes_to_the_agent_and_to_no_binding() {
+        let mut app = app();
+        opened(&mut app);
+        let (dest, screen) = (app.nav.dest, app.nav.screen);
+        for c in ['q', 'g', 'm'] {
+            press(&mut app, plain(c));
+        }
+        assert!(!app.should_quit);
+        assert_eq!((app.nav.dest, app.nav.screen), (dest, screen));
+        assert_eq!(
+            sent(&app),
+            ['q', 'g', 'm']
+                .map(|c| PaneCommand::Key(key_of(plain(c))))
+                .to_vec()
+        );
+    }
+
+    /// Ctrl+C reaches the agent and does not quit linear-tui.
+    #[test]
+    fn ctrl_c_goes_to_the_agent_and_does_not_quit() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, ctrl('c'));
+        assert!(!app.should_quit);
+        assert_eq!(sent(&app), [PaneCommand::Key(key_of(ctrl('c')))]);
+    }
+
+    /// The leave key gives the keys to the board, and again to the pane.
+    #[test]
+    fn the_leave_key_moves_the_keys_to_the_board_and_back() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Board);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Pane);
+        assert!(sent(&app).is_empty());
+    }
+
+    /// A terminal that reports Ctrl+\ as Ctrl+4 still leaves.
+    #[test]
+    fn ctrl_4_is_read_as_the_leave_key() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, ctrl('4'));
+        assert_eq!(keys(&app), Side::Board);
+        press(&mut app, ctrl('4'));
+        assert_eq!(keys(&app), Side::Pane);
+        assert!(sent(&app).is_empty());
+    }
+
+    /// A configured leave key leaves, and the default goes to the agent.
+    #[test]
+    fn a_configured_leave_key_replaces_the_default() {
+        let mut app = app();
+        app.leave_key = PaneKey::leave_key("alt+x").unwrap();
+        opened(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Pane);
+        assert_eq!(sent(&app), [PaneCommand::Key(key_of(leave()))]);
+        press(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+        );
+        assert_eq!(keys(&app), Side::Board);
+    }
+
+    /// The leave key closes a pane that covers the board, as there is no
+    /// board to go back to.
+    #[test]
+    fn the_leave_key_closes_a_pane_that_covers_the_board() {
+        let mut app = app();
+        opened(&mut app);
+        covering(&mut app);
+        press(&mut app, leave());
+        assert_eq!(requests(&app), close_pane());
+        assert!(sent(&app).is_empty());
+    }
+
+    /// Shift+PageUp and Shift+PageDown are kept for scrolling, and do
+    /// nothing yet.
+    #[test]
+    fn shift_page_up_and_down_stay_with_linear_tui_and_do_nothing() {
+        let mut app = app();
+        opened(&mut app);
+        let selected = app.selected_index();
+        for code in [KeyCode::PageUp, KeyCode::PageDown] {
+            press(&mut app, KeyEvent::new(code, KeyModifiers::SHIFT));
+        }
+        assert!(sent(&app).is_empty());
+        assert_eq!(keys(&app), Side::Pane);
+        assert_eq!(app.selected_index(), selected);
+    }
+
+    /// A press no terminal sends bytes for is not sent.
+    #[test]
+    fn a_press_no_terminal_sends_is_not_sent() {
+        let mut app = app();
+        opened(&mut app);
+        press(
+            &mut app,
+            KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE),
+        );
+        assert!(sent(&app).is_empty());
+    }
+
+    /// A click gives the keys to the side it lands on.
+    #[test]
+    fn a_click_gives_the_keys_to_the_side_it_lands_on() {
+        let mut app = app();
+        opened(&mut app);
+        app.click(50, 20);
+        assert_eq!(keys(&app), Side::Board);
+        app.click(150, 20);
+        assert_eq!(keys(&app), Side::Pane);
+    }
+
+    /// A click on the board gives it the keys and selects the row clicked.
+    #[test]
+    fn a_click_on_the_board_still_selects_the_row() {
+        let mut app = app();
+        opened(&mut app);
+        assert_eq!(app.selected_index(), 0);
+        app.click(30, 4);
+        assert_eq!(keys(&app), Side::Board);
+        assert_eq!(app.selected_index(), 1);
+    }
+
+    /// The wheel over the pane does not move the board's cursor.
+    #[test]
+    fn the_wheel_over_the_pane_does_not_scroll_the_board() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        app.wheel(150, 20, 1);
+        assert_eq!(app.selected_index(), 0);
+        app.wheel(30, 4, 1);
+        assert_eq!(app.selected_index(), 1);
+    }
+
+    /// `g w` on the issue the pane shows asks to close the pane.
+    #[test]
+    fn g_w_on_the_shown_issue_asks_to_close() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        press(&mut app, plain('g'));
+        press(&mut app, plain('w'));
+        assert_eq!(requests(&app), close_pane());
+    }
+
+    /// `g w` on another hosted issue asks for its pane in place of this one.
+    #[test]
+    fn g_w_on_another_hosted_issue_asks_to_swap() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        press(&mut app, plain('j'));
+        press(&mut app, plain('g'));
+        press(&mut app, plain('w'));
+        assert_eq!(
+            requests(&app),
+            [Request::Agent(agent::Request::OpenPane {
+                identifier: "ENG-51".into()
+            })]
+        );
+    }
+
+    /// A newer screen replaces the one shown.
+    #[test]
+    fn a_newer_screen_replaces_the_one_shown() {
+        let mut app = app();
+        opened(&mut app);
+        let now = Instant::now();
+        app.pane_event(PaneEvent::Screen(screen("a")), now);
+        app.pane_event(PaneEvent::Screen(screen("b")), now);
+        assert_eq!(pane(&app).screen, screen("b"));
+    }
+
+    /// The agent's title and its state are taken as they change.
+    #[test]
+    fn a_title_and_a_state_change_are_shown() {
+        let mut app = app();
+        opened(&mut app);
+        assert_eq!(pane(&app).title, "\u{2733} Claude Code");
+        assert_eq!(pane(&app).status, AgentStatus::Working);
+        let now = Instant::now();
+        app.pane_event(PaneEvent::Title("other".into()), now);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), now);
+        assert_eq!(pane(&app).title, "other");
+        assert_eq!(pane(&app).status, AgentStatus::Blocked);
+    }
+
+    /// When the agent exits, the board gets the keys back and the last
+    /// screen stays.
+    #[test]
+    fn when_the_agent_exits_the_keys_go_back_and_the_screen_stays() {
+        let mut app = app();
+        opened(&mut app);
+        let now = Instant::now();
+        app.pane_event(PaneEvent::Screen(screen("a")), now);
+        app.pane_event(PaneEvent::Exited, now);
+        assert_eq!(pane(&app).phase, PanePhase::Exited);
+        assert_eq!(keys(&app), Side::Board);
+        assert_eq!(pane(&app).screen, screen("a"));
+    }
+
+    /// Keys typed for the agent just after it exits are swallowed, not run
+    /// as bindings; once the guard has passed they are bindings again.
+    #[test]
+    fn keys_typed_right_after_the_exit_are_swallowed_not_run_as_bindings() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        press(&mut app, plain('q'));
+        assert!(!app.should_quit);
+        guard_passed(&mut app);
+        press(&mut app, plain('q'));
+        assert!(app.should_quit);
+    }
+
+    /// An exit while the board has the keys guards nothing.
+    #[test]
+    fn an_exit_while_the_board_has_the_keys_sets_no_guard() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert_eq!(app.pane_guard, None);
+        press(&mut app, plain('q'));
+        assert!(app.should_quit);
+    }
+
+    /// A lost connection keeps the last screen, gives the board the keys,
+    /// says why, and has the row follow.
+    #[test]
+    fn a_lost_pane_keeps_its_screen_and_gives_the_keys_back() {
+        let mut app = app();
+        opened(&mut app);
+        let now = Instant::now();
+        app.pane_event(PaneEvent::Screen(screen("a")), now);
+        app.pane_event(
+            PaneEvent::Lost("the host closed the connection".into()),
+            now,
+        );
+        assert_eq!(
+            pane(&app).phase,
+            PanePhase::Lost("the host closed the connection".into())
+        );
+        assert_eq!(keys(&app), Side::Board);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42: the host closed the connection")
+        );
+        assert!(app.outbox.agents_changed);
+        assert_eq!(pane(&app).screen, screen("a"));
+        assert!(app.pane_guard.is_some_and(|until| until > now));
+    }
+
+    /// A pane whose agent has ended cannot take the keys, by the leave key
+    /// or by a click.
+    #[test]
+    fn an_ended_pane_cannot_take_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        guard_passed(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Board);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42's agent has exited: g w closes its pane")
+        );
+        app.click(150, 20);
+        assert_eq!(keys(&app), Side::Board);
+        assert!(!app.pane_has_keys());
+    }
+
+    /// An overlay over the pane takes the next key.
+    #[test]
+    fn an_overlay_over_the_pane_takes_the_next_key() {
+        let mut app = app();
+        opened(&mut app);
+        app.set_error("boom");
+        assert!(!app.pane_has_keys());
+        press(&mut app, plain('a'));
+        assert_eq!(app.view.error_popup, None);
+        assert!(sent(&app).is_empty());
+        assert!(app.pane_has_keys());
+    }
+
+    /// A pane drawn at another size than the host's asks for a resize, once.
+    #[test]
+    fn a_changed_pane_size_asks_for_a_resize_once() {
+        let mut app = app();
+        opening(&mut app);
+        app.pane_event(PaneEvent::Opened { cols: 80, rows: 24 }, Instant::now());
+        app.fit_pane();
+        app.fit_pane();
+        assert_eq!(sent(&app), [PaneCommand::Resize { cols: 86, rows: 38 }]);
+        assert_eq!(pane(&app).size, (86, 38));
+    }
+
+    /// A frame too small to draw the pane leaves the agent at its size.
+    #[test]
+    fn a_frame_too_small_to_draw_sends_no_resize() {
+        let mut app = app();
+        opening(&mut app);
+        app.pane_event(PaneEvent::Opened { cols: 80, rows: 24 }, Instant::now());
+        app.frame.pane_inner = Rect::ZERO;
+        app.fit_pane();
+        assert!(sent(&app).is_empty());
+    }
+
+    /// The size to attach at is the pane's inner size in the last frame's
+    /// content area, beside the board or covering it.
+    #[test]
+    fn the_pane_is_sized_from_the_last_frame() {
+        let mut app = app();
+        app.frame.content_area = Rect::new(26, 0, 174, 39);
+        assert_eq!(app.pane_attach_size(), Some((86, 38)));
+        app.frame.content_area = Rect::new(0, 0, 100, 29);
+        assert_eq!(app.pane_attach_size(), Some((100, 28)));
+        app.frame.content_area = Rect::ZERO;
+        assert_eq!(app.pane_attach_size(), None);
+    }
+
+    /// A pane that was not tried shows nothing, and the status says why.
+    #[test]
+    fn a_pane_that_was_not_tried_says_why() {
+        let mut app = app();
+        app.pane_refused("not this one".into());
+        assert!(app.pane.is_none());
+        assert_eq!(app.view.status_message.as_deref(), Some("not this one"));
+    }
+
+    /// A frame that comes to cover the board gives a live pane the keys.
+    #[test]
+    fn a_pane_that_comes_to_cover_the_board_takes_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        covering(&mut app);
+        app.fit_pane();
+        assert_eq!(keys(&app), Side::Pane);
+        app.outbox.pane.clear();
+        press(&mut app, plain('j'));
+        assert_eq!(sent(&app), [PaneCommand::Key(key_of(plain('j')))]);
+        assert_eq!(app.selected_index(), 0);
+    }
+
+    /// An ended pane covering the board answers only the leave key, which
+    /// closes it.
+    #[test]
+    fn an_ended_pane_that_covers_the_board_answers_only_the_leave_key() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        covering(&mut app);
+        app.fit_pane();
+        guard_passed(&mut app);
+        press(&mut app, plain('j'));
+        assert_eq!(app.selected_index(), 0);
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("ENG-42's agent has exited: Ctrl+\\ closes its pane")
+        );
+        press(&mut app, plain('q'));
+        assert!(!app.should_quit);
+        assert!(app.outbox.requests.is_empty());
+        press(&mut app, leave());
+        assert_eq!(requests(&app), close_pane());
+    }
+
+    /// An event that comes after its pane closed does nothing.
+    #[test]
+    fn an_event_with_no_pane_does_nothing() {
+        let mut app = app();
+        app.pane_event(PaneEvent::Screen(screen("a")), Instant::now());
+        assert!(app.pane.is_none());
     }
 }

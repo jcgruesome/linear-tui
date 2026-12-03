@@ -26,7 +26,9 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Theme;
-use crate::interface::tui::app::{App, Input, InputMode, Nav, Popup, Screen, Side, TeamSection};
+use crate::interface::tui::app::{
+    App, Input, InputMode, Nav, PanePhase, Popup, Screen, Side, TeamSection,
+};
 use crate::interface::tui::keys;
 
 /// Narrowest terminal that still gets the sidebar; below it the content pane
@@ -445,6 +447,20 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
+    // The pane holding the keys, or covering the board, says what the keys
+    // do, unless a status says how the last action went.
+    if app.view.status_message.is_none()
+        && let Some(line) = pane_status(app)
+    {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {line}"),
+                Style::default().fg(th.accent),
+            )),
+            area,
+        );
+        return;
+    }
     // A half-typed chord shows what can follow it, even over a status.
     if let Some(chord) = app.view.pending_chord {
         let mut spans = vec![Span::styled(
@@ -491,7 +507,34 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .into_iter()
             .flat_map(|h| hint(h.keys, h.what, th)),
     );
+    // Beside a live pane, the key that gives it the keys.
+    if app
+        .pane
+        .as_ref()
+        .is_some_and(|pane| !pane.has_ended() && pane.keys == Side::Board)
+        && !app.pane_covers_board()
+    {
+        spans.extend(hint(&app.leave_key.label(), "agent", th));
+    }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The status bar's words while the pane holds the keys, or while an ended
+/// pane covers the board; `None` when the board's own hints apply.
+fn pane_status(app: &App) -> Option<String> {
+    let pane = app.pane.as_ref()?;
+    let leave = app.leave_key.label();
+    let covers = app.pane_covers_board();
+    if app.pane_has_keys() {
+        return Some(if pane.phase == PanePhase::Opening {
+            format!("opening the agent's terminal \u{b7} {leave} back to linear-tui")
+        } else if covers {
+            format!("agent has the keys \u{b7} {leave} closes the pane")
+        } else {
+            format!("agent has the keys \u{b7} {leave} back to linear-tui")
+        });
+    }
+    (pane.has_ended() && covers).then(|| format!("agent has exited \u{b7} {leave} closes the pane"))
 }
 
 fn draw_too_small(f: &mut Frame, app: &mut App) {

@@ -5,13 +5,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::core::entity::{PaneKey, PaneKeyCode};
 
 /// The key a press stands for, or `None` for a press no terminal sends bytes for.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the pane's key handling calls this, from a later change"
-    )
-)]
 pub fn pane_key(key: &KeyEvent) -> Option<PaneKey> {
     let mut shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let (code, text) = match key.code {

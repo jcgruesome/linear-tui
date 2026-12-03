@@ -41,14 +41,18 @@ impl App {
     }
 
     /// Whether `g w` can reach an agent here: inside herdr, wherever a show
-    /// command is configured, or where a hosted agent works on the focused
-    /// issue.
+    /// command is configured, where a hosted agent works on the focused
+    /// issue, or where a pane shows the focused issue.
     pub fn reaches_agents(&self) -> bool {
         self.herdr
             || self.show.is_some()
-            || self
-                .focused_issue()
-                .is_some_and(|issue| self.hosted_on(&issue.identifier).is_some())
+            || self.focused_issue().is_some_and(|issue| {
+                self.hosted_on(&issue.identifier).is_some()
+                    || self
+                        .pane
+                        .as_ref()
+                        .is_some_and(|pane| pane.identifier.eq_ignore_ascii_case(&issue.identifier))
+            })
     }
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
@@ -63,7 +67,7 @@ impl App {
         let outcome = usecase::agent::jump(
             &self.agents,
             &self.hosted_here,
-            None,
+            self.pane.as_ref().map(|pane| pane.identifier.as_str()),
             self.panes,
             &identifier,
             self.herdr,
@@ -474,6 +478,30 @@ mod tests {
                 crate::core::usecase::agent::Request::OpenPane {
                     identifier: "ENG-42".into()
                 }
+            )]
+        );
+    }
+
+    /// With a pane showing the focused issue, `g w` answers by closing it,
+    /// though its host is gone and there is no herdr and no show command.
+    #[test]
+    fn g_w_answers_on_the_issue_a_pane_shows_after_its_host_has_gone() {
+        let mut app = app();
+        app.panes = true;
+        app.pane_opening("ENG-42".into(), (80, 24));
+        app.pane_event(
+            crate::core::entity::PaneEvent::Exited,
+            std::time::Instant::now(),
+        );
+        // The keys typed for the agent just after its exit have passed.
+        app.pane_guard = None;
+        app.set_hosted(vec![]);
+        assert!(app.reaches_agents());
+        press(&mut app, "gw");
+        assert_eq!(
+            app.outbox.requests,
+            [Request::Agent(
+                crate::core::usecase::agent::Request::ClosePane
             )]
         );
     }

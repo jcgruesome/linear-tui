@@ -39,6 +39,17 @@ impl App {
         if self.view.input_mode != InputMode::Normal {
             return;
         }
+        // A click in the pane gives it the keys, unless its agent has ended,
+        // and does nothing more; anywhere else gives them to the board.
+        if let Some(pane) = self.pane.as_mut() {
+            if contains(self.frame.pane_area, x, y) {
+                if !pane.has_ended() {
+                    pane.keys = Side::Pane;
+                }
+                return;
+            }
+            pane.keys = Side::Board;
+        }
 
         if contains(self.frame.sidebar_area, x, y) {
             let index = self.frame.sidebar_offset + (y - self.frame.sidebar_area.y) as usize;
@@ -156,6 +167,8 @@ impl App {
                 .clamp(0, max as isize) as usize;
         } else if self.view.show_help {
             self.scroll_help(delta);
+        } else if contains(self.frame.pane_area, x, y) {
+            // The pane does not scroll yet, and the board is not under it.
         } else {
             self.scroll_list_or_detail(delta);
         }
