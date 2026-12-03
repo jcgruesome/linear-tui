@@ -3,9 +3,10 @@
 //! engine and its owner say to each other. Drawing is `interface`'s job and
 //! talking to the host is `infra`'s; these are only the values between them.
 
-// The engine and the pane's screen that use these come in later changes; until
-// then the binary names none of them.
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "the engine and the pane's screen that use these come in later changes"
+)]
 
 use super::AgentStatus;
 
@@ -238,14 +239,17 @@ impl PaneKey {
         NAMED
             .iter()
             .find(|(_, _, named)| *named == code)
-            .map_or("", |(_, label, _)| label)
+            .map(|(_, label, _)| *label)
+            .expect("every named key is in NAMED")
     }
 
     /// Whether `pressed` is this leave key.
     ///
     /// A terminal without the Kitty keyboard protocol reports `Ctrl+\`,
     /// `Ctrl+]`, `Ctrl+^` and `Ctrl+_` as `Ctrl+4`, `Ctrl+5`, `Ctrl+6` and
-    /// `Ctrl+7`: they are the same bytes, so each is also read as the other.
+    /// `Ctrl+7`: they are the same bytes. So a leave key of one of the four
+    /// punctuation keys is also pressed as its digit. The other way round
+    /// does not hold: a leave key of `ctrl+4` is not pressed as `Ctrl+\`.
     pub fn is_pressed_as(&self, pressed: &PaneKey) -> bool {
         if self.ctrl != pressed.ctrl || self.alt != pressed.alt {
             return false;
@@ -338,6 +342,15 @@ mod tests {
         assert!(leave.is_pressed_as(&ctrl('4')));
         assert!(leave.is_pressed_as(&ctrl('\\')));
         assert!(!leave.is_pressed_as(&ctrl('5')));
+    }
+
+    /// The `]`, `^` and `_` leave keys are pressed as Ctrl+5, Ctrl+6 and Ctrl+7.
+    #[test]
+    fn the_other_punctuation_leave_keys_are_pressed_as_their_digits() {
+        for (leave, digit) in [("ctrl+]", '5'), ("ctrl+^", '6'), ("ctrl+_", '7')] {
+            let leave = PaneKey::leave_key(leave).unwrap();
+            assert!(leave.is_pressed_as(&ctrl(digit)), "{}", leave.label());
+        }
     }
 
     /// A key with neither Ctrl nor Alt would be typed into the agent.

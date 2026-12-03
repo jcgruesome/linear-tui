@@ -34,8 +34,10 @@ pub use instance::*;
 pub use issue::*;
 pub use note::*;
 pub use page::*;
-// Nothing outside the entity names the pane's types yet.
-#[allow(unused_imports)]
+#[expect(
+    unused_imports,
+    reason = "nothing outside the entity names the pane's types yet"
+)]
 pub use pane::*;
 pub use preset::*;
 pub use project::*;

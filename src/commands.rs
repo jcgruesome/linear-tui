@@ -165,7 +165,7 @@ async fn running_hosted(organization: Option<String>) -> Result<Vec<AgentLink>> 
     };
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     let hosted: Vec<Hosted> = Vec::new();
-    Ok(crate::core::usecase::agent::hosted_rows(&hosted, organization.as_deref()).links)
+    Ok(agent::hosted_rows(&hosted, organization.as_deref()).links)
 }
 
 /// Linear, through the client the TUI uses and its request code.
