@@ -7,7 +7,7 @@ use crate::interface::tui::fuzzy;
 
 impl App {
     /// Show `popup` with its cursor on row `index` and an empty query.
-    fn show_popup(&mut self, popup: Popup, index: usize) {
+    pub(super) fn show_popup(&mut self, popup: Popup, index: usize) {
         self.view.popup = popup;
         self.view.popup_index = index;
         self.view.popup_query.clear();
@@ -224,6 +224,7 @@ impl App {
                     self.apply_comment_pick(action, index);
                 }
             }
+            Popup::SettingChoice(_) => self.apply_setting_choice(),
             // The palette's entries come from the binding table; the
             // `palette` module runs them.
             Popup::Palette | Popup::None => {}
@@ -400,6 +401,11 @@ impl App {
                     format!("{author} {}", c.body)
                 })
                 .collect(),
+            Popup::SettingChoice(_) => self
+                .setting_choices()
+                .iter()
+                .map(|choice| choice.to_string())
+                .collect(),
             Popup::Palette | Popup::None => Vec::new(),
         }
     }
@@ -422,7 +428,7 @@ impl App {
     }
 
     /// The highlighted row, as an index into the popup's full list.
-    fn popup_choice(&self) -> Option<usize> {
+    pub(super) fn popup_choice(&self) -> Option<usize> {
         self.popup_rows().get(self.view.popup_index).copied()
     }
 
@@ -436,7 +442,7 @@ impl App {
     }
 
     /// Close the popup, handing back what it was open for.
-    fn take_popup(&mut self) -> Popup {
+    pub(super) fn take_popup(&mut self) -> Popup {
         self.view.popup_from_palette = false;
         std::mem::replace(&mut self.view.popup, Popup::None)
     }

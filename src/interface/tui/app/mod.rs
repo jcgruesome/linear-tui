@@ -21,6 +21,7 @@ mod outbox;
 mod palette;
 mod popups;
 mod restore;
+mod settings;
 mod sidebar;
 mod snapshot;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use input::*;
 pub use lists::*;
 pub use navigation::*;
 pub use outbox::*;
+pub use settings::SettingsAsk;
 pub use sidebar::*;
 pub use view::*;
 
@@ -130,6 +132,9 @@ pub enum Screen {
     CycleDetail,
     /// The index of saved views.
     ViewList,
+    /// linear-tui's own settings (`g s`). It is never recorded: a snapshot
+    /// taken on it records the screen it was opened from.
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +149,8 @@ pub enum InputMode {
     Title,
     /// Rewriting an issue's description, where there is no `$EDITOR`.
     Description,
+    /// Typing a setting's new value on the settings screen.
+    Setting,
 }
 
 /// The open popup, and what it acts on.
@@ -168,6 +175,8 @@ pub enum Popup {
     AssigneeChange(IssueId),
     /// Pick one of the open issue's comments to reply to, edit, or delete.
     CommentPick(CommentAction),
+    /// Pick one of a setting's choices.
+    SettingChoice(Key),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,10 +225,87 @@ pub struct App {
     /// opens a new one there, since nothing loaded here belongs to it.
     pub switch_to: Option<OrganizationId>,
 
-    // Settings
+    /// The directory linear-tui runs in, which config.toml can give its own
+    /// team and commands. `None` until the main loop says where that is.
+    pub directory: Option<Directory>,
+    /// linear-tui's settings, as config.toml held them when last read or
+    /// written.
+    pub settings: Settings,
+    /// Whether a settings request (a read or a write) is under way. At
+    /// most one is, so each change is judged against what the one before
+    /// it left.
+    pub settings_busy: bool,
+    /// What was asked of the settings while a request was under way, in
+    /// the order asked; each is done once the answer before it has come.
+    pub settings_held: std::collections::VecDeque<SettingsAsk>,
+    /// config.toml's path as the settings screen shows it, the home
+    /// directory written as `~`. `None` until the main loop says.
+    pub config_file: Option<String>,
+    /// The path this directory's settings are filed under in config.toml:
+    /// as the file spells it when it has an entry here, else the repository
+    /// from `~`. `None` while the directory is not known.
+    pub settings_directory: Option<String>,
+
+    // Taken from the config by `apply_config`.
     pub theme: Theme,
     pub items_per_page: u32,
     default_team: Option<String>,
+    /// What the config said when last applied, so a saved setting changes
+    /// only what changed in the file. `None` before the first time.
+    applied: Option<Applied>,
+}
+
+/// What the app takes from the config, as one reading of it said.
+#[derive(Debug, Clone, PartialEq)]
+struct Applied {
+    theme: Theme,
+    items_per_page: u32,
+    default_team: Option<String>,
+    sidebar: bool,
+    sidebar_width: u16,
+    group_by: GroupBy,
+    handoff: Option<String>,
+    agents_command: Option<String>,
+    show: Option<String>,
+}
+
+impl Applied {
+    /// What `config` says for linear-tui running in `directory`. The
+    /// directory's own team and commands win over the general ones; with no
+    /// directory known there are no commands.
+    fn read(config: &Config, directory: Option<&Directory>) -> Self {
+        let (team, handoff, agents_command, show) = match directory {
+            Some(Directory { workspace, cwd }) => (
+                config
+                    .workspace(workspace, cwd)
+                    .and_then(|entry| entry.team.clone()),
+                config.handoff_command(workspace, cwd).map(String::from),
+                config.agents_command(workspace, cwd).map(String::from),
+                config.show_command(workspace, cwd).map(String::from),
+            ),
+            None => (None, None, None, None),
+        };
+        Self {
+            theme: Theme::from_name(config.ui.theme),
+            items_per_page: config.ui.items_per_page,
+            default_team: team.or_else(|| config.ui.default_team.clone()),
+            sidebar: config.ui.sidebar,
+            sidebar_width: config.ui.sidebar_width,
+            group_by: GroupBy::from_config(config.ui.group_by),
+            handoff,
+            agents_command,
+            show,
+        }
+    }
+}
+
+/// Where linear-tui runs: the repository and the directory it was started
+/// in, the more specific of which config.toml's `[workspaces]` entry is
+/// looked up by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Directory {
+    pub workspace: std::path::PathBuf,
+    pub cwd: std::path::PathBuf,
 }
 
 impl App {
@@ -227,7 +313,7 @@ impl App {
         let mut app = Self {
             store: Store::default(),
             nav: Navigation::default(),
-            view: ViewState::new(config),
+            view: ViewState::new(),
             frame: FrameState::default(),
             outbox: Outbox::default(),
             should_quit: false,
@@ -242,10 +328,19 @@ impl App {
             restore: None,
             workspaces: Vec::new(),
             switch_to: None,
-            theme: Theme::from_name(config.ui.theme),
-            items_per_page: config.ui.items_per_page,
-            default_team: config.ui.default_team.clone(),
+            directory: None,
+            settings: Settings::default(),
+            settings_busy: false,
+            settings_held: Default::default(),
+            config_file: None,
+            settings_directory: None,
+            // Set by `apply_config` below.
+            theme: Theme::from_name(Default::default()),
+            items_per_page: 0,
+            default_team: None,
+            applied: None,
         };
+        app.apply_config(config);
         // The config loaded, but not as written. The popup goes on any key,
         // and unlike the status line it outlasts the first page arriving.
         if !config.warnings.is_empty() {
@@ -259,6 +354,59 @@ impl App {
         app.request(views);
         app.request(usecase::favorite::load());
         app
+    }
+
+    /// Take on what `config` says: the theme, the page size, the team to
+    /// open on, the sidebar and its width, how lists are grouped, and the
+    /// hand-off, agents, and show commands for the directory (see
+    /// [`Applied::read`]), and where the settings screen files this
+    /// directory's settings. The one place config reaches the app: `new` calls
+    /// it, the main loop again once it has said where linear-tui runs, and
+    /// again once a setting is saved.
+    ///
+    /// The first time, everything is taken. After that, only what differs
+    /// from the config last applied: a choice made on screen this session
+    /// (the sidebar hidden, another grouping) stays unless that very setting
+    /// changed in the file. A new page size applies to the next page
+    /// fetched; the lists on screen are not fetched again.
+    pub fn apply_config(&mut self, config: &Config) {
+        self.settings_directory = self
+            .directory
+            .as_ref()
+            .map(|d| config.settings_key(&d.workspace, &d.cwd));
+        let next = Applied::read(config, self.directory.as_ref());
+        let last = self.applied.replace(next.clone());
+        // Whether a setting is taken: the first time, or when it changed.
+        let take = |same: fn(&Applied, &Applied) -> bool| {
+            last.as_ref().is_none_or(|last| !same(last, &next))
+        };
+        if take(|a, b| a.theme == b.theme) {
+            self.theme = next.theme;
+        }
+        if take(|a, b| a.items_per_page == b.items_per_page) {
+            self.items_per_page = next.items_per_page;
+        }
+        if take(|a, b| a.default_team == b.default_team) {
+            self.default_team = next.default_team.clone();
+        }
+        if take(|a, b| a.sidebar == b.sidebar) {
+            self.view.sidebar.visible = next.sidebar;
+        }
+        if take(|a, b| a.sidebar_width == b.sidebar_width) {
+            self.view.sidebar.width = next.sidebar_width;
+        }
+        if take(|a, b| a.group_by == b.group_by) {
+            self.view.group_by = next.group_by;
+        }
+        if take(|a, b| a.handoff == b.handoff) {
+            self.handoff = next.handoff.clone();
+        }
+        if take(|a, b| a.agents_command == b.agents_command) {
+            self.agents_command = next.agents_command.clone();
+        }
+        if take(|a, b| a.show == b.show) {
+            self.show = next.show.clone();
+        }
     }
 
     /// Send what a use case asked for, or say why it declined. True when it ran.

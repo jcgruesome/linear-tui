@@ -86,6 +86,9 @@ impl App {
 
     /// Where the user is, in words: `Engineering › Issues › ENG-42`.
     pub fn view_label(&self) -> String {
+        if self.nav.screen == Screen::Settings {
+            return "Settings".to_string();
+        }
         let team = |index: usize| {
             self.store
                 .teams

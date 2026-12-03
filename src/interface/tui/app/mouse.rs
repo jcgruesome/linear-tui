@@ -104,7 +104,7 @@ impl App {
                 }
                 self.open_selected();
             }
-            Screen::IssueDetail => {}
+            Screen::IssueDetail | Screen::Settings => {}
         }
     }
 

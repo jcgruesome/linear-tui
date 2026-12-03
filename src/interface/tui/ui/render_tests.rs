@@ -504,3 +504,64 @@ fn a_status_ends_at_the_next_key_and_never_hides_a_chord() {
     app.set_status("still here");
     assert!(!screen_text(&render(&mut app, 120, 30)).contains("still here"));
 }
+
+/// The settings screen with this directory known and config.toml's path.
+fn settings_app() -> App {
+    let mut app = app();
+    app.directory = Some(crate::interface::tui::app::Directory {
+        workspace: "/r".into(),
+        cwd: "/r".into(),
+    });
+    app.apply_config(&Config::default());
+    app.config_file = Some("~/.config/linear-tui/config.toml".into());
+    app.open_settings();
+    app.outbox.requests.clear();
+    app
+}
+
+#[test]
+fn the_settings_screen_shows_sections_rows_and_help() {
+    let mut app = settings_app();
+    let text = screen_text(&render(&mut app, 80, 24));
+    for expected in [
+        "General",
+        "Appearance",
+        "Agents",
+        "This directory",
+        "Issues per page",
+        "50",
+        "(default)",
+        "(none)",
+        "The team linear-tui opens on",
+        "~/.config/linear-tui/config.toml",
+        "\u{2191}\u{2193} move",
+        "enter change",
+        "x unset",
+        "tab section",
+        "esc back",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    // Credentials never show.
+    assert!(!text.contains("auth"), "{text}");
+}
+
+#[test]
+fn the_settings_screen_fits_a_narrow_terminal() {
+    let mut app = settings_app();
+    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
+    app.settings = crate::core::entity::Settings {
+        values: [(
+            crate::core::entity::Key::parse("agent.handoff").unwrap(),
+            crate::core::entity::Value::Text(long.into()),
+        )]
+        .into(),
+        revision: 1,
+    };
+    app.next_settings_section(2);
+    let lines = render(&mut app, 60, 16);
+    let text = screen_text(&lines);
+    assert!(text.contains("Hand-off command"), "{text}");
+    assert!(text.contains('\u{2026}'), "no ellipsis in\n{text}");
+    assert!(!text.contains("--flags"), "{text}");
+}

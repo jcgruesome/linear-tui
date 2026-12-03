@@ -1,0 +1,323 @@
+//! The settings linear-tui understands, and the values a config file sets.
+//!
+//! Pure description: where each setting lives in `config.toml`, what kind of
+//! value it takes, its default, and the words a person sees beside it. Reading
+//! and writing the file belongs to the outer layers.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key(pub Vec<String>);
+
+impl Key {
+    /// Dotted text, a segment in double quotes when it holds a dot or a slash.
+    pub fn parse(text: &str) -> Option<Key> {
+        let mut segments = Vec::new();
+        let mut chars = text.chars().peekable();
+        loop {
+            let mut segment = String::new();
+            if chars.peek() == Some(&'"') {
+                chars.next();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        c => segment.push(c),
+                    }
+                }
+                if !matches!(chars.peek(), None | Some('.')) {
+                    return None;
+                }
+            } else {
+                while let Some(&c) = chars.peek() {
+                    if c == '.' {
+                        break;
+                    }
+                    if c == '"' {
+                        return None;
+                    }
+                    segment.push(c);
+                    chars.next();
+                }
+            }
+            if segment.is_empty() {
+                return None;
+            }
+            segments.push(segment);
+            if chars.next().is_none() {
+                return Some(Key(segments));
+            }
+        }
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, segment) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(".")?;
+            }
+            if segment.contains(['.', '/']) {
+                write!(f, "\"{segment}\"")?;
+            } else {
+                f.write_str(segment)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Number { min: i64, max: i64 },
+    Switch,
+    Choice(&'static [&'static str]),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Number(i64),
+    Switch(bool),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Number(number) => write!(f, "{number}"),
+            Self::Switch(true) => f.write_str("on"),
+            Self::Switch(false) => f.write_str("off"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Appearance,
+    Agents,
+    Directory,
+}
+
+/// One setting linear-tui understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Definition {
+    /// "*" stands for a directory's path.
+    pub path: &'static [&'static str],
+    pub kind: Kind,
+    /// As typed; `None` means "not set".
+    pub default: Option<&'static str>,
+    pub section: Section,
+    /// The row's name on screen.
+    pub label: &'static str,
+    /// One or two sentences for the line below the row.
+    pub help: &'static str,
+}
+
+pub const DEFINITIONS: &[Definition] = &[
+    Definition {
+        path: &["ui", "default_team"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::General,
+        label: "Default team",
+        help: "The team linear-tui opens on, by name or key. Leave it unset to open on the first team.",
+    },
+    Definition {
+        path: &["ui", "items_per_page"],
+        kind: Kind::Number { min: 1, max: 250 },
+        default: Some("50"),
+        section: Section::General,
+        label: "Issues per page",
+        help: "How many issues a list loads at a time. Linear allows at most 250.",
+    },
+    Definition {
+        path: &["ui", "group_by"],
+        kind: Kind::Choice(&["status", "assignee", "priority", "project", "none"]),
+        default: Some("status"),
+        section: Section::General,
+        label: "Group issues by",
+        help: "How a list groups its issues when it opens. Choose none for one flat list.",
+    },
+    Definition {
+        path: &["ui", "theme"],
+        kind: Kind::Choice(&["default", "light", "ocean"]),
+        default: Some("default"),
+        section: Section::Appearance,
+        label: "Theme",
+        help: "The colors linear-tui draws with. Default is for dark terminals, light for bright ones.",
+    },
+    Definition {
+        path: &["ui", "sidebar"],
+        kind: Kind::Switch,
+        default: Some("on"),
+        section: Section::Appearance,
+        label: "Sidebar",
+        help: "Show the navigation sidebar. It hides itself on a narrow terminal either way.",
+    },
+    Definition {
+        path: &["ui", "sidebar_width"],
+        kind: Kind::Number { min: 18, max: 48 },
+        default: Some("26"),
+        section: Section::Appearance,
+        label: "Sidebar width",
+        help: "How many columns the sidebar takes, from 18 to 48.",
+    },
+    Definition {
+        path: &["agent", "control"],
+        kind: Kind::Switch,
+        default: Some("on"),
+        section: Section::Agents,
+        label: "Let agents control this app",
+        help: "Whether a coding agent can read and drive a running linear-tui with `linear-tui tui`. Takes effect the next time linear-tui starts.",
+    },
+    Definition {
+        path: &["agent", "handoff"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Hand-off command",
+        help: "The shell command that starts a coding agent on an issue. Unset, there is no hand-off.",
+    },
+    Definition {
+        path: &["agent", "agents"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "List-agents command",
+        help: "The shell command that prints the agents at work, as JSON. It is how linear-tui knows which issues have an agent.",
+    },
+    Definition {
+        path: &["agent", "show"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Show-agent command",
+        help: "The shell command that brings an agent beside linear-tui, or sends it back.",
+    },
+    Definition {
+        path: &["workspaces", "*", "team"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Team",
+        help: "The team to open on in this directory, by name or key. It wins over the view linear-tui remembers here.",
+    },
+    Definition {
+        path: &["workspaces", "*", "handoff"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Hand-off command",
+        help: "The hand-off command for this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "agents"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "List-agents command",
+        help: "The command that lists the agents for this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "show"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Show-agent command",
+        help: "The command that shows an agent for this directory, used in place of the one under Agents.",
+    },
+];
+
+/// The definition of the setting `key` names, if linear-tui has one. A
+/// directory's settings are defined for any path.
+pub fn definition(key: &Key) -> Option<&'static Definition> {
+    DEFINITIONS.iter().find(|definition| {
+        definition.path.len() == key.0.len()
+            && definition
+                .path
+                .iter()
+                .zip(&key.0)
+                .all(|(wanted, segment)| *wanted == "*" || wanted == segment)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    File,
+    Default,
+}
+
+/// The settings as read from config.toml, and which reading this is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    /// Only what the file sets.
+    pub values: BTreeMap<Key, Value>,
+    /// Changes when the file does.
+    pub revision: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_its_dotted_path() {
+        let key = Key::parse("ui.theme").unwrap();
+        assert_eq!(key.0, ["ui", "theme"]);
+        assert_eq!(key.to_string(), "ui.theme");
+    }
+
+    #[test]
+    fn a_quoted_segment_may_hold_dots_and_slashes() {
+        let key = Key::parse(r#"workspaces."~/dev/my.app".team"#).unwrap();
+        assert_eq!(key.0, ["workspaces", "~/dev/my.app", "team"]);
+        assert_eq!(key.to_string(), r#"workspaces."~/dev/my.app".team"#);
+    }
+
+    #[test]
+    fn a_malformed_key_is_no_key() {
+        for text in [
+            "",
+            ".",
+            "ui.",
+            r#"workspaces."open"#,
+            "ui..theme",
+            r#"ui."theme"x"#,
+            r#"ui.th"eme"#,
+            r#"workspaces."".team"#,
+        ] {
+            assert_eq!(Key::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_directorys_settings_are_defined_for_any_path() {
+        let key = Key::parse(r#"workspaces."/r".team"#).unwrap();
+        assert_eq!(definition(&key).unwrap().section, Section::Directory);
+        assert!(definition(&Key::parse("auth.api_key").unwrap()).is_none());
+        assert!(definition(&Key::parse("ui.theem").unwrap()).is_none());
+    }
+
+    #[test]
+    fn every_default_satisfies_its_own_kind() {
+        for definition in DEFINITIONS {
+            let Some(default) = definition.default else {
+                continue;
+            };
+            let name = definition.path.join(".");
+            match definition.kind {
+                Kind::Text => {}
+                Kind::Number { min, max } => {
+                    let number: i64 = default.parse().unwrap_or_else(|_| panic!("{name}"));
+                    assert!((min..=max).contains(&number), "{name}");
+                }
+                Kind::Choice(choices) => assert!(choices.contains(&default), "{name}"),
+                Kind::Switch => assert!(["on", "off"].contains(&default), "{name}"),
+            }
+        }
+    }
+}

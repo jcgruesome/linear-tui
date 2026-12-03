@@ -7,9 +7,8 @@ use super::{
     CommentTarget, Input, InputMode, IssueList, IssueLists, NewIssueForm, PerSource, Popup,
     ViewKind,
 };
-use crate::config::Config;
 use crate::core::entity::Issue;
-use crate::core::entity::{FavoriteId, IssueId};
+use crate::core::entity::{FavoriteId, IssueId, Key};
 use crate::interface::tui::grouping::GroupBy;
 
 #[derive(Debug)]
@@ -51,6 +50,17 @@ pub struct ViewState {
     /// The note being typed, and the issue it is about.
     pub note: Input,
     pub note_about: Option<crate::core::entity::Subject>,
+    /// The settings screen's section, by its position on the left.
+    pub settings_section: usize,
+    /// The settings screen's row, counted within its section.
+    pub settings_row: usize,
+    /// A setting's new value being typed.
+    pub setting: Input,
+    /// The setting being typed, held by key: a fresh reading of the file
+    /// can land while the field is open.
+    pub setting_key: Option<Key>,
+    /// Why the typed value was refused; the field stays open with it.
+    pub setting_error: Option<String>,
     /// Draft issue, present only while the create form is open.
     pub new_issue: Option<NewIssueForm>,
     /// First key of a pending multi-key chord (Linear's `g …` sequences).
@@ -95,7 +105,9 @@ pub struct Sidebar {
 }
 
 impl ViewState {
-    pub fn new(config: &Config) -> Self {
+    /// A fresh view. The grouping and the sidebar's shape come from the
+    /// config: `App::apply_config` sets them.
+    pub fn new() -> Self {
         Self {
             input_mode: InputMode::Normal,
             popup: Popup::None,
@@ -103,7 +115,7 @@ impl ViewState {
             popup_query: Input::default(),
             popup_from_palette: false,
             lists: PerSource::from_fn(IssueList::new),
-            group_by: GroupBy::from_config(config.ui.group_by),
+            group_by: GroupBy::from_config(Default::default()),
             collapsed_groups: HashSet::new(),
             view_kind: ViewKind::default(),
             selected_view_index: 0,
@@ -111,8 +123,8 @@ impl ViewState {
             selected_project_index: 0,
             selected_cycle_index: 0,
             sidebar: Sidebar {
-                visible: config.ui.sidebar,
-                width: config.ui.sidebar_width,
+                visible: true,
+                width: 0,
                 focus: false,
                 index: 0,
                 collapsed_folders: HashSet::new(),
@@ -126,6 +138,11 @@ impl ViewState {
             editing: None,
             note: Input::default(),
             note_about: None,
+            settings_section: 0,
+            settings_row: 0,
+            setting: Input::default(),
+            setting_key: None,
+            setting_error: None,
             new_issue: None,
             pending_chord: None,
             show_help: false,

@@ -136,7 +136,8 @@ signed in to.
 **screen** is one of `issue_list`, `issue_detail`, `project_list`,
 `project_detail`, `cycle_list`, `cycle_detail`, `view_list`. The screens form
 the path back: an `issue_detail` over a `project` goes back to that project's
-page, which goes back to the destination's list.
+page, which goes back to the destination's list. The settings screen is never
+recorded: a snapshot taken on it records the screen it was opened from.
 
 **list settings**: `{ "source", "preset", "status"?, "priority"?, "selected"? }`.
 `source` is which list: `team`, `my`, `view`, `project`, or `cycle`. `preset`

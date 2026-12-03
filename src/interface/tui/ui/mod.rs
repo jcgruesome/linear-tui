@@ -9,6 +9,7 @@ pub mod palette;
 pub mod popup;
 pub mod project_detail;
 pub mod project_list;
+pub mod settings;
 pub mod sidebar;
 pub mod view_list;
 pub mod widgets;
@@ -209,6 +210,7 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
         Screen::IssueDetail => issue_detail::draw(f, app, &mut cache.detail_markdown, content),
         Screen::ProjectDetail => project_detail::draw(f, app, content),
         Screen::CycleDetail => cycle_detail::draw(f, app, content),
+        Screen::Settings => settings::draw(f, app, content),
     }
 
     draw_status_bar(f, app, rows[3]);
@@ -254,6 +256,8 @@ fn draw_breadcrumb(f: &mut Frame, app: &App, area: Rect) {
         .unwrap_or_else(|| "No team".into());
     let mut crumbs: Vec<Span> = vec![Span::raw(" ")];
     match app.nav.dest {
+        // The settings belong to no destination.
+        _ if app.nav.screen == Screen::Settings => crumbs.push(strong("Settings".into())),
         Nav::MyIssues => crumbs.push(strong("My Issues".into())),
         Nav::Views => crumbs.push(strong("Views".into())),
         // The page itself (project, cycle, issue) is added below.

@@ -46,10 +46,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{AgentLink, Instance, Organization};
+use crate::core::entity::{AgentLink, Instance, Organization, Settings};
+use crate::core::usecase::settings::Change;
 
 mod args;
 mod browse;
+mod config;
 mod context;
 mod headless;
 mod issue;
@@ -94,6 +96,19 @@ pub trait Host {
     /// The coding agents known to work on issues: herdr's, inside herdr;
     /// none anywhere else.
     fn agents(&self) -> Vec<AgentLink>;
+
+    /// linear-tui's settings, as config.toml has them now.
+    fn settings(&self) -> Result<Settings>;
+
+    /// Write one change to config.toml.
+    fn write_setting(&self, change: &Change) -> Result<Settings>;
+
+    /// The key `directory`'s settings are filed under in config.toml, as
+    /// the Settings screen files them: the spelling the file already has
+    /// for that directory, else from `~` under the home directory, else
+    /// the absolute path. `~` and a relative path (`.`) are resolved first,
+    /// against the home and the current directory.
+    fn settings_directory(&self, directory: &str) -> Result<String>;
 }
 
 pub const USAGE: &str = "\
@@ -167,6 +182,13 @@ For agents and scripts (Markdown by default, --json for JSON):
   linear-tui tui run <title>     Run a command palette entry by its title
   linear-tui tui open <ID>       Open an issue in it
   linear-tui tui quit            Quit it
+  linear-tui config list [--directory <path>]
+                                 Every setting, its value, and where the value is from
+  linear-tui config get <key>    One setting's value alone
+  linear-tui config set <key> <value>
+                                 Change a setting in config.toml
+  linear-tui config unset <key>  Remove it from config.toml, so its default applies
+                                 Each of these takes --json too
   linear-tui paths [--json]      Where the config and the state (view snapshots) live
 
 <ID> is an identifier (ENG-123) or an issue URL. A <body> or <text> of `-`
@@ -192,6 +214,10 @@ pub async fn handle_subcommand(args: &[String], host: &impl Host) -> Result<()> 
                 _ => browse::favorites(rest, &linear).await?,
             };
             println!("{}", out.trim_end());
+            Ok(())
+        }
+        "config" => {
+            println!("{}", config::run(&args[1..], host)?.trim_end());
             Ok(())
         }
         "paths" => paths::run(&args[1..], host),

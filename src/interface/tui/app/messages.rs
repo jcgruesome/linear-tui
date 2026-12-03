@@ -234,6 +234,21 @@ impl App {
                     )),
                 }
             }
+            // The main loop reads the file back and applies it.
+            Message::SettingsChanged(settings) => {
+                self.settings = settings;
+                self.set_status("Saved");
+                self.settings_answered();
+            }
+            // Read again on request; the main loop applies it too.
+            Message::SettingsRead(settings) => {
+                self.settings = settings;
+                self.settings_answered();
+            }
+            Message::SettingsRefused(reason) => {
+                self.set_error(reason);
+                self.settings_answered();
+            }
             Message::Mutated(what) => {
                 self.set_status(what);
                 // A posted comment clears the cached thread; pull it back in.

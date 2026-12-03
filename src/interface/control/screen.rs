@@ -113,6 +113,7 @@ fn focus(app: &App, ctx: keys::Ctx) -> String {
         InputMode::Note => "note field",
         InputMode::Title => "title field",
         InputMode::Description => "description field",
+        InputMode::Setting => "setting field",
         InputMode::NewIssue => match ctx {
             keys::Ctx::IssueDescription => "new issue: description",
             keys::Ctx::IssuePriority => "new issue: priority",
@@ -152,6 +153,7 @@ fn overlay(app: &App) -> Option<String> {
         Popup::PriorityChange(_) => picker("priority"),
         Popup::AssigneeChange(_) => picker("assignee"),
         Popup::CommentPick(action) => picker(&action.title().to_lowercase()),
+        Popup::SettingChoice(key) => picker(&key.to_string()),
     })
 }
 
@@ -274,6 +276,17 @@ mod tests {
             super::report(&app, Vec::new(), (80, 24), Vec::new()).focus,
             "comment field"
         );
+    }
+
+    #[test]
+    fn the_settings_screen_is_reported_as_settings() {
+        let mut app = app();
+        app.open_settings();
+        let report = report(&app, vec!["Theme".into()], (80, 24), Vec::new());
+        assert_eq!(report.showing, "Settings");
+        assert_eq!(report.focus, "settings");
+        assert_eq!(report.issue, None);
+        assert!(report.keys.iter().any(|k| k.does == "unset"));
     }
 
     #[test]
