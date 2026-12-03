@@ -1803,3 +1803,44 @@ fn the_directorys_own_settings_win_over_the_general_ones() {
     assert_eq!(app.agents_command.as_deref(), Some("list-here"));
     assert_eq!(app.show.as_deref(), Some("dock"));
 }
+
+/// A saved setting changes only what changed in the file: the sidebar hidden
+/// and the grouping picked this session stay as they are.
+#[test]
+fn a_saved_setting_leaves_this_sessions_other_choices_alone() {
+    let mut app = app_with(Vec::new());
+    app.toggle_sidebar();
+    app.set_group_by(GroupBy::Priority);
+
+    app.apply_config(&Config::parse("[ui]\ntheme = \"light\"\n").unwrap());
+
+    assert_eq!(app.theme, Theme::from_name(crate::config::ThemeName::Light));
+    assert!(!app.view.sidebar.visible);
+    assert_eq!(app.view.group_by, GroupBy::Priority);
+}
+
+/// A saved grouping replaces the one picked this session.
+#[test]
+fn a_saved_grouping_replaces_this_sessions_grouping() {
+    let mut app = app_with(Vec::new());
+    app.set_group_by(GroupBy::Priority);
+
+    app.apply_config(&Config::parse("[ui]\ngroup_by = \"assignee\"\n").unwrap());
+
+    assert_eq!(app.view.group_by, GroupBy::Assignee);
+}
+
+/// A saved sidebar setting replaces the sidebar shown or hidden this session.
+#[test]
+fn a_saved_sidebar_setting_replaces_this_sessions_sidebar() {
+    let mut app = app_with(Vec::new());
+    assert!(app.view.sidebar.visible);
+
+    app.apply_config(&Config::parse("[ui]\nsidebar = false\n").unwrap());
+    assert!(!app.view.sidebar.visible);
+
+    // Shown again with its key, it stays shown while another setting is saved.
+    app.toggle_sidebar();
+    app.apply_config(&Config::parse("[ui]\nsidebar = false\ntheme = \"ocean\"\n").unwrap());
+    assert!(app.view.sidebar.visible);
+}
