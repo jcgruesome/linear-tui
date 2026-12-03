@@ -464,19 +464,23 @@ pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -
 }
 
 /// `text` with one key set or removed, everything else as it was.
-/// Tables on the way to the key are created when missing; a table left
-/// empty by a removal is removed too.
+/// Tables on the way to the key are created when missing.
 ///
 /// A replaced value keeps the spacing and the comment that followed the old
 /// one. A key whose way runs through something other than a table is
 /// refused, and so is replacing a table with a value.
+///
+/// A removal never deletes a comment. The comment above a removed key moves
+/// to what follows it: the next key of its table, else the end of the
+/// table. A table the removal left empty is removed too, unless a comment
+/// belongs to it: above or beside its header, or between its header and the
+/// next one (or the end of the file). That table keeps its empty header.
 pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Result<String> {
     let (name, tables) = path.split_last().context("An empty key names no setting")?;
     let mut document: toml_edit::DocumentMut = text.parse().context("Failed to parse config")?;
-    let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
     match value {
-        Some(value) => set_key(root, tables, name, value)?,
-        None => remove_key(root, tables, name)?,
+        Some(value) => set_key(document.as_table_mut(), tables, name, value)?,
+        None => remove_key(&mut document, tables, name)?,
     }
     Ok(document.to_string())
 }
@@ -517,35 +521,300 @@ fn set_key(
     Ok(())
 }
 
-/// Remove `name` from the table `tables` leads to, then every table on the
-/// way that the removal left empty, innermost first.
-fn remove_key(root: &mut dyn toml_edit::TableLike, tables: &[String], name: &str) -> Result<()> {
+/// Remove `name` from the table `tables` leads to, keeping the comment
+/// above it, then every table on the way that the removal left empty and no
+/// comment belongs to, innermost first.
+fn remove_key(document: &mut toml_edit::DocumentMut, tables: &[String], name: &str) -> Result<()> {
+    let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
     let Some(table) = table_at(root, tables)? else {
         return Ok(());
     };
-    match table.get(name) {
+    let above = match table.get(name) {
         None => return Ok(()),
         Some(toml_edit::Item::Value(_)) => {
-            table.remove(name);
+            let key = table.key(name).context("a key without its name")?;
+            Some(raw_text(key.leaf_decor().prefix())?.to_string()).filter(|text| text.contains('#'))
         }
         Some(_) => anyhow::bail!(
             "`{}` in config.toml is a table, not a value",
             dotted(tables, name)
         ),
+    };
+    if let Some(comment) = above {
+        keep_comment_of(document, tables, name, &comment)?;
     }
+    let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+    table_at(root, tables)?
+        .context("the key's table vanished")?
+        .remove(name);
     for depth in (1..=tables.len()).rev() {
         let (parent, child) = (&tables[..depth - 1], &tables[depth - 1]);
-        let parent = table_at(root, parent)?.context("a table on the way vanished")?;
-        let empty = parent
+        let root = document.as_table() as &dyn toml_edit::TableLike;
+        let table = table_ref(root, parent).context("a table on the way vanished")?;
+        let empty = table
             .get(child)
             .and_then(toml_edit::Item::as_table_like)
             .is_some_and(|t| t.is_empty());
-        if !empty {
+        if !empty || has_comment(document, parent, child)? {
             break;
         }
-        parent.remove(child);
+        let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+        table_at(root, parent)?
+            .context("a table on the way vanished")?
+            .remove(child);
     }
     Ok(())
+}
+
+/// Move `comment`, the text above the key `name` that is about to be
+/// removed, to what follows the key: the next key printed under the same
+/// header, else the end of that header's table (before the next header, or
+/// at the end of the file).
+fn keep_comment_of(
+    document: &mut toml_edit::DocumentMut,
+    tables: &[String],
+    name: &str,
+    comment: &str,
+) -> Result<()> {
+    let section = header_depth(document, tables);
+    // Every table down to the header is a `Table`: an inline table holds
+    // no table that prints a header.
+    let header = header_ref(document.as_table(), &steps(&tables[..section]))
+        .context("the key's header vanished")?;
+    let own: Vec<&str> = tables[section..]
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .collect();
+    let printed = header.get_values();
+    let at = printed
+        .iter()
+        .position(|(path, _)| path.iter().map(|key| key.get()).eq(own.iter().copied()))
+        .context("the key is not printed under its header")?;
+    let next: Option<Vec<String>> = printed
+        .get(at + 1)
+        .map(|(path, _)| path.iter().map(|key| key.get().to_string()).collect());
+    match next {
+        Some(next) => {
+            let (last, on_the_way) = next.split_last().context("a key without its name")?;
+            let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+            let mut path = tables[..section].to_vec();
+            path.extend(on_the_way.iter().cloned());
+            let mut key = table_at(root, &path)?
+                .context("the next key's table vanished")?
+                .key_mut(last)
+                .context("the next key vanished")?;
+            let decor = key.leaf_decor_mut();
+            let old = raw_text(decor.prefix())?.to_string();
+            decor.set_prefix(format!("{comment}{old}"));
+        }
+        None => {
+            let own = headers(document)
+                .into_iter()
+                .position(|(path, _)| is_keys(&path, &tables[..section]))
+                .context("the key's header is not printed")?;
+            match next_header(document, own) {
+                Some(path) => {
+                    let table = header_mut(document.as_table_mut(), &path)
+                        .context("the next header vanished")?;
+                    let decor = table.decor_mut();
+                    let old = match decor.prefix() {
+                        Some(prefix) => raw_text(Some(prefix))?.to_string(),
+                        None => "\n".to_string(),
+                    };
+                    decor.set_prefix(format!("{comment}{old}"));
+                }
+                None => {
+                    let old = raw_text(Some(document.trailing()))?.to_string();
+                    document.set_trailing(format!("{comment}{old}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a comment belongs to the table `child` of the table `parent`
+/// leads to: in its header's decor, beside its name, or, for a table that
+/// prints a header, between that header and the next one (or the end of
+/// the file).
+fn has_comment(document: &toml_edit::DocumentMut, parent: &[String], child: &str) -> Result<bool> {
+    let table = table_ref(document.as_table(), parent).context("a table on the way vanished")?;
+    let (key, item) = table.get_key_value(child).context("the table vanished")?;
+    let mut texts = vec![
+        raw_text(key.leaf_decor().prefix())?,
+        raw_text(key.leaf_decor().suffix())?,
+        raw_text(key.dotted_decor().prefix())?,
+        raw_text(key.dotted_decor().suffix())?,
+    ];
+    let decor = match item {
+        toml_edit::Item::Table(table) => Some(table.decor()),
+        toml_edit::Item::Value(value) => Some(value.decor()),
+        _ => None,
+    };
+    if let Some(decor) = decor {
+        texts.push(raw_text(decor.prefix())?);
+        texts.push(raw_text(decor.suffix())?);
+    }
+    let mut path = parent.to_vec();
+    path.push(child.to_string());
+    let printed = headers(document);
+    if let Some(own) = printed.iter().position(|(p, _)| is_keys(p, &path)) {
+        texts.push(match next_header(document, own) {
+            Some(next) => {
+                let next =
+                    header_ref(document.as_table(), &next).context("the next header vanished")?;
+                raw_text(next.decor().prefix())?
+            }
+            None => raw_text(Some(document.trailing()))?,
+        });
+    }
+    Ok(texts.iter().any(|text| text.contains('#')))
+}
+
+/// One step from a table to a table under it: its key, and which of an
+/// array of tables (`[[...]]`) when it is one.
+type Step = (String, Option<usize>);
+
+/// Every table of the document in the order it is printed, with whether it
+/// prints a header. Dotted tables are left out: they print no header and
+/// their keys are printed with the table they are under. The order follows
+/// `toml_edit`'s own: by position, a table without one right after the
+/// table before it.
+fn headers(document: &toml_edit::DocumentMut) -> Vec<(Vec<Step>, bool)> {
+    fn visit(
+        table: &toml_edit::Table,
+        path: &mut Vec<Step>,
+        array: bool,
+        last: &mut usize,
+        out: &mut Vec<(usize, Vec<Step>, bool)>,
+    ) {
+        if !table.is_dotted() {
+            if let Some(position) = table.position() {
+                *last = position;
+            }
+            let prints = !path.is_empty()
+                && (array || !(table.is_implicit() && table.get_values().is_empty()));
+            out.push((*last, path.clone(), prints));
+        }
+        for (key, item) in table.iter() {
+            match item {
+                toml_edit::Item::Table(inner) => {
+                    path.push((key.to_string(), None));
+                    visit(inner, path, false, last, out);
+                    path.pop();
+                }
+                toml_edit::Item::ArrayOfTables(array) => {
+                    for (index, inner) in array.iter().enumerate() {
+                        path.push((key.to_string(), Some(index)));
+                        visit(inner, path, true, last, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(
+        document.as_table(),
+        &mut Vec::new(),
+        false,
+        &mut 0,
+        &mut out,
+    );
+    out.sort_by_key(|(position, _, _)| *position);
+    out.into_iter()
+        .map(|(_, path, prints)| (path, prints))
+        .collect()
+}
+
+/// The first table printed after the `own`th of [`headers`] that prints a
+/// header.
+fn next_header(document: &toml_edit::DocumentMut, own: usize) -> Option<Vec<Step>> {
+    headers(document)
+        .into_iter()
+        .skip(own + 1)
+        .find_map(|(path, prints)| prints.then_some(path))
+}
+
+fn is_keys(path: &[Step], keys: &[String]) -> bool {
+    path.len() == keys.len()
+        && path
+            .iter()
+            .zip(keys)
+            .all(|((step, index), key)| index.is_none() && step == key)
+}
+
+fn header_ref<'a>(root: &'a toml_edit::Table, path: &[Step]) -> Option<&'a toml_edit::Table> {
+    path.iter()
+        .try_fold(root, |table, (key, index)| match (table.get(key)?, index) {
+            (toml_edit::Item::Table(inner), None) => Some(inner),
+            (toml_edit::Item::ArrayOfTables(array), Some(index)) => array.get(*index),
+            _ => None,
+        })
+}
+
+fn header_mut<'a>(
+    root: &'a mut toml_edit::Table,
+    path: &[Step],
+) -> Option<&'a mut toml_edit::Table> {
+    path.iter().try_fold(root, |table, (key, index)| {
+        match (table.get_mut(key)?, index) {
+            (toml_edit::Item::Table(inner), None) => Some(inner),
+            (toml_edit::Item::ArrayOfTables(array), Some(index)) => array.get_mut(*index),
+            _ => None,
+        }
+    })
+}
+
+/// How many of `tables` lead to the table whose header the key under them
+/// is printed with: the last one that is not dotted.
+fn header_depth(document: &toml_edit::DocumentMut, tables: &[String]) -> usize {
+    let mut table = document.as_table() as &dyn toml_edit::TableLike;
+    let mut depth = 0;
+    for (at, segment) in tables.iter().enumerate() {
+        match table.get(segment) {
+            Some(toml_edit::Item::Table(inner)) => {
+                if !inner.is_dotted() {
+                    depth = at + 1;
+                }
+                table = inner;
+            }
+            Some(item) => match item.as_table_like() {
+                Some(inner) => table = inner,
+                None => break,
+            },
+            None => break,
+        }
+    }
+    depth
+}
+
+/// `keys` as steps through tables that are no arrays of tables.
+fn steps(keys: &[String]) -> Vec<Step> {
+    keys.iter().map(|key| (key.clone(), None)).collect()
+}
+
+/// The text of a piece of decor; absent decor is printed as nothing.
+fn raw_text(raw: Option<&toml_edit::RawString>) -> Result<&str> {
+    match raw {
+        None => Ok(""),
+        Some(raw) => raw
+            .as_str()
+            .context("config.toml decor still points into the parsed text"),
+    }
+}
+
+/// The table `tables` leads to from `root`, or `None` when one on the way is
+/// missing or is not a table.
+fn table_ref<'a>(
+    root: &'a dyn toml_edit::TableLike,
+    tables: &[String],
+) -> Option<&'a dyn toml_edit::TableLike> {
+    tables
+        .iter()
+        .try_fold(root, |table, segment| table.get(segment)?.as_table_like())
 }
 
 /// The table `tables` leads to from `root`, or `None` when one on the way is
@@ -755,6 +1024,119 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after.trim(), "");
+    }
+
+    /// The lines of `text` that are a comment, trimmed and sorted, so two
+    /// texts can be compared for having lost or gained one.
+    fn comment_lines(text: &str) -> Vec<&str> {
+        let mut lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('#'))
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    fn key(text: &str) -> Vec<String> {
+        text.split('.').map(str::to_string).collect()
+    }
+
+    /// The example `config.toml` in `docs/configuration.md`.
+    fn documented_example() -> &'static str {
+        let doc = include_str!("../docs/configuration.md");
+        let start = doc.find("```toml\n").expect("the example") + "```toml\n".len();
+        let end = start + doc[start..].find("```").expect("the example's end");
+        &doc[start..end]
+    }
+
+    /// An unset never deletes a comment: not the commented-out keys under
+    /// `[agent]`, not the comment above `[workspaces."~/dev/storefront"]`,
+    /// however many keys are taken out and in what order.
+    #[test]
+    fn an_unset_on_the_documented_example_keeps_every_comment() {
+        let example = documented_example();
+        let storefront = || {
+            vec![
+                "workspaces".to_string(),
+                "~/dev/storefront".to_string(),
+                "team".to_string(),
+            ]
+        };
+        let keys = [
+            storefront(),
+            key("agent.control"),
+            key("ui.default_team"),
+            key("ui.items_per_page"),
+            key("ui.theme"),
+            key("ui.sidebar"),
+            key("ui.sidebar_width"),
+            key("ui.group_by"),
+        ];
+        for key in &keys {
+            let after = edit(example, key, None).unwrap();
+            assert_eq!(
+                comment_lines(&after),
+                comment_lines(example),
+                "{}:\n{after}",
+                key.join(".")
+            );
+            Config::parse(&after).unwrap();
+        }
+        let mut text = example.to_string();
+        for key in &keys {
+            text = edit(&text, key, None).unwrap();
+            assert_eq!(comment_lines(&text), comment_lines(example), "{text}");
+        }
+        let after_storefront = edit(example, &storefront(), None).unwrap();
+        assert_eq!(
+            after_storefront,
+            example.replace("team = \"WEB\"\n", ""),
+            "the table, its comment, and the comments under it all stay"
+        );
+    }
+
+    /// Emptying the first table keeps the comment at the top of the file,
+    /// and with it the table's header.
+    #[test]
+    fn unsetting_the_only_key_of_the_first_table_keeps_the_files_top_comment() {
+        let before = "# my linear-tui\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
+        let after = edit(before, &key("auth.api_key"), None).unwrap();
+        assert_eq!(after, before.replace("api_key = \"k\"\n", ""));
+        assert_eq!(comment_lines(&after), comment_lines(before));
+    }
+
+    /// The comment above a removed key moves to what follows it: the next
+    /// key, or the end of the table, which then keeps its header.
+    #[test]
+    fn unsetting_a_key_keeps_the_comment_above_it() {
+        let before = "[ui]\n# the look\ntheme = \"light\"\nsidebar = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\nsidebar = true\n");
+
+        let before =
+            "[ui]\nsidebar = true\n# the look\ntheme = \"light\"\n\n[agent]\ncontrol = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(
+            after,
+            "[ui]\nsidebar = true\n# the look\n\n[agent]\ncontrol = true\n"
+        );
+
+        let before = "[ui]\n# the look\ntheme = \"light\"\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\n");
+        assert_eq!(comment_lines(&after), comment_lines(before));
+
+        // Written with dotted keys, the comment follows the same rule.
+        let before = "[workspaces]\n# here\n\"~/a\".team = \"A\"\n# there\n\"~/b\".team = \"B\"\n";
+        let path = |dir: &str| vec!["workspaces".into(), dir.into(), "team".into()];
+        let after = edit(before, &path("~/a"), None).unwrap();
+        assert_eq!(
+            after,
+            "[workspaces]\n# here\n# there\n\"~/b\".team = \"B\"\n"
+        );
+        let after = edit(&after, &path("~/b"), None).unwrap();
+        assert_eq!(after, "[workspaces]\n# here\n# there\n");
     }
 
     /// Removing a key the file does not hold leaves the file as it was.
