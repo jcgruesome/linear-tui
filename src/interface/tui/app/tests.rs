@@ -2141,7 +2141,7 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
         workspace: repo.clone(),
         cwd: repo.join("src"),
     });
-    let file = format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n");
+    let file = format!("[workspaces.'{spelled}']\nteam = \"WEB\"\n");
     app.apply_config(&Config::parse(&file).unwrap());
     press(&mut app, &chars("gs"));
     press(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab]);

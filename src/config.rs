@@ -1134,7 +1134,9 @@ mod tests {
     /// The example `config.toml` in `docs/configuration.md`.
     fn documented_example() -> &'static str {
         let doc = include_str!("../docs/configuration.md");
-        let start = doc.find("```toml\n").expect("the example") + "```toml\n".len();
+        // The fence's line may end in `\r\n`: Windows checkouts convert it.
+        let fence = doc.find("```toml").expect("the example");
+        let start = fence + doc[fence..].find('\n').expect("the example's first line") + 1;
         let end = start + doc[start..].find("```").expect("the example's end");
         &doc[start..end]
     }
@@ -1246,18 +1248,21 @@ mod tests {
         assert_eq!(config.settings_key(&dir, &dir), tilde);
 
         let spelled = absolute.display().to_string();
-        let config =
-            Config::parse(&format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n")).unwrap();
+        let config = Config::parse(&format!("[workspaces.'{spelled}']\nteam = \"WEB\"\n")).unwrap();
         let dir = directory_named(&tilde, &cwd).unwrap();
         assert_eq!(config.settings_key(&dir, &dir), spelled);
 
         // Not in the file: from `~` under the home directory, else absolute.
         assert_eq!(Config::default().settings_key(&dir, &dir), tilde);
-        let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
-        assert_eq!(
-            Config::default().settings_key(&dir, &dir),
-            "/nowhere/at/all"
-        );
+        // `/nowhere` is only an absolute path where roots have no drive.
+        #[cfg(unix)]
+        {
+            let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
+            assert_eq!(
+                Config::default().settings_key(&dir, &dir),
+                "/nowhere/at/all"
+            );
+        }
     }
 
     /// `.` and other relative paths are taken from the current directory.
