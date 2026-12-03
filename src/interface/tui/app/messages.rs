@@ -239,6 +239,8 @@ impl App {
                 self.settings = settings;
                 self.set_status("Saved");
             }
+            // Read again on request; the main loop applies it too.
+            Message::SettingsRead(settings) => self.settings = settings,
             Message::SettingsRefused(reason) => self.set_error(reason),
             Message::Mutated(what) => {
                 self.set_status(what);

@@ -16,12 +16,13 @@ use crate::core::usecase::{
 use crate::infra::linear::client::LinearClient;
 
 /// Run one request against the API, or against `config` (the path of
-/// config.toml) for a settings write, and turn the outcome into a [`Message`].
+/// config.toml) for a settings read or write, and turn the outcome into a
+/// [`Message`].
 ///
 /// A failure comes back as [`Message::Failed`] carrying the request, so the app
-/// can undo exactly what that request stood for. A settings write that fails
-/// answers [`Message::SettingsRefused`] instead, so the reason shows where the
-/// change was made.
+/// can undo exactly what that request stood for. A settings read or write
+/// that fails answers [`Message::SettingsRefused`] instead, so the reason
+/// shows where the settings are.
 pub async fn execute_request(
     client: &LinearClient,
     req: Request,
@@ -101,6 +102,12 @@ async fn run_request(
         Request::Agent(agent::Request::Show(show)) => {
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)
+        }
+        Request::Settings(settings::Request::Read) => {
+            Ok(match crate::infra::settings::read(config) {
+                Ok(settings) => Message::SettingsRead(settings),
+                Err(e) => Message::SettingsRefused(format!("{e:#}")),
+            })
         }
         Request::Settings(settings::Request::Write(change)) => {
             Ok(match crate::infra::settings::write(config, change) {
@@ -433,5 +440,34 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "[ui]\ntheme = \"ocean\"\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_settings_read_answers_with_the_file_as_it_is_now() {
+        let path = config_file("read", "[ui]\ntheme = \"ocean\"\n");
+        std::fs::write(&path, "[ui]\ntheme = \"light\"\n").unwrap();
+        let request = Request::Settings(settings::Request::Read);
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsRead(now) => {
+                assert_eq!(now, crate::infra::settings::read(&path).unwrap());
+                assert_eq!(
+                    now.values[&Key::parse("ui.theme").unwrap()],
+                    Value::Text("light".into())
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settings_read_that_fails_answers_with_the_reason() {
+        let path = config_file("unreadable", "[ui]\nsidebar = \"yes\"\n");
+        let request = Request::Settings(settings::Request::Read);
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsRefused(reason) => {
+                assert_eq!(reason, "ui.sidebar in config.toml must be true or false");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

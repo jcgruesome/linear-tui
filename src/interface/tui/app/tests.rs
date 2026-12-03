@@ -1844,3 +1844,17 @@ fn a_saved_sidebar_setting_replaces_this_sessions_sidebar() {
     app.apply_config(&Config::parse("[ui]\nsidebar = false\ntheme = \"ocean\"\n").unwrap());
     assert!(app.view.sidebar.visible);
 }
+
+/// A fresh reading of the file replaces the settings and says nothing.
+#[test]
+fn a_fresh_reading_replaces_the_settings_without_a_status() {
+    let mut app = app_with(Vec::new());
+    app.settings = settings_with("ui.theme", Value::Text("ocean".into()), 5);
+
+    let now = settings_with("ui.theme", Value::Text("light".into()), 6);
+    app.handle_message(Message::SettingsRead(now.clone()));
+
+    assert_eq!(app.settings, now);
+    assert_eq!(app.view.status_message, None);
+    assert_eq!(app.view.error_popup, None);
+}

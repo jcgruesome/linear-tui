@@ -194,19 +194,20 @@ impl Runtime {
         let mut moved = false;
         while let Ok(msg) = self.rx.try_recv() {
             self.app.outbox.inflight = self.app.outbox.inflight.saturating_sub(1);
-            let saved = matches!(msg, Message::SettingsChanged(_));
+            let read = matches!(msg, Message::SettingsChanged(_) | Message::SettingsRead(_));
             self.app.handle_message(msg);
-            if saved {
-                self.apply_saved_config();
+            if read {
+                self.apply_read_config();
             }
             moved = true;
         }
         moved
     }
 
-    /// A setting was saved: read config.toml back and apply it, so the
-    /// change shows at once. A new agents command is run in place of the old.
-    fn apply_saved_config(&mut self) {
+    /// A setting was saved, or the settings read again: read config.toml
+    /// back and apply what changed in it, so the change shows at once. A new
+    /// agents command is run in place of the old.
+    fn apply_read_config(&mut self) {
         let config = match Config::load_from(&self.config_path) {
             Ok(config) => config,
             Err(e) => {
@@ -437,6 +438,7 @@ fn text_of(buffer: &Buffer) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::usecase::settings;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
 
@@ -568,6 +570,60 @@ mod tests {
         app.agents_command = Some("echo []".into());
         runtime.restart(app, client());
         assert!(runtime.listed.is_some());
+    }
+
+    /// Wait for the runtime to receive an answer to what it sent.
+    async fn answered(runtime: &mut Runtime) {
+        for _ in 0..200 {
+            if runtime.receive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no answer came");
+    }
+
+    /// A file changed by hand is read again on request: the change shows,
+    /// and the next change saved is judged against the new reading.
+    #[tokio::test]
+    async fn a_file_changed_by_hand_is_read_again_and_written_against() {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-runtime-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"ocean\"\n").unwrap();
+
+        let mut app = App::new(&Config::load_from(&path).unwrap());
+        app.settings = crate::infra::settings::read(&path).unwrap();
+        app.outbox.requests.clear();
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
+
+        std::fs::write(&path, "[ui]\ntheme = \"ocean\"\nsidebar_width = 40\n").unwrap();
+        runtime.app.request(settings::Request::Read);
+        runtime.send_queued(Instant::now());
+        answered(&mut runtime).await;
+        assert_eq!(
+            runtime.app.settings,
+            crate::infra::settings::read(&path).unwrap()
+        );
+        assert_eq!(runtime.app.view.sidebar.width, 40);
+
+        let change = settings::change(&runtime.app.settings, "ui.theme", Some("light")).unwrap();
+        runtime.app.request(settings::Request::Write(change));
+        runtime.send_queued(Instant::now());
+        answered(&mut runtime).await;
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+        let light = crate::config::Theme::from_name(crate::config::ThemeName::Light);
+        assert_eq!(runtime.app.theme, light);
     }
 
     /// A test terminal the runtime can draw on.
