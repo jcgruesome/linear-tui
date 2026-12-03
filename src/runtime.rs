@@ -105,9 +105,11 @@ impl Runtime {
     /// fresh `app`, since nothing loaded from one workspace means anything in
     /// the next. Answers still on their way from the last session have
     /// nowhere to land. The view recorder, the control channel, and the
-    /// commands waiting on it carry over.
+    /// commands waiting on it carry over. The agents are listed by the new
+    /// app's command, which config.toml, read again, may have changed.
     pub fn restart(&mut self, app: App, client: LinearClient) {
         let (tx, rx) = mpsc::unbounded_channel();
+        self.listed = command_watch(&app, &self.origin);
         self.app = app;
         self.client = Arc::new(client);
         self.tx = tx;
@@ -541,6 +543,31 @@ mod tests {
         assert_eq!(runtime.app.theme, ocean);
         assert_eq!(runtime.app.view.sidebar.width, 40);
         assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+    }
+
+    /// A new session lists the agents with its own command.
+    #[tokio::test]
+    async fn a_new_session_lists_the_agents_with_its_own_command() {
+        let origin = Origin {
+            workspace: std::env::temp_dir(),
+            cwd: std::env::temp_dir(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = || LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(
+            App::new(&Config::default()),
+            client(),
+            "/nonexistent/config.toml".into(),
+            origin,
+            None,
+        );
+        assert!(runtime.listed.is_none());
+
+        let mut app = App::new(&Config::default());
+        app.agents_command = Some("echo []".into());
+        runtime.restart(app, client());
+        assert!(runtime.listed.is_some());
     }
 
     /// A test terminal the runtime can draw on.
