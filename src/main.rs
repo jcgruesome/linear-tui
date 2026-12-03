@@ -81,10 +81,10 @@ async fn main() -> Result<()> {
     // Load config and authenticate. The file's path is resolved once: the
     // runtime writes settings there and reads them back.
     let config_path = Config::path()?;
-    let (config, settings) = read_config(&config_path)?;
+    let config = Config::load_from(&config_path)?;
     let token_store = TokenStore::new()?;
     let auth = match mode {
-        Mode::Terminal => match authenticate(&token_store, &config).await? {
+        Mode::Terminal => match authenticate(&token_store, &config, &config_path).await? {
             Some(auth) => auth,
             None => return Ok(()),
         },
@@ -99,6 +99,10 @@ async fn main() -> Result<()> {
         }
     };
     tracing::info!(method = auth.label(), "authenticated successfully");
+    // Read again now: first-run setup may have written an API key, and the
+    // settings' revision must be that of the file as it is now, or the first
+    // change saved would be refused as made against an old reading.
+    let (config, settings) = read_config(&config_path)?;
     let organization = auth.organization().map(|org| org.id.clone());
 
     // An entry for this directory in config.toml wins over the view
@@ -203,6 +207,7 @@ fn headless_mode(args: &[String]) -> Result<Mode> {
 async fn authenticate(
     token_store: &TokenStore,
     config: &Config,
+    config_path: &Path,
 ) -> Result<Option<auth::AuthMethod>> {
     if auth::has_credentials(token_store, config)? {
         return auth::resolve_auth(token_store, config.auth.api_key.as_deref())
@@ -215,7 +220,7 @@ async fn authenticate(
     }
 
     // Setup may have written an API key, so the file on disk is newer than ours.
-    let config = Config::load()?;
+    let config = Config::load_from(config_path)?;
     auth::resolve_auth(token_store, config.auth.api_key.as_deref())
         .await
         .map(Some)
@@ -604,4 +609,55 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
     write!(stdout, "\x1b]52;c;{encoded}\x07")?;
     stdout.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config file path inside a fresh temporary directory, holding `text`.
+    fn config_file(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-main-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// What first-run setup does to the file: it writes an API key.
+    fn set_up_api_key(path: &Path) {
+        config::edit_file(path, &[(&["auth", "api_key"], Some("lin_api_k".into()))]).unwrap();
+    }
+
+    fn light_theme(revision: u64) -> usecase::settings::Change {
+        usecase::settings::Change {
+            key: entity::Key::parse("ui.theme").unwrap(),
+            value: Some(entity::Value::Text("light".into())),
+            revision,
+        }
+    }
+
+    /// The settings are read once setup has written the file, so the first
+    /// change saved is judged against the file as it is, and is written. A
+    /// reading taken before setup would be refused.
+    #[test]
+    fn the_settings_read_after_setup_take_the_first_change() {
+        let path = config_file("setup", "[ui]\ntheme = \"ocean\"\n");
+        let (_, before_setup) = read_config(&path).unwrap();
+        set_up_api_key(&path);
+        let (_, after_setup) = read_config(&path).unwrap();
+
+        let stale = infra::settings::write(&path, &light_theme(before_setup.revision));
+        assert_eq!(
+            stale.unwrap_err().to_string(),
+            "config.toml changed on disk: reopen Settings"
+        );
+        let saved = infra::settings::write(&path, &light_theme(after_setup.revision)).unwrap();
+        assert_eq!(
+            saved.values[&entity::Key::parse("ui.theme").unwrap()],
+            entity::Value::Text("light".into())
+        );
+    }
 }
