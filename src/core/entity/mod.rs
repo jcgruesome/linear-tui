@@ -17,6 +17,7 @@ mod instance;
 mod issue;
 mod note;
 mod page;
+mod pane;
 mod preset;
 mod project;
 pub mod settings;
@@ -33,6 +34,9 @@ pub use instance::*;
 pub use issue::*;
 pub use note::*;
 pub use page::*;
+// Nothing outside the entity names the pane's types yet.
+#[allow(unused_imports)]
+pub use pane::*;
 pub use preset::*;
 pub use project::*;
 // `settings::Origin` is left out: `instance::Origin` already has that name here.

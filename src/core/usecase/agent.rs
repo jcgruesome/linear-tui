@@ -1,8 +1,9 @@
 //! Coding agents working on issues, as herdr's plugin, the user's own
 //! command, or a host process of linear-tui's own report them.
 //!
-//! [`agent_for`] says which agent works on an issue; [`jump`] brings its
-//! pane to the front. [`hand_off`] starts a new agent on an issue, and
+//! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
+//! which agent works on an issue; [`jump`] brings its pane to the front, or
+//! opens a hosted agent's pane inside linear-tui. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
 
@@ -29,6 +30,41 @@ pub enum Request {
     StartHost(HostStart),
     /// Ask the host process to stop the agent on an issue.
     StopHost { identifier: String },
+    /// Show a hosted agent's terminal in a pane of linear-tui, in place of
+    /// any pane already open.
+    OpenPane { identifier: String },
+    /// Close the pane that shows an agent's terminal.
+    ClosePane,
+}
+
+/// The hosted agents of one organisation, as [`hosted_rows`] splits them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostedRows {
+    /// Still running: they mark rows and count as working.
+    pub links: Vec<AgentLink>,
+    /// Every one of the organisation, exited too: `g w` reaches them.
+    pub hosted: Vec<Hosted>,
+}
+
+/// **See which hosted agents mark rows.**
+///
+/// Only the hosted agents of the organisation on screen count, since an
+/// issue identifier alone does not tell two workspaces apart. Of those, the
+/// ones still running mark their issue's row and count as working on it. One
+/// that has exited marks no row, so its issue can be handed off again, but it
+/// is kept in `hosted`: its last screen is still there for `g w` to show.
+pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
+    let hosted: Vec<Hosted> = hosted
+        .iter()
+        .filter(|h| h.organization.as_deref() == organization)
+        .cloned()
+        .collect();
+    let links = hosted
+        .iter()
+        .filter(|h| h.status != AgentStatus::Done)
+        .map(Hosted::link)
+        .collect();
+    HostedRows { links, hosted }
 }
 
 /// Whether a link is a hosted agent still running.
@@ -57,17 +93,48 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 
 /// **Jump to the agent working on an issue** (`g w`).
 ///
+/// When the pane already shows this issue (`shown`, in any case), `g w`
+/// closes it, whether or not its host still answers.
+///
+/// Otherwise, when a hosted agent of `hosted` works on the issue, running or
+/// exited (an exited host lingers in the list, its last screen kept), `g w`
+/// opens its pane inside linear-tui; when the pane shows another issue, this
+/// swaps it. A build without the embedded terminal (`panes` false) says how
+/// to get one. An agent started by another version of linear-tui is not
+/// shown: it runs on, and the user is told to stop it and start it again.
+///
+/// With no hosted agent on the issue, `g w` goes where it went before.
+/// Without herdr and without a `show` command the user is told every way to
+/// reach an agent. When no agent works on the issue, the user is told so.
 /// Inside herdr, herdr brings that agent's pane to the front. Elsewhere the
 /// user's own `show` command does it, told the issue and the agent's pane:
 /// it brings the agent beside linear-tui, or sends back one already there.
-/// Without herdr and without a `show` command the user is told which
-/// setting to add. When no agent works on the issue, the user is told so.
 pub fn jump(
     agents: &[AgentLink],
+    hosted: &[Hosted],
+    shown: Option<&str>,
+    panes: bool,
     identifier: &str,
     herdr: bool,
     show: Option<&str>,
 ) -> Result<Request, Refusal> {
+    if shown.is_some_and(|s| s.eq_ignore_ascii_case(identifier)) {
+        return Ok(Request::ClosePane);
+    }
+    if let Some(host) = hosted
+        .iter()
+        .find(|h| h.identifier.eq_ignore_ascii_case(identifier))
+    {
+        if !panes {
+            return Err(Refusal::NoEmbeddedTerminal);
+        }
+        if !host.showable {
+            return Err(Refusal::NotShowable(host.identifier.clone()));
+        }
+        return Ok(Request::OpenPane {
+            identifier: host.identifier.clone(),
+        });
+    }
     if !herdr && show.is_none() {
         return Err(Refusal::NoShowCommand);
     }
@@ -371,7 +438,7 @@ mod tests {
     #[test]
     fn jumping_focuses_that_agents_pane() {
         assert_eq!(
-            jump(&agents(), "ENG-42", true, None),
+            jump(&agents(), &[], None, true, "ENG-42", true, None),
             Ok(Request::Focus {
                 pane: "w2:p1".into()
             })
@@ -382,7 +449,7 @@ mod tests {
     #[test]
     fn jumping_to_an_issue_nobody_works_on_says_so() {
         assert_eq!(
-            jump(&agents(), "ENG-7", true, None),
+            jump(&agents(), &[], None, true, "ENG-7", true, None),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -392,7 +459,7 @@ mod tests {
     #[test]
     fn jumping_needs_herdr_or_a_show_command() {
         assert_eq!(
-            jump(&agents(), "ENG-42", false, None),
+            jump(&agents(), &[], None, true, "ENG-42", false, None),
             Err(Refusal::NoShowCommand)
         );
     }
@@ -402,7 +469,7 @@ mod tests {
     #[test]
     fn outside_herdr_the_show_command_reaches_the_agent() {
         assert_eq!(
-            jump(&agents(), "ENG-42", false, Some("dock")),
+            jump(&agents(), &[], None, true, "ENG-42", false, Some("dock")),
             Ok(Request::Show(Show {
                 command: "dock".into(),
                 identifier: "ENG-42".into(),
@@ -415,7 +482,7 @@ mod tests {
     #[test]
     fn inside_herdr_herdr_reaches_the_agent() {
         assert!(matches!(
-            jump(&agents(), "ENG-42", true, Some("dock")),
+            jump(&agents(), &[], None, true, "ENG-42", true, Some("dock")),
             Ok(Request::Focus { .. })
         ));
     }
@@ -424,7 +491,7 @@ mod tests {
     #[test]
     fn the_show_command_is_not_run_for_an_issue_nobody_works_on() {
         assert_eq!(
-            jump(&agents(), "ENG-7", false, Some("dock")),
+            jump(&agents(), &[], None, true, "ENG-7", false, Some("dock")),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -896,7 +963,7 @@ mod tests {
     fn hosted(identifier: &str, status: AgentStatus) -> Hosted {
         Hosted {
             identifier: identifier.into(),
-            organization: Some("org".into()),
+            organization: Some("acme".into()),
             command: vec!["/usr/bin/claude".into()],
             cwd: PathBuf::from("/work"),
             status,
@@ -1044,5 +1111,154 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    // ------------------------------------------------- hosted rows, panes
+
+    /// Rows show only the hosted agents of the organisation on screen.
+    #[test]
+    fn rows_show_only_hosts_of_the_organisation_on_screen() {
+        let mut other = hosted("ENG-7", AgentStatus::Working);
+        other.organization = Some("other".into());
+        let all = [hosted("ENG-42", AgentStatus::Working), other];
+        let rows = hosted_rows(&all, Some("acme"));
+        assert_eq!(rows.links.len(), 1);
+        assert_eq!(rows.hosted.len(), 1);
+        assert_eq!(rows.hosted[0].identifier, "ENG-42");
+    }
+
+    /// A hosted agent that has exited marks no row, and is kept for `g w`.
+    #[test]
+    fn an_exited_hosted_agent_marks_no_row_and_is_kept_for_g_w() {
+        let rows = hosted_rows(&[hosted("ENG-42", AgentStatus::Done)], Some("acme"));
+        assert!(rows.links.is_empty());
+        assert_eq!(rows.hosted.len(), 1);
+    }
+
+    /// A running hosted agent marks its row as any agent does.
+    #[test]
+    fn a_running_hosted_agent_marks_its_row() {
+        let rows = hosted_rows(&[hosted("ENG-42", AgentStatus::Working)], Some("acme"));
+        assert_eq!(rows.links[0].source, AgentSource::Host);
+        assert_eq!(rows.links[0].issue.as_deref(), Some("ENG-42"));
+    }
+
+    /// `g w` on an issue a hosted agent runs on opens its pane.
+    #[test]
+    fn g_w_on_a_running_hosted_agent_opens_its_pane() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        assert_eq!(
+            jump(&[], &[h], None, true, "eng-42", false, None),
+            Ok(Request::OpenPane {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// An agent that has exited is still shown while its last screen is kept.
+    #[test]
+    fn g_w_on_an_exited_hosted_agent_still_opens_its_pane() {
+        let h = hosted("ENG-42", AgentStatus::Done);
+        assert_eq!(
+            jump(&[], &[h], None, true, "ENG-42", false, None),
+            Ok(Request::OpenPane {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// `g w` on the issue the pane shows closes the pane.
+    #[test]
+    fn g_w_on_the_issue_the_pane_shows_closes_it() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        assert_eq!(
+            jump(&[], &[h], Some("ENG-42"), true, "eng-42", false, None),
+            Ok(Request::ClosePane)
+        );
+    }
+
+    /// The pane closes even when its host has gone.
+    #[test]
+    fn g_w_closes_a_pane_whose_host_has_gone() {
+        assert_eq!(
+            jump(&[], &[], Some("ENG-42"), true, "ENG-42", false, None),
+            Ok(Request::ClosePane)
+        );
+    }
+
+    /// `g w` on another hosted agent swaps the pane to it.
+    #[test]
+    fn g_w_on_another_hosted_agent_swaps_the_pane() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        assert_eq!(
+            jump(&[], &[h], Some("ENG-51"), true, "ENG-42", false, None),
+            Ok(Request::OpenPane {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// An agent started by another version is not shown: it runs on, and the user is told to restart it.
+    #[test]
+    fn a_hosted_agent_of_another_version_is_refused_and_runs_on() {
+        let mut h = hosted("ENG-42", AgentStatus::Working);
+        h.showable = false;
+        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None).unwrap_err();
+        assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
+        assert_eq!(
+            refusal.to_string(),
+            "ENG-42's agent runs on, but was started by another version of linear-tui: \
+             stop it and start it again to show it here"
+        );
+    }
+
+    /// A build without the embedded terminal says how to get one with it.
+    #[test]
+    fn a_build_without_the_embedded_terminal_says_so() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None).unwrap_err();
+        assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
+        assert_eq!(
+            refusal.to_string(),
+            "this build has no embedded terminal (install a release binary, or build with \
+             `--features agent-terminal`)"
+        );
+    }
+
+    /// A hosted agent is reached through its pane inside herdr too.
+    #[test]
+    fn a_hosted_agent_is_reached_through_its_pane_inside_herdr_too() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        let mut links = agents();
+        links.push(h.link());
+        assert_eq!(
+            jump(&links, &[h], None, true, "ENG-42", true, None),
+            Ok(Request::OpenPane {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// With no hosted agent on the issue, `g w` goes where it went before.
+    #[test]
+    fn with_no_hosted_agent_g_w_goes_where_it_went() {
+        assert!(matches!(
+            jump(&agents(), &[], None, true, "ENG-42", true, None),
+            Ok(Request::Focus { .. })
+        ));
+        assert!(matches!(
+            jump(&agents(), &[], None, true, "ENG-42", false, Some("dock")),
+            Ok(Request::Show(_))
+        ));
+    }
+
+    /// Without herdr, a show command or a hosted agent, the user is told every way to reach one.
+    #[test]
+    fn the_refusal_names_both_ways_to_reach_an_agent() {
+        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None).unwrap_err();
+        assert_eq!(refusal, Refusal::NoShowCommand);
+        let words = refusal.to_string();
+        assert!(words.contains("linear-tui agent start"), "{words}");
+        assert!(words.contains("`show`"), "{words}");
     }
 }

@@ -28,8 +28,15 @@ impl App {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
-        let outcome =
-            usecase::agent::jump(&self.agents, &identifier, self.herdr, self.show.as_deref());
+        let outcome = usecase::agent::jump(
+            &self.agents,
+            &[],
+            None,
+            false,
+            &identifier,
+            self.herdr,
+            self.show.as_deref(),
+        );
         self.run(outcome);
     }
 
@@ -131,7 +138,9 @@ mod tests {
         assert!(app.outbox.requests.is_empty());
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("Reaching an agent needs herdr, or `show` under `[agent]` in config.toml")
+            Some(
+                "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+            )
         );
 
         app.show = Some("dock".into());

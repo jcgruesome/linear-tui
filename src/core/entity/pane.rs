@@ -1,0 +1,402 @@
+//! A hosted agent's terminal as the rest of linear-tui sees it: a grid of
+//! cells to draw, the keys a person presses in it, and what the pane's
+//! engine and its owner say to each other. Drawing is `interface`'s job and
+//! talking to the host is `infra`'s; these are only the values between them.
+
+// The engine and the pane's screen that use these come in later changes; until
+// then the binary names none of them.
+#![allow(dead_code)]
+
+use super::AgentStatus;
+
+/// A colour of a cell, as the terminal in the agent set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaneColor {
+    #[default]
+    Default,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+/// `Wide` holds the text and fills this column and the next. `Spacer` is the
+/// column a wide cell fills to its left: it has no text and is never painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaneWide {
+    #[default]
+    Narrow,
+    Wide,
+    Spacer,
+}
+
+/// One cell of a pane's screen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PaneCell {
+    /// Empty for a blank cell.
+    pub text: String,
+    pub fg: PaneColor,
+    pub bg: PaneColor,
+    pub wide: PaneWide,
+    pub bold: bool,
+    pub italic: bool,
+    pub faint: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub inverse: bool,
+}
+
+/// What an agent's terminal shows at one moment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PaneScreen {
+    pub cols: u16,
+    pub rows: u16,
+    /// Row-major, always `cols * rows`.
+    pub cells: Vec<PaneCell>,
+    /// `(x, y)`; `None` when hidden or out of the viewport.
+    pub cursor: Option<(u16, u16)>,
+}
+
+impl PaneScreen {
+    /// The cell at column `x` and row `y`, or `None` outside the screen.
+    pub fn cell(&self, x: u16, y: u16) -> Option<&PaneCell> {
+        if x >= self.cols || y >= self.rows {
+            return None;
+        }
+        self.cells
+            .get(usize::from(y) * usize::from(self.cols) + usize::from(x))
+    }
+}
+
+/// What a key is, apart from the modifiers held with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneKeyCode {
+    /// The character as the outer terminal reported it.
+    Char(char),
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Delete,
+    Insert,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    F(u8),
+}
+
+/// A key press, or the leave key as config.toml names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneKey {
+    pub code: PaneKeyCode,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// What the key typed, before Ctrl or Alt; `None` for a named key.
+    pub text: Option<String>,
+}
+
+/// The key that gives the keyboard back to linear-tui.
+pub const DEFAULT_LEAVE_KEY: &str = "ctrl+\\";
+
+/// The named keys a leave key may be, as config.toml spells them, with how
+/// the status bar shows them.
+const NAMED: [(&str, &str, PaneKeyCode); 15] = [
+    ("esc", "Esc", PaneKeyCode::Escape),
+    ("enter", "Enter", PaneKeyCode::Enter),
+    ("tab", "Tab", PaneKeyCode::Tab),
+    ("space", "Space", PaneKeyCode::Char(' ')),
+    ("backspace", "Backspace", PaneKeyCode::Backspace),
+    ("delete", "Delete", PaneKeyCode::Delete),
+    ("insert", "Insert", PaneKeyCode::Insert),
+    ("home", "Home", PaneKeyCode::Home),
+    ("end", "End", PaneKeyCode::End),
+    ("pageup", "PageUp", PaneKeyCode::PageUp),
+    ("pagedown", "PageDown", PaneKeyCode::PageDown),
+    ("up", "Up", PaneKeyCode::Up),
+    ("down", "Down", PaneKeyCode::Down),
+    ("left", "Left", PaneKeyCode::Left),
+    ("right", "Right", PaneKeyCode::Right),
+];
+
+impl PaneKey {
+    /// Read a leave key as config.toml spells it, or say why it is not one.
+    pub fn leave_key(text: &str) -> Result<PaneKey, String> {
+        let folded = text.trim().to_lowercase();
+        let mut parts: Vec<&str> = folded.split('+').collect();
+        let name = parts.pop().unwrap_or_default();
+        if name.is_empty() {
+            return Err(format!("`{text}` names no key"));
+        }
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        for modifier in parts {
+            match modifier {
+                "ctrl" => ctrl = true,
+                "alt" => alt = true,
+                "shift" => shift = true,
+                other => return Err(format!("`{other}` is not a modifier (ctrl, alt, shift)")),
+            }
+        }
+        let code = Self::named(name)
+            .ok_or_else(|| format!("`{name}` is not a key (one character, or esc, enter, tab, space, backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, f1 to f12)"))?;
+        let key = PaneKey {
+            code,
+            ctrl,
+            alt,
+            shift,
+            text: None,
+        };
+        if key.scrolls() {
+            return Err(format!("`{text}` is kept for scrolling"));
+        }
+        if !ctrl && !alt && !matches!(code, PaneKeyCode::F(_)) {
+            return Err(format!(
+                "`{text}` must carry Ctrl or Alt, or be a function key, such as ctrl+\\ or f12"
+            ));
+        }
+        Ok(key)
+    }
+
+    /// The key a name stands for: a listed name, `f1` to `f12`, or one
+    /// character.
+    fn named(name: &str) -> Option<PaneKeyCode> {
+        if let Some((_, _, code)) = NAMED.iter().find(|(spelled, _, _)| *spelled == name) {
+            return Some(*code);
+        }
+        if let Some(digits) = name.strip_prefix('f')
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && !digits.starts_with('0')
+            && let Ok(number) = digits.parse::<u8>()
+            && number <= 12
+        {
+            return Some(PaneKeyCode::F(number));
+        }
+        let mut chars = name.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(PaneKeyCode::Char(c)),
+            _ => None,
+        }
+    }
+
+    /// The modifiers held, in the order ctrl, alt, shift.
+    fn modifiers(&self) -> Vec<&'static str> {
+        let mut held = Vec::new();
+        if self.ctrl {
+            held.push("ctrl");
+        }
+        if self.alt {
+            held.push("alt");
+        }
+        if self.shift {
+            held.push("shift");
+        }
+        held
+    }
+
+    /// `ctrl+\`, as config.toml holds it.
+    pub fn spelling(&self) -> String {
+        let key = match self.code {
+            PaneKeyCode::Char(' ') => "space".to_string(),
+            PaneKeyCode::Char(c) => c.to_lowercase().collect(),
+            PaneKeyCode::F(n) => format!("f{n}"),
+            code => self.named_label(code).to_lowercase(),
+        };
+        let mut parts: Vec<String> = self.modifiers().iter().map(|m| m.to_string()).collect();
+        parts.push(key);
+        parts.join("+")
+    }
+
+    /// `Ctrl+\`, as the status bar shows it.
+    pub fn label(&self) -> String {
+        let key = match self.code {
+            PaneKeyCode::Char(' ') => "Space".to_string(),
+            PaneKeyCode::Char(c) => c.to_uppercase().collect(),
+            PaneKeyCode::F(n) => format!("F{n}"),
+            code => self.named_label(code).to_string(),
+        };
+        let mut parts: Vec<String> = self
+            .modifiers()
+            .iter()
+            .map(|m| {
+                let mut chars = m.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        parts.push(key);
+        parts.join("+")
+    }
+
+    /// How the status bar names a key that is not a character or a function
+    /// key.
+    fn named_label(&self, code: PaneKeyCode) -> &'static str {
+        NAMED
+            .iter()
+            .find(|(_, _, named)| *named == code)
+            .map_or("", |(_, label, _)| label)
+    }
+
+    /// Whether `pressed` is this leave key.
+    ///
+    /// A terminal without the Kitty keyboard protocol reports `Ctrl+\`,
+    /// `Ctrl+]`, `Ctrl+^` and `Ctrl+_` as `Ctrl+4`, `Ctrl+5`, `Ctrl+6` and
+    /// `Ctrl+7`: they are the same bytes, so each is also read as the other.
+    pub fn is_pressed_as(&self, pressed: &PaneKey) -> bool {
+        if self.ctrl != pressed.ctrl || self.alt != pressed.alt {
+            return false;
+        }
+        match (self.code, pressed.code) {
+            (PaneKeyCode::Char(own), PaneKeyCode::Char(other)) => {
+                let own = own.to_lowercase().collect::<String>();
+                let other = other.to_lowercase().collect::<String>();
+                own == other || (self.ctrl && ctrl_alias(&own) == Some(other.as_str()))
+            }
+            (own, other) => own == other && self.shift == pressed.shift,
+        }
+    }
+
+    /// `Shift+PageUp` or `Shift+PageDown`: kept by linear-tui for scrollback.
+    pub fn scrolls(&self) -> bool {
+        self.shift
+            && !self.ctrl
+            && !self.alt
+            && matches!(self.code, PaneKeyCode::PageUp | PaneKeyCode::PageDown)
+    }
+}
+
+/// The digit a terminal without the Kitty keyboard protocol reports in place
+/// of a Ctrl and punctuation key.
+fn ctrl_alias(key: &str) -> Option<&'static str> {
+    match key {
+        "\\" => Some("4"),
+        "]" => Some("5"),
+        "^" => Some("6"),
+        "_" => Some("7"),
+        _ => None,
+    }
+}
+
+/// What the pane's owner says to its engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneCommand {
+    Key(PaneKey),
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+
+/// What the pane's engine says to its owner.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaneEvent {
+    /// The attach succeeded, at this size.
+    Opened {
+        cols: u16,
+        rows: u16,
+    },
+    Screen(PaneScreen),
+    Title(String),
+    Status(AgentStatus),
+    Exited,
+    /// An attach refused or failed, or a connection dropped: the reason.
+    Lost(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctrl(c: char) -> PaneKey {
+        PaneKey {
+            code: PaneKeyCode::Char(c),
+            ctrl: true,
+            alt: false,
+            shift: false,
+            text: None,
+        }
+    }
+
+    /// The default leave key is Ctrl+\, spelled and labelled as such.
+    #[test]
+    fn the_default_leave_key_reads() {
+        let key = PaneKey::leave_key(DEFAULT_LEAVE_KEY).unwrap();
+        assert_eq!(
+            (key.code, key.ctrl, key.alt, key.shift),
+            (PaneKeyCode::Char('\\'), true, false, false)
+        );
+        assert_eq!(key.spelling(), "ctrl+\\");
+        assert_eq!(key.label(), "Ctrl+\\");
+    }
+
+    /// A terminal without the Kitty protocol reports Ctrl+\ as Ctrl+4.
+    #[test]
+    fn ctrl_4_is_read_as_ctrl_backslash() {
+        let leave = PaneKey::leave_key(DEFAULT_LEAVE_KEY).unwrap();
+        assert!(leave.is_pressed_as(&ctrl('4')));
+        assert!(leave.is_pressed_as(&ctrl('\\')));
+        assert!(!leave.is_pressed_as(&ctrl('5')));
+    }
+
+    /// A key with neither Ctrl nor Alt would be typed into the agent.
+    #[test]
+    fn a_plain_letter_is_no_leave_key() {
+        let refusal = PaneKey::leave_key("x").unwrap_err();
+        assert!(refusal.contains("Ctrl or Alt"), "{refusal}");
+    }
+
+    /// A function key needs no modifier.
+    #[test]
+    fn a_function_key_needs_no_modifier() {
+        let key = PaneKey::leave_key("F12").unwrap();
+        assert_eq!(key.code, PaneKeyCode::F(12));
+        assert_eq!(key.label(), "F12");
+    }
+
+    /// Shift+PageUp and Shift+PageDown scroll, so they cannot leave.
+    #[test]
+    fn the_scroll_keys_cannot_leave() {
+        for text in ["shift+pageup", "shift+pagedown"] {
+            let refusal = PaneKey::leave_key(text).unwrap_err();
+            assert!(refusal.contains("scrolling"), "{refusal}");
+        }
+    }
+
+    /// A name that is no key, or no name at all, is refused.
+    #[test]
+    fn an_unknown_name_is_refused() {
+        for text in ["ctrl+banana", "", "ctrl+", "ctrl+f13", "ctrl+f0", "hyper+x"] {
+            assert!(PaneKey::leave_key(text).is_err(), "{text:?}");
+        }
+    }
+
+    /// What `spelling` gives, `leave_key` reads back.
+    #[test]
+    fn a_spelling_reads_back() {
+        for text in ["alt+x", "ctrl+shift+up", "f5", "ctrl+space", "alt+pagedown"] {
+            let key = PaneKey::leave_key(text).unwrap();
+            assert_eq!(PaneKey::leave_key(&key.spelling()), Ok(key), "{text}");
+        }
+    }
+
+    /// A cell is found by column and row, and none lies outside the screen.
+    #[test]
+    fn a_screen_finds_a_cell_by_column_and_row() {
+        let screen = PaneScreen {
+            cols: 2,
+            rows: 2,
+            cells: (0..4)
+                .map(|n| PaneCell {
+                    text: n.to_string(),
+                    ..PaneCell::default()
+                })
+                .collect(),
+            cursor: None,
+        };
+        assert_eq!(screen.cell(1, 1), Some(&screen.cells[3]));
+        assert_eq!(screen.cell(2, 0), None);
+        assert_eq!(screen.cell(0, 2), None);
+    }
+}
