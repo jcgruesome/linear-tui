@@ -499,13 +499,18 @@ pub fn lock_for_writing() -> Result<std::sync::MutexGuard<'static, ()>> {
 /// Set or remove each key of `changes` in the config file at `path`, keep
 /// everything else, and write the file back owner-only: it can hold an API
 /// key and a client secret. Refused, with the file untouched, when the
-/// result no longer parses as a config.
+/// result no longer parses as a config. Changes that leave the text as it
+/// was write nothing, so an absent file stays absent.
 pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -> Result<()> {
     let _writing = lock_for_writing()?;
-    let mut text = read_file(path)?.unwrap_or_default();
+    let original = read_file(path)?.unwrap_or_default();
+    let mut text = original.clone();
     for (key, value) in changes {
         let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
         text = edit(&text, &key, value.clone())?;
+    }
+    if text == original {
+        return Ok(());
     }
     Config::parse(&text).context("The change would leave config.toml unreadable")?;
     crate::private_file::write(path, text.as_bytes())
@@ -1231,6 +1236,32 @@ mod tests {
         );
         let key = Config::default().settings_key(&real, &real);
         assert!(!key.ends_with('.'), "{key}");
+    }
+
+    /// Removing keys the file does not hold writes nothing: `auth logout
+    /// --all` with no config.toml leaves none behind, and a file is not
+    /// rewritten.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_of_the_file_that_changes_nothing_writes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-no-op-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let logout: &[(&[&str], Option<toml_edit::Value>)] = &[
+            (&["auth", "api_key"], None),
+            (&["auth", "oauth_client_id"], None),
+        ];
+        edit_file(&path, logout).unwrap();
+        assert!(!path.exists(), "an absent file stays absent");
+
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, "[ui]\ntheme = \"light\"\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        edit_file(&path, logout).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "the file was rewritten");
     }
 
     /// `linear-tui auth`'s writes take their turn with the settings' own.

@@ -36,7 +36,9 @@ pub fn read(path: &Path) -> Result<Settings> {
 ///
 /// Refused too, with the file untouched, for a key linear-tui has no
 /// setting for (credentials among them), a value of the wrong kind, or a
-/// file that would no longer parse.
+/// file that would no longer parse. A change that leaves the text as it was
+/// (unsetting a key the file does not hold) writes nothing, so an absent
+/// file stays absent.
 pub fn write(path: &Path, change: &Change) -> Result<Settings> {
     let definition =
         definition(&change.key).with_context(|| format!("{} is not a setting", change.key))?;
@@ -51,7 +53,11 @@ pub fn write(path: &Path, change: &Change) -> Result<Settings> {
         .as_ref()
         .map(|value| to_toml(&change.key, definition.kind, value))
         .transpose()?;
-    let edited = config::edit(text.as_deref().unwrap_or_default(), &change.key.0, value)?;
+    let original = text.as_deref().unwrap_or_default();
+    let edited = config::edit(original, &change.key.0, value)?;
+    if edited == original {
+        return read(path);
+    }
     Config::parse(&edited).context("The change would leave config.toml unreadable")?;
     crate::private_file::write(path, edited.as_bytes())?;
     read(path)
@@ -291,6 +297,28 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "[ui]\ntheme = \"ocean\"\nsidebar = false\n"
         );
+    }
+
+    /// A change that leaves the text as it was writes nothing: an absent
+    /// file stays absent, and a file is not rewritten.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_changes_nothing_writes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch("no-op");
+        let settings = write(&path, &change("ui.theme", None, 0)).unwrap();
+        assert!(!path.exists(), "an absent file stays absent");
+        assert_eq!(settings, Settings::default());
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[ui]\nsidebar = true\n").unwrap();
+        // A write would leave the file owner-only.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let revision = read(&path).unwrap().revision;
+        let settings = write(&path, &change("ui.theme", None, revision)).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "the file was rewritten");
+        assert_eq!(settings, read(&path).unwrap());
     }
 
     /// Credentials never go through here.
