@@ -58,6 +58,7 @@ pub enum Request {
     User(user::Request),
     Notes(notes::Request),
     Agent(agent::Request),
+    Settings(settings::Request),
 }
 
 macro_rules! from_aggregate {
@@ -80,6 +81,7 @@ from_aggregate!(
     User(user),
     Notes(notes),
     Agent(agent),
+    Settings(settings),
 );
 
 impl Request {

@@ -1721,3 +1721,85 @@ fn a_click_on_a_link_in_the_issue_detail_follows_it() {
         Some("ENG-2")
     );
 }
+
+// --------------------------------------------------------------- Settings
+
+/// Settings as a file holding one value would read.
+fn settings_with(key: &str, value: Value, revision: u64) -> Settings {
+    Settings {
+        values: [(Key::parse(key).unwrap(), value)].into(),
+        revision,
+    }
+}
+
+#[test]
+fn a_changed_theme_shows_at_once() {
+    let mut app = app_with(Vec::new());
+    assert_eq!(
+        app.theme,
+        Theme::from_name(crate::config::ThemeName::Default)
+    );
+
+    let saved = settings_with("ui.theme", Value::Text("light".into()), 2);
+    app.handle_message(Message::SettingsChanged(saved.clone()));
+    // The main loop reads the file back and applies it.
+    app.apply_config(&Config::parse("[ui]\ntheme = \"light\"\n").unwrap());
+
+    assert_eq!(app.settings, saved);
+    assert_eq!(app.theme, Theme::from_name(crate::config::ThemeName::Light));
+    assert_eq!(app.view.status_message.as_deref(), Some("Saved"));
+}
+
+#[test]
+fn a_changed_sidebar_width_shows_at_once() {
+    let mut app = app_with(Vec::new());
+    assert_eq!(app.view.sidebar.width, 26);
+
+    let saved = settings_with("ui.sidebar_width", Value::Number(40), 3);
+    app.handle_message(Message::SettingsChanged(saved));
+    app.apply_config(&Config::parse("[ui]\nsidebar_width = 40\nitems_per_page = 20\n").unwrap());
+
+    assert_eq!(app.view.sidebar.width, 40);
+    // The next page fetched is this size; the lists on screen stay.
+    assert_eq!(app.items_per_page, 20);
+    assert!(app.outbox.requests.is_empty());
+}
+
+#[test]
+fn a_refused_write_leaves_the_settings_as_they_were() {
+    let mut app = app_with(Vec::new());
+    let before = settings_with("ui.theme", Value::Text("ocean".into()), 5);
+    app.settings = before.clone();
+
+    app.handle_message(Message::SettingsRefused(
+        "config.toml changed on disk: reopen Settings".into(),
+    ));
+
+    assert_eq!(app.settings, before);
+    assert_eq!(
+        app.view.error_popup.as_deref(),
+        Some("config.toml changed on disk: reopen Settings")
+    );
+}
+
+/// The directory's own team and commands win over the general ones, and a
+/// reload applies them again.
+#[test]
+fn the_directorys_own_settings_win_over_the_general_ones() {
+    let mut app = app_with(Vec::new());
+    app.directory = Some(Directory {
+        workspace: "/nowhere/repo".into(),
+        cwd: "/nowhere/repo".into(),
+    });
+    let config = Config::parse(
+        "[ui]\ndefault_team = \"ENG\"\n[agent]\nhandoff = \"run\"\nshow = \"dock\"\n\
+         [workspaces.\"/nowhere/repo\"]\nteam = \"OPS\"\nhandoff = \"run-here\"\nagents = \"list-here\"\n",
+    )
+    .unwrap();
+    app.apply_config(&config);
+
+    assert_eq!(app.default_team.as_deref(), Some("OPS"));
+    assert_eq!(app.handoff.as_deref(), Some("run-here"));
+    assert_eq!(app.agents_command.as_deref(), Some("list-here"));
+    assert_eq!(app.show.as_deref(), Some("dock"));
+}

@@ -7,7 +7,6 @@ use super::{
     CommentTarget, Input, InputMode, IssueList, IssueLists, NewIssueForm, PerSource, Popup,
     ViewKind,
 };
-use crate::config::Config;
 use crate::core::entity::Issue;
 use crate::core::entity::{FavoriteId, IssueId};
 use crate::interface::tui::grouping::GroupBy;
@@ -95,7 +94,9 @@ pub struct Sidebar {
 }
 
 impl ViewState {
-    pub fn new(config: &Config) -> Self {
+    /// A fresh view. The grouping and the sidebar's shape come from the
+    /// config: `App::apply_config` sets them.
+    pub fn new() -> Self {
         Self {
             input_mode: InputMode::Normal,
             popup: Popup::None,
@@ -103,7 +104,7 @@ impl ViewState {
             popup_query: Input::default(),
             popup_from_palette: false,
             lists: PerSource::from_fn(IssueList::new),
-            group_by: GroupBy::from_config(config.ui.group_by),
+            group_by: GroupBy::from_config(Default::default()),
             collapsed_groups: HashSet::new(),
             view_kind: ViewKind::default(),
             selected_view_index: 0,
@@ -111,8 +112,8 @@ impl ViewState {
             selected_project_index: 0,
             selected_cycle_index: 0,
             sidebar: Sidebar {
-                visible: config.ui.sidebar,
-                width: config.ui.sidebar_width,
+                visible: true,
+                width: 0,
                 focus: false,
                 index: 0,
                 collapsed_folders: HashSet::new(),

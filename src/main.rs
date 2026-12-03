@@ -16,6 +16,7 @@ use interface::{cli, control};
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -77,8 +78,10 @@ async fn main() -> Result<()> {
         None => (Mode::Terminal, None),
     };
 
-    // Load config and authenticate
-    let mut config = Config::load()?;
+    // Load config and authenticate. The file's path is resolved once: the
+    // runtime writes settings there and reads them back.
+    let config_path = Config::path()?;
+    let (config, settings) = read_config(&config_path)?;
     let token_store = TokenStore::new()?;
     let auth = match mode {
         Mode::Terminal => match authenticate(&token_store, &config).await? {
@@ -107,12 +110,8 @@ async fn main() -> Result<()> {
         .inspect_err(|e| tracing::warn!("snapshots disabled: {e:#}"))
         .ok();
     let restored = match &pinned {
-        Some(entry) => {
-            if entry.team.is_some() {
-                config.ui.default_team.clone_from(&entry.team);
-            }
-            None
-        }
+        // Its team, if it names one, is opened on: see `App::apply_config`.
+        Some(_) => None,
         // Asked for an issue, the remembered view is not reopened.
         None if open.is_some() => None,
         None => shelf
@@ -129,9 +128,16 @@ async fn main() -> Result<()> {
     });
 
     let client = LinearClient::new(auth.into_credentials(token_store.clone()));
-    let app = new_app(&config, &token_store, &origin, restored, open.as_deref());
+    let app = new_app(
+        &config,
+        settings,
+        &token_store,
+        &origin,
+        restored,
+        open.as_deref(),
+    );
     let workspace = origin.workspace.clone();
-    let mut runtime = Runtime::new(app, client, origin.clone(), recorder);
+    let mut runtime = Runtime::new(app, client, config_path.clone(), origin.clone(), recorder);
 
     // Agents drive this instance through the control channel.
     let endpoint = match control_file {
@@ -149,7 +155,7 @@ async fn main() -> Result<()> {
     };
 
     let mut switcher = Switcher {
-        config,
+        config_path,
         token_store,
         origin,
         shelf,
@@ -215,6 +221,11 @@ async fn authenticate(
         .map(Some)
 }
 
+/// config.toml at `path`: as the app takes it, and as its settings.
+fn read_config(path: &Path) -> Result<(Config, entity::Settings)> {
+    Ok((Config::load_from(path)?, infra::settings::read(path)?))
+}
+
 /// The view a launch in `origin`'s repository reopens, signed in to
 /// `organization`: see `usecase::instance::to_reopen`.
 fn reopen(
@@ -229,6 +240,7 @@ fn reopen(
 /// A fresh session's state, reopening `restored` or the issue `open` names.
 fn new_app(
     config: &Config,
+    settings: entity::Settings,
     token_store: &TokenStore,
     origin: &entity::Origin,
     restored: Option<entity::snapshot::ViewSnapshot>,
@@ -238,15 +250,13 @@ fn new_app(
     let mut app = App::new(config);
     // Inside herdr, the actions that hand work to its plugin are offered.
     app.herdr = herdr::available();
-    app.handoff = config
-        .handoff_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
-    app.agents_command = config
-        .agents_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
-    app.show = config
-        .show_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
+    // The directory's own team and commands, now that it is known.
+    app.directory = Some(app::Directory {
+        workspace: origin.workspace.clone(),
+        cwd: origin.cwd.clone(),
+    });
+    app.apply_config(config);
+    app.settings = settings;
     app.workspaces = workspace_entries(token_store);
     if let Some(snapshot) = restored {
         tracing::info!(updated_at = %snapshot.updated_at, "restoring the last view");
@@ -275,7 +285,9 @@ fn workspace_entries(token_store: &TokenStore) -> Vec<entity::Workspace> {
 /// Moving between workspaces: switching ends one session and starts another
 /// on the same screen, with that workspace's credentials and a fresh app.
 struct Switcher {
-    config: Config,
+    /// config.toml, read again for each new session: a setting may have
+    /// been saved since the last.
+    config_path: PathBuf,
     token_store: TokenStore,
     origin: entity::Origin,
     /// Where a view to reopen is looked for after switching workspace.
@@ -295,9 +307,18 @@ impl Switcher {
         let Some(target) = runtime.app.switch_to.take() else {
             return false;
         };
+        let (config, settings) = match read_config(&self.config_path) {
+            Ok(read) => read,
+            Err(e) => {
+                runtime
+                    .app
+                    .set_error(format!("Could not switch workspace: {e:#}"));
+                return true;
+            }
+        };
         // The one await on the UI's path: a token past its expiry is renewed
         // before the new session can send anything. The status line says so.
-        let api_key = self.config.auth.api_key.as_deref();
+        let api_key = config.auth.api_key.as_deref();
         match auth::switch_to(&self.token_store, api_key, &target).await {
             Ok(auth) => {
                 tracing::info!(organization = %target, "switched workspace");
@@ -321,7 +342,8 @@ impl Switcher {
                     },
                 );
                 let app = new_app(
-                    &self.config,
+                    &config,
+                    settings,
                     &self.token_store,
                     &self.origin,
                     restored,

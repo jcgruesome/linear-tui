@@ -99,6 +99,11 @@ pub enum Message {
     /// The show command ran: an agent was brought beside linear-tui, or
     /// sent back.
     AgentShown,
+    /// A setting is written: the settings as config.toml now holds them.
+    SettingsChanged(Settings),
+    /// A setting could not be written, and why: the file changed since it
+    /// was read, or could not be read or written. Nothing was changed.
+    SettingsRefused(String),
     /// A mutation succeeded; carries the status line to show.
     Mutated(&'static str),
     /// A request failed. Carries the request itself, so the failure can be
@@ -112,7 +117,9 @@ pub enum Message {
 
 /// What failed, as the error popup and the headless commands phrase it.
 pub fn failure(request: &Request) -> &'static str {
-    use crate::core::usecase::{agent, cycle, favorite, issue, notes, project, team, user, view};
+    use crate::core::usecase::{
+        agent, cycle, favorite, issue, notes, project, settings, team, user, view,
+    };
     match request {
         Request::Issue(request) => match request {
             issue::Request::TeamIssues { .. } => "Failed to load issues",
@@ -158,6 +165,7 @@ pub fn failure(request: &Request) -> &'static str {
         | Request::Agent(agent::Request::Focus { .. }) => "Failed to reach herdr",
         Request::Agent(agent::Request::Launch(_)) => "Failed to hand off",
         Request::Agent(agent::Request::Show(_)) => "Failed to show the agent",
+        Request::Settings(settings::Request::Write(_)) => "Failed to save the setting",
     }
 }
 

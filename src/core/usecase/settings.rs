@@ -12,9 +12,9 @@ use crate::core::entity::{
 
 /// What the settings use cases ask of the disk.
 #[derive(Debug, Clone, PartialEq)]
-// Task 5 (the settings screen) sends it; the commands call `change` directly.
-#[allow(dead_code)]
 pub enum Request {
+    // The settings screen (task 6) sends it; until then only tests do.
+    #[allow(dead_code)]
     Write(Change),
 }
 

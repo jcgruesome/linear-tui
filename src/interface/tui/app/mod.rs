@@ -216,10 +216,26 @@ pub struct App {
     /// opens a new one there, since nothing loaded here belongs to it.
     pub switch_to: Option<OrganizationId>,
 
-    // Settings
+    /// The directory linear-tui runs in, which config.toml can give its own
+    /// team and commands. `None` until the main loop says where that is.
+    pub directory: Option<Directory>,
+    /// linear-tui's settings, as config.toml held them when last read or
+    /// written.
+    pub settings: Settings,
+
+    // Taken from the config by `apply_config`.
     pub theme: Theme,
     pub items_per_page: u32,
     default_team: Option<String>,
+}
+
+/// Where linear-tui runs: the repository and the directory it was started
+/// in, the more specific of which config.toml's `[workspaces]` entry is
+/// looked up by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Directory {
+    pub workspace: std::path::PathBuf,
+    pub cwd: std::path::PathBuf,
 }
 
 impl App {
@@ -227,7 +243,7 @@ impl App {
         let mut app = Self {
             store: Store::default(),
             nav: Navigation::default(),
-            view: ViewState::new(config),
+            view: ViewState::new(),
             frame: FrameState::default(),
             outbox: Outbox::default(),
             should_quit: false,
@@ -242,10 +258,14 @@ impl App {
             restore: None,
             workspaces: Vec::new(),
             switch_to: None,
-            theme: Theme::from_name(config.ui.theme),
-            items_per_page: config.ui.items_per_page,
-            default_team: config.ui.default_team.clone(),
+            directory: None,
+            settings: Settings::default(),
+            // Set by `apply_config` below.
+            theme: Theme::from_name(Default::default()),
+            items_per_page: 0,
+            default_team: None,
         };
+        app.apply_config(config);
         // The config loaded, but not as written. The popup goes on any key,
         // and unlike the status line it outlasts the first page arriving.
         if !config.warnings.is_empty() {
@@ -259,6 +279,39 @@ impl App {
         app.request(views);
         app.request(usecase::favorite::load());
         app
+    }
+
+    /// Take on what `config` says: the theme, the page size, the team to
+    /// open on, the sidebar and its width, how lists are grouped, and the
+    /// hand-off, agents, and show commands for the directory. The
+    /// directory's own team and commands win over the general ones; with no
+    /// directory known there are no commands. The one place config reaches
+    /// the app: `new` calls it, the main loop again once it has said where
+    /// linear-tui runs, and again once a setting is saved.
+    ///
+    /// A new page size applies to the next page fetched; the lists on screen
+    /// are not fetched again.
+    pub fn apply_config(&mut self, config: &Config) {
+        let (team, handoff, agents, show) = match &self.directory {
+            Some(Directory { workspace, cwd }) => (
+                config
+                    .workspace(workspace, cwd)
+                    .and_then(|entry| entry.team.clone()),
+                config.handoff_command(workspace, cwd).map(String::from),
+                config.agents_command(workspace, cwd).map(String::from),
+                config.show_command(workspace, cwd).map(String::from),
+            ),
+            None => (None, None, None, None),
+        };
+        self.theme = Theme::from_name(config.ui.theme);
+        self.items_per_page = config.ui.items_per_page;
+        self.default_team = team.or_else(|| config.ui.default_team.clone());
+        self.view.sidebar.visible = config.ui.sidebar;
+        self.view.sidebar.width = config.ui.sidebar_width;
+        self.view.group_by = GroupBy::from_config(config.ui.group_by);
+        self.handoff = handoff;
+        self.agents_command = agents;
+        self.show = show;
     }
 
     /// Send what a use case asked for, or say why it declined. True when it ran.

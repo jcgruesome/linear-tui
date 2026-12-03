@@ -323,9 +323,13 @@ impl Theme {
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = Self::path()?;
+        Self::load_from(&Self::path()?)
+    }
+
+    /// The config in the file at `path`; an absent file is the defaults.
+    pub fn load_from(path: &Path) -> Result<Self> {
         if path.exists() {
-            let contents = fs::read_to_string(&path)
+            let contents = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config: {}", path.display()))?;
             Self::parse(&contents)
         } else {

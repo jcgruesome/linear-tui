@@ -38,7 +38,8 @@ impl Host for Infra {
     type Linear = SignedIn;
 
     async fn linear(&self) -> Result<SignedIn> {
-        let config = Config::load()?;
+        let config_path = Config::path()?;
+        let config = Config::load_from(&config_path)?;
         let token_store = TokenStore::new()?;
         if !auth::has_credentials(&token_store, &config)? {
             bail!(
@@ -49,6 +50,7 @@ impl Host for Infra {
         Ok(SignedIn {
             client: LinearClient::new(method.into_credentials(token_store)),
             per_page: config.ui.items_per_page,
+            config_path,
         })
     }
 
@@ -115,11 +117,13 @@ impl Host for Infra {
 struct SignedIn {
     client: LinearClient,
     per_page: u32,
+    /// Where config.toml is, for a request that writes a setting.
+    config_path: PathBuf,
 }
 
 impl Linear for SignedIn {
     async fn execute(&self, request: Request) -> Message {
-        dispatch::execute_request(&self.client, request, self.per_page).await
+        dispatch::execute_request(&self.client, request, self.per_page, &self.config_path).await
     }
 }
 
