@@ -2179,3 +2179,24 @@ fn a_snapshot_on_settings_records_the_screen_it_was_opened_from() {
         crate::core::entity::snapshot::Screen::CycleList
     );
 }
+
+/// An issue opened over the settings screen goes back to the page under
+/// it, not to the settings: Esc never goes round between the two.
+#[test]
+fn an_issue_opened_over_the_settings_goes_back_to_the_page_under_them() {
+    let mut app = app_with(Vec::new());
+    let page = app.nav.screen;
+    assert_eq!(page, Screen::IssueList);
+    press(&mut app, &chars("gs"));
+    app.open_issue_by_identifier("ENG-1");
+    press(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.nav.screen, page);
+
+    // Settings opened from an issue, then another issue opened over them:
+    // back to the page the first issue was opened from.
+    app.open_issue_by_identifier("ENG-1");
+    press(&mut app, &chars("gs"));
+    app.open_issue_by_identifier("ENG-2");
+    press(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.nav.screen, page);
+}

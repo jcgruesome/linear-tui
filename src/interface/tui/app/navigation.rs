@@ -314,9 +314,11 @@ impl App {
     }
 
     /// Open issue detail from any sub-list (project issues, cycle issues, my issues).
+    /// Opened over the settings screen, the way back is the page under it,
+    /// so Esc never goes round between the issue and the settings.
     pub fn open_issue_from_list(&mut self, issue: &Issue) {
-        if self.nav.screen != Screen::IssueDetail {
-            self.nav.detail_return = self.nav.screen;
+        if self.nav.page() != Screen::IssueDetail {
+            self.nav.detail_return = self.nav.page();
             self.nav.detail_return_nav = self.nav.dest;
         }
         self.view.detail_scroll = 0;
