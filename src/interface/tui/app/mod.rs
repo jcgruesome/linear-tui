@@ -370,11 +370,10 @@ impl App {
     /// changed in the file. A new page size applies to the next page
     /// fetched; the lists on screen are not fetched again.
     pub fn apply_config(&mut self, config: &Config) {
-        self.settings_directory = self.directory.as_ref().map(|d| {
-            config
-                .workspace_key(&d.workspace, &d.cwd)
-                .map_or_else(|| crate::config::home_relative(&d.workspace), String::from)
-        });
+        self.settings_directory = self
+            .directory
+            .as_ref()
+            .map(|d| config.settings_key(&d.workspace, &d.cwd));
         let next = Applied::read(config, self.directory.as_ref());
         let last = self.applied.replace(next.clone());
         // Whether a setting is taken: the first time, or when it changed.

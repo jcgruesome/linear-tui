@@ -37,7 +37,11 @@ fn list(args: &[String], host: &impl Host) -> Result<String> {
     let usage = "linear-tui config list [--directory <path>] [--json]";
     let args = Args::parse(args, &["json"], &["directory"])?;
     args.positionals::<0>(usage)?;
-    let rows = settings::list(&host.settings()?, args.value("directory"));
+    let directory = args
+        .value("directory")
+        .map(|directory| host.settings_directory(directory))
+        .transpose()?;
+    let rows = settings::list(&host.settings()?, directory.as_deref());
     let mut out = String::from("| Key | Value | From |\n| --- | --- | --- |\n");
     for row in &rows {
         out.push_str(&format!(
@@ -61,7 +65,7 @@ fn get(args: &[String], host: &impl Host) -> Result<String> {
     let settings = host.settings()?;
     // The use case judges the key, so a typo or an `auth` key is refused
     // here in the same words as in `set`.
-    let key = settings::change(&settings, key, None)?.key;
+    let key = settings::change(&settings, &filed(key, host)?, None)?.key;
     let row = row_for(&settings, &key)?;
     let text = row.value.as_ref().map(ToString::to_string);
     let json = json!({ "key": key.to_string(), "value": row.value.as_ref().map(value_json) });
@@ -74,7 +78,7 @@ fn get(args: &[String], host: &impl Host) -> Result<String> {
 fn set(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
     let [key, value] = args.positionals::<2>("linear-tui config set <key> <value> [--json]")?;
-    let change = settings::change(&host.settings()?, key, Some(value))?;
+    let change = settings::change(&host.settings()?, &filed(key, host)?, Some(value))?;
     host.write_setting(&change)?;
     let text = match &change.value {
         Some(value) => format!("{} = {value}", change.key),
@@ -91,10 +95,27 @@ fn set(args: &[String], host: &impl Host) -> Result<String> {
 fn unset(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
     let [key] = args.positionals::<1>("linear-tui config unset <key> [--json]")?;
-    let change = settings::change(&host.settings()?, key, None)?;
+    let change = settings::change(&host.settings()?, &filed(key, host)?, None)?;
     host.write_setting(&change)?;
     let json = json!({ "key": change.key.to_string(), "value": null });
     Ok(output(&args, format!("{} unset", change.key), json))
+}
+
+/// `key` as config.toml files it: the directory of a `workspaces.<path>.*`
+/// key resolved as the Settings screen resolves it, so a directory named
+/// by another spelling (`/Users/me/dev/app`, `.`) reaches its existing
+/// entry. Any other key, and one that does not parse, is left to the use
+/// case to judge.
+fn filed(key: &str, host: &impl Host) -> Result<String> {
+    match Key::parse(key) {
+        Some(Key(mut segments))
+            if segments.len() == 3 && segments[0] == "workspaces" && segments[1] != "*" =>
+        {
+            segments[1] = host.settings_directory(&segments[1])?;
+            Ok(Key(segments).to_string())
+        }
+        _ => Ok(key.to_string()),
+    }
 }
 
 /// The row for `key`, a directory's key reading that directory's settings.
@@ -176,6 +197,9 @@ mod tests {
     struct FakeHost {
         settings: RefCell<Settings>,
         writes: RefCell<Vec<Change>>,
+        /// How each directory typed resolves to the key it is filed under;
+        /// one not here is filed under the text as typed.
+        directories: Vec<(&'static str, &'static str)>,
     }
 
     impl FakeHost {
@@ -190,8 +214,27 @@ mod tests {
                     revision: 1,
                 }),
                 writes: RefCell::default(),
+                directories: Vec::new(),
             }
         }
+    }
+
+    /// The home directory is `/home/me`, and `.` is `/home/me/dev/storefront`.
+    fn storefront(values: &[(&str, Value)]) -> FakeHost {
+        FakeHost {
+            directories: vec![
+                ("/home/me/dev/storefront", "~/dev/storefront"),
+                (".", "~/dev/storefront"),
+            ],
+            ..FakeHost::with(values)
+        }
+    }
+
+    fn web() -> (&'static str, Value) {
+        (
+            "workspaces.\"~/dev/storefront\".team",
+            Value::Text("WEB".into()),
+        )
     }
 
     impl Host for FakeHost {
@@ -237,6 +280,66 @@ mod tests {
             settings.revision += 1;
             Ok(settings.clone())
         }
+        fn settings_directory(&self, directory: &str) -> Result<String> {
+            let resolved = self
+                .directories
+                .iter()
+                .find(|(typed, _)| *typed == directory);
+            Ok(resolved.map_or(directory, |(_, key)| key).to_string())
+        }
+    }
+
+    /// A directory given as an absolute path finds the entry the file
+    /// spells from `~`.
+    #[test]
+    fn list_with_an_absolute_directory_finds_its_entry_spelled_from_home() {
+        let host = storefront(&[web()]);
+        let out = run(
+            &args(&["list", "--directory", "/home/me/dev/storefront"]),
+            &host,
+        )
+        .unwrap();
+        assert!(
+            out.contains("| workspaces.\"~/dev/storefront\".team | WEB | config.toml |\n"),
+            "{out}"
+        );
+    }
+
+    /// Setting a directory's key by its absolute path changes the entry
+    /// already there, says which key it used, and makes no second entry.
+    #[test]
+    fn set_with_an_absolute_directory_changes_the_existing_entry() {
+        let host = storefront(&[web()]);
+        let key = "workspaces.\"/home/me/dev/storefront\".team";
+        let out = run(&args(&["set", key, "SHOP"]), &host).unwrap();
+        assert_eq!(out, "workspaces.\"~/dev/storefront\".team = SHOP");
+        let settings = host.settings.borrow();
+        assert_eq!(settings.values.len(), 1, "{:?}", settings.values);
+        assert_eq!(
+            settings.values[&Key::parse(web().0).unwrap()],
+            Value::Text("SHOP".into())
+        );
+
+        let out = run(&args(&["get", key]), &host).unwrap();
+        assert_eq!(out, "SHOP");
+        drop(settings);
+        let out = run(&args(&["unset", key]), &host).unwrap();
+        assert_eq!(out, "workspaces.\"~/dev/storefront\".team unset");
+        assert!(host.settings.borrow().values.is_empty());
+    }
+
+    /// `.` is the directory it stands for, never a key named ".".
+    #[test]
+    fn a_dot_is_the_current_directory() {
+        let host = storefront(&[web()]);
+        let out = run(&args(&["list", "--directory", "."]), &host).unwrap();
+        assert!(
+            out.contains("| workspaces.\"~/dev/storefront\".team | WEB | config.toml |\n"),
+            "{out}"
+        );
+        let out = run(&args(&["set", "workspaces.\".\".team", "X"]), &host).unwrap();
+        assert_eq!(out, "workspaces.\"~/dev/storefront\".team = X");
+        assert!(!out.contains("\".\""));
     }
 
     fn args(list: &[&str]) -> Vec<String> {

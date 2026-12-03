@@ -397,6 +397,17 @@ impl Config {
         matches(cwd).or_else(|| matches(workspace))
     }
 
+    /// The key the settings for `workspace` (or `cwd`) are filed under: the
+    /// spelling the file already has for the directory
+    /// ([`Config::workspace_key`]), else `workspace` from `~` when it is
+    /// under the home directory, else `workspace` as an absolute path. The
+    /// Settings screen and `linear-tui config` both file a directory's
+    /// settings here, so neither makes a second entry for one directory.
+    pub fn settings_key(&self, workspace: &Path, cwd: &Path) -> String {
+        self.workspace_key(workspace, cwd)
+            .map_or_else(|| home_relative(workspace), String::from)
+    }
+
     /// The hand-off command for `workspace` (or `cwd`): the directory's own,
     /// else the one under `[agent]`. A blank command counts as none.
     pub fn handoff_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
@@ -438,6 +449,29 @@ pub fn home_relative(path: &Path) -> String {
         Some(Ok(rest)) => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
     }
+}
+
+/// The directory `typed` names, as an absolute path: `~` is the home
+/// directory and a relative path (`.`) is taken from `cwd`. A path that
+/// exists is resolved to its real one; one that does not yet is used as
+/// written, without its `.` segments.
+pub fn directory_named(typed: &str, cwd: &Path) -> Result<PathBuf> {
+    let path = match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let home = directories::BaseDirs::new()
+                .context("Failed to determine the home directory")?
+                .home_dir()
+                .to_path_buf();
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(typed),
+    };
+    let path = cwd.join(path);
+    if path.exists() {
+        return fs::canonicalize(&path)
+            .with_context(|| format!("Failed to resolve {}", path.display()));
+    }
+    Ok(path.components().collect())
 }
 
 /// The text of the config file at `path`, or `None` when there is no file.
@@ -1151,6 +1185,52 @@ mod tests {
         );
         let after = edit(&after, &path("~/b"), None).unwrap();
         assert_eq!(after, "[workspaces]\n# here\n# there\n");
+    }
+
+    /// A directory is filed under the spelling the file already has for it,
+    /// however it is named: from `~` or as an absolute path.
+    #[test]
+    fn a_directory_is_filed_under_the_files_own_spelling() {
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        let name = format!("linear-tui-no-such-dir-{}", std::process::id());
+        let absolute = home.join(&name);
+        let tilde = format!("~/{name}");
+        let cwd = std::env::temp_dir();
+
+        let config = Config::parse(&format!("[workspaces.\"{tilde}\"]\nteam = \"WEB\"\n")).unwrap();
+        let dir = directory_named(absolute.to_str().unwrap(), &cwd).unwrap();
+        assert_eq!(config.settings_key(&dir, &dir), tilde);
+
+        let spelled = absolute.display().to_string();
+        let config =
+            Config::parse(&format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n")).unwrap();
+        let dir = directory_named(&tilde, &cwd).unwrap();
+        assert_eq!(config.settings_key(&dir, &dir), spelled);
+
+        // Not in the file: from `~` under the home directory, else absolute.
+        assert_eq!(Config::default().settings_key(&dir, &dir), tilde);
+        let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
+        assert_eq!(
+            Config::default().settings_key(&dir, &dir),
+            "/nowhere/at/all"
+        );
+    }
+
+    /// `.` and other relative paths are taken from the current directory.
+    #[test]
+    fn a_relative_directory_is_taken_from_the_current_one() {
+        let cwd = std::env::temp_dir();
+        let real = fs::canonicalize(&cwd).unwrap();
+        assert_eq!(directory_named(".", &cwd).unwrap(), real);
+        assert_eq!(
+            directory_named("./not-made-yet/.", &cwd).unwrap(),
+            cwd.join("not-made-yet")
+        );
+        let key = Config::default().settings_key(&real, &real);
+        assert!(!key.ends_with('.'), "{key}");
     }
 
     /// `linear-tui auth`'s writes take their turn with the settings' own.

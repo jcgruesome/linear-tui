@@ -102,6 +102,13 @@ pub trait Host {
 
     /// Write one change to config.toml.
     fn write_setting(&self, change: &Change) -> Result<Settings>;
+
+    /// The key `directory`'s settings are filed under in config.toml, as
+    /// the Settings screen files them: the spelling the file already has
+    /// for that directory, else from `~` under the home directory, else
+    /// the absolute path. `~` and a relative path (`.`) are resolved first,
+    /// against the home and the current directory.
+    fn settings_directory(&self, directory: &str) -> Result<String>;
 }
 
 pub const USAGE: &str = "\

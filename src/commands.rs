@@ -100,6 +100,13 @@ impl Host for Infra {
         settings::write(&Config::path()?, change)
     }
 
+    fn settings_directory(&self, directory: &str) -> Result<String> {
+        let cwd = std::env::current_dir()?;
+        let directory = config::directory_named(directory, &cwd)?;
+        let config = Config::load_from(&Config::path()?)?;
+        Ok(config.settings_key(&directory, &directory))
+    }
+
     fn agents(&self) -> Vec<AgentLink> {
         if !herdr::available() {
             return Vec::new();

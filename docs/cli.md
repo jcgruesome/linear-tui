@@ -142,6 +142,15 @@ not fit (a number out of range, a choice not among its choices), is an error
 and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A change
 is refused if `config.toml` was edited since the command read it.
 
+A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is
+filed the way the Settings screen files it, so one directory never gets two
+entries. `~` is the home directory and a relative path (`.`) is taken from the
+current directory; then the key is the spelling `config.toml` already has for
+that directory, else the path from `~` when it is under the home directory,
+else the absolute path. `set` and `unset` print the key they used:
+`linear-tui config set 'workspaces.".".team' WEB` run in `~/dev/storefront`
+prints `workspaces."~/dev/storefront".team = WEB`.
+
 ## `linear-tui context [--json] [--workspace <path>]`
 
 What linear-tui is showing in the repository of the current directory (or of
