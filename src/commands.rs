@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::core::entity::{AgentLink, Instance, Organization};
+use crate::core::entity::{AgentLink, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase::Request;
+use crate::core::usecase::settings::Change;
 use crate::infra::disk::snapshot::{self, Shelf};
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
-use crate::infra::{dispatch, herdr};
+use crate::infra::{dispatch, herdr, settings};
 use crate::interface::cli::{self, Host, Linear, USAGE};
 
 /// Run the subcommand `args` names.
@@ -87,6 +88,14 @@ impl Host for Infra {
         config
             .handoff_command(&snapshot::workspace_of(cwd), cwd)
             .map(String::from)
+    }
+
+    fn settings(&self) -> Result<Settings> {
+        settings::read(&Config::path()?)
+    }
+
+    fn write_setting(&self, change: &Change) -> Result<Settings> {
+        settings::write(&Config::path()?, change)
     }
 
     fn agents(&self) -> Vec<AgentLink> {

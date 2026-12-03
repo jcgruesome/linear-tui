@@ -6,6 +6,11 @@ linear-tui works without configuration. Settings live in
 prints where. A key the file does not understand, or a value out of range, is
 reported in a popup when linear-tui starts rather than silently ignored.
 
+Most settings can be changed from inside linear-tui (`g s` opens Settings) or
+from the command line (`linear-tui config set ui.theme light`;
+`linear-tui config list` shows them all, see [cli.md](cli.md)). Either way the
+change goes into this file, and the file can still be edited by hand.
+
 ```toml
 [auth]
 # OAuth tokens are managed automatically via `linear-tui auth login`.

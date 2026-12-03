@@ -4,9 +4,6 @@
 //! [`change`] judges one new value and answers the [`Change`] to write.
 //! Reading and writing config.toml is `crate::config`'s.
 
-// Nothing calls these yet; the file writer, the commands, and the screen that follow do.
-#![allow(dead_code)]
-
 use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
@@ -15,6 +12,8 @@ use crate::core::entity::{
 
 /// What the settings use cases ask of the disk.
 #[derive(Debug, Clone, PartialEq)]
+// Task 5 (the settings screen) sends it; the commands call `change` directly.
+#[allow(dead_code)]
 pub enum Request {
     Write(Change),
 }

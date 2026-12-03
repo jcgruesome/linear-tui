@@ -4,9 +4,6 @@
 //! Credentials (`auth`) are neither read nor written here: `linear-tui auth`
 //! writes them through `config::edit_file`.
 
-// Nothing outside the tests calls these yet; the `config` commands and the settings screen that follow do.
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use anyhow::{Context, Result};

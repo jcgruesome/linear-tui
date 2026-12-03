@@ -110,7 +110,7 @@ wires the two outer layers together, and what every outer layer is handed.
     (`linear-tui tui …`), `issue.rs` lists, searches, shows, creates,
     updates, comments on, and moves issues, and edits and deletes comments;
     `project.rs` lists, shows, creates, updates, and deletes projects and
-    their milestones; `browse.rs` lists teams (and shows one), cycles, saved
+    their milestones; `config.rs` lists, reads, sets, and unsets settings; `browse.rs` lists teams (and shows one), cycles, saved
     views, and favorites — all through `headless.rs`'s `Linear` port, which
     `commands.rs` backs with `dispatch::execute_request`; `resolve.rs` turns
     the names typed into teams, members, labels, projects, milestones,
