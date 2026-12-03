@@ -319,6 +319,14 @@ mod tests {
         assert_eq!(refusal.to_string(), "ui.sidebar_width: must be 18 to 48");
     }
 
+    /// A page of no issues is refused: the page size runs from 1 to
+    /// Linear's largest page.
+    #[test]
+    fn a_page_of_no_issues_is_refused() {
+        let refusal = change(&Settings::default(), "ui.items_per_page", Some("0")).unwrap_err();
+        assert_eq!(refusal.to_string(), "ui.items_per_page: must be 1 to 250");
+    }
+
     /// A number must parse; one that does not is refused with the range.
     #[test]
     fn a_number_that_does_not_parse_is_refused() {

@@ -1056,6 +1056,42 @@ mod tests {
         assert_eq!(after, before.replace("\"default\"", "\"light\""));
     }
 
+    /// An inline table elsewhere in the file is kept byte for byte, and a key
+    /// inside one is changed in place.
+    #[test]
+    fn an_edit_keeps_an_inline_table_as_written() {
+        let before = "[ui]\ntheme = \"default\"\n\n[workspaces]\n\"~/dev/app\" = { team = \"WEB\",  handoff = \"run\" }  # mine\n";
+        let after = edit(before, &key("ui.theme"), Some("light".into())).unwrap();
+        assert_eq!(after, before.replace("\"default\"", "\"light\""));
+
+        let path = vec![
+            "workspaces".to_string(),
+            "~/dev/app".to_string(),
+            "team".to_string(),
+        ];
+        let after = edit(before, &path, Some("SHOP".into())).unwrap();
+        assert_eq!(after, before.replace("\"WEB\"", "\"SHOP\""));
+    }
+
+    /// Every key config.toml understands outside `auth` is a setting the
+    /// Settings screen and `linear-tui config` show, so a new key cannot be
+    /// left out of them unnoticed.
+    #[test]
+    fn every_known_key_outside_auth_is_a_setting() {
+        use crate::core::entity::{Key, definition};
+        let known = KNOWN_KEYS
+            .iter()
+            .filter(|(section, _)| !section.is_empty() && *section != "auth")
+            .flat_map(|(section, keys)| keys.iter().map(|key| vec![*section, *key]));
+        let workspace = WORKSPACE_KEYS
+            .iter()
+            .map(|key| vec!["workspaces", "~/dev/app", *key]);
+        for path in known.chain(workspace) {
+            let key = Key(path.iter().map(|segment| segment.to_string()).collect());
+            assert!(definition(&key).is_some(), "{key} has no setting");
+        }
+    }
+
     #[test]
     fn an_edit_creates_the_tables_it_needs() {
         let after = edit(
