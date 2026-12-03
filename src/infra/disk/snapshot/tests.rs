@@ -134,7 +134,10 @@ fn pruning_keeps_the_newest_few_of_the_instances_that_are_gone() {
     shelf.prune();
     let mut left: Vec<u32> = shelf.read_all().into_iter().map(|(_, s)| s.pid).collect();
     left.sort();
-    assert_eq!(left, [1004, 1005, 1006, 1007, std::process::id()]);
+    // This process's id can sort anywhere among the others.
+    let mut kept = vec![1004, 1005, 1006, 1007, std::process::id()];
+    kept.sort();
+    assert_eq!(left, kept);
 }
 
 #[test]
