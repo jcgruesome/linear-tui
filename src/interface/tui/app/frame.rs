@@ -39,6 +39,12 @@ pub struct FrameState {
     pub detail_lines: u16,
     pub detail_viewport: u16,
     pub offsets: Offsets,
+    /// Right of the sidebar, above the status bar.
+    pub content_area: Rect,
+    /// The pane with its borders; `Rect::ZERO` when none is drawn.
+    pub pane_area: Rect,
+    /// Where the agent's cells go.
+    pub pane_inner: Rect,
 }
 
 /// Scroll offsets of the lists, kept across frames so the viewport does not

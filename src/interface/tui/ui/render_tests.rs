@@ -226,6 +226,92 @@ fn the_detail_view_renders_markdown_and_measures_itself() {
     assert!(app.frame.detail_lines > 0);
 }
 
+/// Puts an open pane on `ENG-42`, its screen holding `text` from the top left.
+fn with_pane(app: &mut App, text: &str) {
+    use crate::core::entity::{AgentStatus, PaneCell, PaneScreen};
+    use crate::interface::tui::app::{PanePhase, PaneView, Side};
+    let (cols, rows) = (60u16, 10u16);
+    let mut cells = vec![PaneCell::default(); usize::from(cols) * usize::from(rows)];
+    for (i, c) in text.chars().enumerate() {
+        cells[i].text = c.to_string();
+    }
+    app.pane = Some(PaneView {
+        identifier: "ENG-42".into(),
+        title: "\u{2733} Claude Code".into(),
+        status: AgentStatus::Working,
+        screen: PaneScreen {
+            cols,
+            rows,
+            cells,
+            cursor: None,
+        },
+        phase: PanePhase::Open,
+        keys: Side::Board,
+        size: (cols, rows),
+    });
+}
+
+/// An open pane sits beside the board, under its title, and measures itself.
+#[test]
+fn an_open_pane_is_drawn_beside_the_board_with_its_title() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    let text = screen_text(&render(&mut app, 200, 40));
+    assert!(
+        text.contains("ENG-42 \u{b7} \u{2733} Claude Code"),
+        "{text}"
+    );
+    assert!(text.contains("hello"), "{text}");
+    assert!(text.contains("Fix the build"), "{text}");
+    let inner = app.frame.pane_inner;
+    assert_eq!((inner.width, inner.height), (86, 38));
+}
+
+/// Under 120 columns of content the pane covers the board.
+#[test]
+fn under_120_columns_the_pane_covers_the_board() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    let text = screen_text(&render(&mut app, 100, 30));
+    assert!(!text.contains("Fix the build"), "{text}");
+    assert_eq!(app.frame.pane_area, app.frame.content_area);
+    let inner = app.frame.pane_inner;
+    assert_eq!((inner.width, inner.height), (74, 28));
+}
+
+/// A frame too small to draw records no pane.
+#[test]
+fn a_frame_too_small_records_no_pane() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    render(&mut app, 200, 40);
+    render(&mut app, 19, 30);
+    assert_eq!(app.frame.pane_area, ratatui::layout::Rect::ZERO);
+    assert_eq!(app.frame.pane_inner, ratatui::layout::Rect::ZERO);
+    assert_eq!(app.frame.content_area, ratatui::layout::Rect::ZERO);
+}
+
+/// A pane still opening shows its title and no screen.
+#[test]
+fn a_pane_still_opening_shows_its_title_and_no_screen() {
+    let mut app = app();
+    with_pane(&mut app, "hello");
+    app.pane.as_mut().unwrap().phase = crate::interface::tui::app::PanePhase::Opening;
+    let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+    terminal
+        .draw(|f| super::draw(f, &mut app, &mut super::Cache::default()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+    assert!(text.contains("ENG-42 \u{b7} opening"), "{text}");
+    let inner = app.frame.pane_inner;
+    for y in inner.y..inner.y + inner.height {
+        for x in inner.x..inner.x + inner.width {
+            assert_eq!(buffer[(x, y)].symbol(), " ", "cell {x},{y}");
+        }
+    }
+}
+
 /// No screen, overlay, or terminal size may panic the renderer.
 #[test]
 fn every_screen_renders_at_every_size() {
@@ -235,7 +321,7 @@ fn every_screen_renders_at_every_size() {
             sizes.push((width, height));
         }
     }
-    let setups: [fn(&mut App); 16] = [
+    let setups: [fn(&mut App); 17] = [
         |_| {},
         |app| app.open_issue_detail(),
         |app| {
@@ -269,6 +355,7 @@ fn every_screen_renders_at_every_size() {
         |app| app.open_assignee_change(),
         |app| app.start_new_issue(),
         |app| app.set_error("Something went wrong\nwith a second line"),
+        |app| with_pane(app, "hello"),
     ];
     for (i, setup) in setups.iter().enumerate() {
         for &(width, height) in &sizes {
@@ -409,6 +496,26 @@ mod timings {
         .unwrap()
     }
 
+    /// A screen of coloured, styled text that every cell of paints.
+    fn busy_screen(cols: u16, rows: u16) -> crate::core::entity::PaneScreen {
+        use crate::core::entity::{PaneCell, PaneColor, PaneScreen};
+        let cells = (0..usize::from(cols) * usize::from(rows))
+            .map(|i| PaneCell {
+                text: char::from(b'a' + (i % 26) as u8).to_string(),
+                fg: PaneColor::Indexed((i % 256) as u8),
+                bg: PaneColor::Rgb((i % 7) as u8, 0, 0),
+                bold: i % 3 == 0,
+                ..PaneCell::default()
+            })
+            .collect();
+        PaneScreen {
+            cols,
+            rows,
+            cells,
+            cursor: Some((3, 4)),
+        }
+    }
+
     fn time(label: &str, runs: u32, mut f: impl FnMut()) -> Duration {
         f(); // warm up
         let start = Instant::now();
@@ -456,6 +563,18 @@ mod timings {
         time("detail frame, 100 comments", 500, || {
             terminal
                 .draw(|f| crate::interface::tui::ui::draw(f, &mut thread, &mut cache))
+                .unwrap();
+        });
+
+        let mut piped = app();
+        long_list(&mut piped, 1000);
+        with_pane(&mut piped, "hello");
+        let view = piped.pane.as_mut().unwrap();
+        view.keys = crate::interface::tui::app::Side::Pane;
+        view.screen = busy_screen(100, 50);
+        time("frame with a pane, 100 by 50 agent screen", 500, || {
+            terminal
+                .draw(|f| crate::interface::tui::ui::draw(f, &mut piped, &mut cache))
                 .unwrap();
         });
     }

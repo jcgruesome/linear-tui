@@ -2,10 +2,12 @@ pub mod cycle_detail;
 pub mod cycle_list;
 pub mod issue_detail;
 pub mod issue_list;
+pub mod layout;
 pub mod markdown;
 pub mod new_issue;
 pub mod note;
 pub mod palette;
+pub mod pane;
 pub mod popup;
 pub mod project_detail;
 pub mod project_list;
@@ -24,7 +26,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Theme;
-use crate::interface::tui::app::{App, Input, InputMode, Nav, Popup, Screen, TeamSection};
+use crate::interface::tui::app::{App, Input, InputMode, Nav, Popup, Screen, Side, TeamSection};
 use crate::interface::tui::keys;
 
 /// Narrowest terminal that still gets the sidebar; below it the content pane
@@ -176,23 +178,16 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
         sidebar::draw(f, app, cols[0]);
     }
 
-    let rows = Layout::vertical([
-        Constraint::Length(1), // breadcrumb
-        Constraint::Length(1), // rule
-        Constraint::Min(0),    // content
+    let column = Layout::vertical([
+        Constraint::Min(0),    // main
         Constraint::Length(1), // status bar
     ])
     .split(cols[1]);
-
-    draw_breadcrumb(f, app, rows[0]);
-    let th = app.theme;
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            "\u{2500}".repeat(rows[1].width as usize),
-            Style::default().fg(th.border),
-        )),
-        rows[1],
-    );
+    let main = column[0];
+    app.frame.content_area = main;
+    let split = layout::split(main, app.pane.is_some());
+    app.frame.pane_area = Rect::ZERO;
+    app.frame.pane_inner = Rect::ZERO;
 
     // Each screen resets these as it draws; clear them so a screen without
     // clickable rows does not leave stale targets from the last one behind.
@@ -201,19 +196,46 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
     app.frame.chip_areas.clear();
     app.frame.list_area = Rect::ZERO;
 
-    let content = rows[2];
-    match app.nav.screen {
-        Screen::IssueList => issue_list::draw(f, app, content),
-        Screen::ProjectList => project_list::draw(f, app, content),
-        Screen::CycleList => cycle_list::draw(f, app, content),
-        Screen::ViewList => view_list::draw(f, app, content),
-        Screen::IssueDetail => issue_detail::draw(f, app, &mut cache.detail_markdown, content),
-        Screen::ProjectDetail => project_detail::draw(f, app, content),
-        Screen::CycleDetail => cycle_detail::draw(f, app, content),
-        Screen::Settings => settings::draw(f, app, content),
+    if split.board.width > 0 {
+        let rows = Layout::vertical([
+            Constraint::Length(1), // breadcrumb
+            Constraint::Length(1), // rule
+            Constraint::Min(0),    // content
+        ])
+        .split(split.board);
+
+        draw_breadcrumb(f, app, rows[0]);
+        let th = app.theme;
+        // The board has no border of its own, so beside a pane its rule says
+        // whether it has the keys.
+        let board_has_keys =
+            split.pane.width > 0 && app.pane.as_ref().is_some_and(|p| p.keys == Side::Board);
+        let rule = if board_has_keys { th.accent } else { th.border };
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "\u{2500}".repeat(rows[1].width as usize),
+                Style::default().fg(rule),
+            )),
+            rows[1],
+        );
+
+        let content = rows[2];
+        match app.nav.screen {
+            Screen::IssueList => issue_list::draw(f, app, content),
+            Screen::ProjectList => project_list::draw(f, app, content),
+            Screen::CycleList => cycle_list::draw(f, app, content),
+            Screen::ViewList => view_list::draw(f, app, content),
+            Screen::IssueDetail => issue_detail::draw(f, app, &mut cache.detail_markdown, content),
+            Screen::ProjectDetail => project_detail::draw(f, app, content),
+            Screen::CycleDetail => cycle_detail::draw(f, app, content),
+            Screen::Settings => settings::draw(f, app, content),
+        }
+    }
+    if split.pane.width > 0 {
+        pane::draw(f, app, split.pane, split.board.width > 0);
     }
 
-    draw_status_bar(f, app, rows[3]);
+    draw_status_bar(f, app, column[1]);
 
     app.frame.popup_area = Rect::ZERO;
     if app.view.popup != Popup::None {
@@ -480,6 +502,9 @@ fn draw_too_small(f: &mut Frame, app: &mut App) {
     app.frame.list_area = Rect::ZERO;
     app.frame.sidebar_area = Rect::ZERO;
     app.frame.popup_area = Rect::ZERO;
+    app.frame.content_area = Rect::ZERO;
+    app.frame.pane_area = Rect::ZERO;
+    app.frame.pane_inner = Rect::ZERO;
     let area = f.area();
     f.render_widget(
         Paragraph::new("Terminal too small")

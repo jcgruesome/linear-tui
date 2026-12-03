@@ -19,6 +19,7 @@ mod navigation;
 mod notes;
 mod outbox;
 mod palette;
+mod pane;
 mod popups;
 mod restore;
 mod settings;
@@ -34,6 +35,7 @@ pub use input::*;
 pub use lists::*;
 pub use navigation::*;
 pub use outbox::*;
+pub use pane::*;
 pub use settings::SettingsAsk;
 pub use sidebar::*;
 pub use view::*;
@@ -214,6 +216,8 @@ pub struct App {
     hosted_here: Vec<crate::core::entity::Hosted>,
     /// Whether this build can show an agent's terminal in a pane.
     pub panes: bool,
+    /// The agent's terminal on screen beside the board, if one is open.
+    pub pane: Option<PaneView>,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -333,6 +337,7 @@ impl App {
             hosted: Vec::new(),
             hosted_here: Vec::new(),
             panes: false,
+            pane: None,
             notes: Default::default(),
             handoff: None,
             agents_command: None,
