@@ -1132,11 +1132,14 @@ mod tests {
     }
 
     /// The example `config.toml` in `docs/configuration.md`.
-    fn documented_example() -> &'static str {
+    fn documented_example() -> String {
         let doc = include_str!("../docs/configuration.md");
+        // A Windows checkout ends the lines in `\r\n`, and an edit writes
+        // `\n` back, so the example is compared with `\n` throughout.
+        let doc = doc.replace("\r\n", "\n");
         let start = doc.find("```toml\n").expect("the example") + "```toml\n".len();
         let end = start + doc[start..].find("```").expect("the example's end");
-        &doc[start..end]
+        doc[start..end].to_string()
     }
 
     /// An unset never deletes a comment: not the commented-out keys under
@@ -1145,6 +1148,7 @@ mod tests {
     #[test]
     fn an_unset_on_the_documented_example_keeps_every_comment() {
         let example = documented_example();
+        let example = example.as_str();
         let storefront = || {
             vec![
                 "workspaces".to_string(),
@@ -1246,18 +1250,21 @@ mod tests {
         assert_eq!(config.settings_key(&dir, &dir), tilde);
 
         let spelled = absolute.display().to_string();
-        let config =
-            Config::parse(&format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n")).unwrap();
+        let config = Config::parse(&format!("[workspaces.'{spelled}']\nteam = \"WEB\"\n")).unwrap();
         let dir = directory_named(&tilde, &cwd).unwrap();
         assert_eq!(config.settings_key(&dir, &dir), spelled);
 
         // Not in the file: from `~` under the home directory, else absolute.
         assert_eq!(Config::default().settings_key(&dir, &dir), tilde);
-        let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
-        assert_eq!(
-            Config::default().settings_key(&dir, &dir),
-            "/nowhere/at/all"
-        );
+        // `/nowhere` is only an absolute path where roots have no drive.
+        #[cfg(unix)]
+        {
+            let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
+            assert_eq!(
+                Config::default().settings_key(&dir, &dir),
+                "/nowhere/at/all"
+            );
+        }
     }
 
     /// `.` and other relative paths are taken from the current directory.

@@ -70,14 +70,18 @@ impl CommandWatch {
 /// One run of the command. Anything but a clean exit with agents that parse
 /// counts as no agents, with a warning in the log.
 fn list(command: &str, workspace: &Path, limit: Duration) -> Vec<AgentLink> {
-    let spawned = Command::new("sh")
+    let mut shell = Command::new("sh");
+    shell
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    // A group of its own, so stopping the command stops what it started too.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut shell, 0);
+    let spawned = shell.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -100,13 +104,18 @@ fn list(command: &str, workspace: &Path, limit: Duration) -> Vec<AgentLink> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
-                let _ = child.kill();
+                stop(&mut child);
                 let _ = child.wait();
                 break None;
             }
         }
     };
-    let text = reader.join().unwrap_or_default();
+    // A stopped command's output is not read: something it started could
+    // still hold the pipe open, and the reader ends when the pipe closes.
+    let text = match status {
+        Some(_) => reader.join().unwrap_or_default(),
+        None => String::new(),
+    };
     match status {
         Some(status) if status.success() => crate::infra::herdr::parse_agents(&text)
             .inspect_err(|error| tracing::warn!("unreadable agents command output: {error:#}"))
@@ -125,6 +134,24 @@ fn list(command: &str, workspace: &Path, limit: Duration) -> Vec<AgentLink> {
             tracing::warn!("the agents command did not answer in time and was stopped");
             Vec::new()
         }
+    }
+}
+
+/// Kill the command and every process in its group.
+#[cfg(unix)]
+fn stop(child: &mut std::process::Child) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let group = Pid::from_child(child);
+    if let Err(error) = kill_process_group(group, Signal::KILL) {
+        tracing::warn!(%error, "could not stop the agents command");
+    }
+}
+
+/// Kill the command. Windows has no process groups to kill with it.
+#[cfg(not(unix))]
+fn stop(child: &mut std::process::Child) {
+    if let Err(error) = child.kill() {
+        tracing::warn!(%error, "could not stop the agents command");
     }
 }
 
@@ -165,6 +192,32 @@ mod tests {
         let started = Instant::now();
         assert!(list("sleep 30", &here(), Duration::from_millis(200)).is_empty());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// What a hung command started is stopped with it, not left running.
+    #[test]
+    fn a_hung_command_takes_what_it_started_with_it() {
+        let noted =
+            std::env::temp_dir().join(format!("linear-tui-agents-hung-{}.pid", std::process::id()));
+        let command = format!("sleep 30 & echo $! > '{}'; wait", noted.display());
+        assert!(list(&command, &here(), Duration::from_millis(500)).is_empty());
+
+        let pid: i32 = std::fs::read_to_string(&noted)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::fs::remove_file(&noted).unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        // The kill is sent before `list` returns; the process ends just after.
+        let started = Instant::now();
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the sleep outlived the command"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The watch hands over the first answer, then nothing until it changes.
