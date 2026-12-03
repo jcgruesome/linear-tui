@@ -4,6 +4,7 @@
 //! - [`agent_host`]: the background host that runs an agent in a terminal of its own.
 //! - [`herdr`]: the herdr plugin, for the actions that exist only inside it.
 //! - [`disk`]: what linear-tui keeps in files: the view snapshots.
+//! - [`settings`]: the settings in `config.toml`, read and written one key at a time.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
 //! - [`handoff`]: the user's hand-off command, which starts a coding agent.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
@@ -18,4 +19,5 @@ pub mod editor;
 pub mod handoff;
 pub mod herdr;
 pub mod linear;
+pub mod settings;
 pub mod terminal;

@@ -3,22 +3,33 @@
 //! This runs on the tokio runtime, off the UI thread; the main loop spawns one
 //! task per request and sends the resulting [`Message`] back over a channel.
 
+use std::path::Path;
+
 use anyhow::Result;
 
 use crate::core::entity::Handoff;
 use crate::core::entity::Page;
 use crate::core::message::Message;
 use crate::core::usecase::{
-    Request, agent, cycle, favorite, issue, notes, project, team, user, view,
+    Request, agent, cycle, favorite, issue, notes, project, settings, team, user, view,
 };
 use crate::infra::linear::client::LinearClient;
 
-/// Run one request against the API and turn the outcome into a [`Message`].
+/// Run one request against the API, or against `config` (the path of
+/// config.toml) for a settings read or write, and turn the outcome into a
+/// [`Message`].
 ///
 /// A failure comes back as [`Message::Failed`] carrying the request, so the app
-/// can undo exactly what that request stood for.
-pub async fn execute_request(client: &LinearClient, req: Request, per_page: u32) -> Message {
-    match run_request(client, &req, per_page).await {
+/// can undo exactly what that request stood for. A settings read or write
+/// that fails answers [`Message::SettingsRefused`] instead, so the reason
+/// shows where the settings are.
+pub async fn execute_request(
+    client: &LinearClient,
+    req: Request,
+    per_page: u32,
+    config: &Path,
+) -> Message {
+    match run_request(client, &req, per_page, config).await {
         Ok(msg) => msg,
         Err(e) => Message::Failed {
             request: Box::new(req),
@@ -27,7 +38,12 @@ pub async fn execute_request(client: &LinearClient, req: Request, per_page: u32)
     }
 }
 
-async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Result<Message> {
+async fn run_request(
+    client: &LinearClient,
+    req: &Request,
+    per_page: u32,
+    config: &Path,
+) -> Result<Message> {
     let append = req.cursor().is_some();
     match req {
         Request::Issue(req) => issue(client, req, per_page, append).await,
@@ -94,6 +110,18 @@ async fn run_request(client: &LinearClient, req: &Request, per_page: u32) -> Res
         Request::Agent(agent::Request::StopHost { identifier }) => {
             crate::infra::agent_host::stop(identifier).await?;
             Ok(Message::HostStopped(identifier.clone()))
+        }
+        Request::Settings(settings::Request::Read) => {
+            Ok(match crate::infra::settings::read(config) {
+                Ok(settings) => Message::SettingsRead(settings),
+                Err(e) => Message::SettingsRefused(format!("{e:#}")),
+            })
+        }
+        Request::Settings(settings::Request::Write(change)) => {
+            Ok(match crate::infra::settings::write(config, change) {
+                Ok(settings) => Message::SettingsChanged(settings),
+                Err(e) => Message::SettingsRefused(format!("{e:#}")),
+            })
         }
     }
 }
@@ -296,7 +324,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::core::entity::TeamId;
+    use crate::core::entity::{Key, TeamId, Value};
     use crate::infra::linear::client::StaticCredentials;
 
     fn client(server: &MockServer) -> LinearClient {
@@ -319,7 +347,14 @@ mod tests {
             team_id: TeamId::new("t1"),
             after: Some("c1".into()),
         });
-        match execute_request(&client(&server), request, 50).await {
+        match execute_request(
+            &client(&server),
+            request,
+            50,
+            Path::new("/nonexistent/config.toml"),
+        )
+        .await
+        {
             Message::Cycles { team_id, page } => {
                 assert_eq!(team_id, "t1");
                 assert!(page.append, "a page after a cursor extends the list");
@@ -337,13 +372,108 @@ mod tests {
             .await;
 
         let request = Request::Team(team::Request::Teams);
-        match execute_request(&client(&server), request.clone(), 50).await {
+        match execute_request(
+            &client(&server),
+            request.clone(),
+            50,
+            Path::new("/nonexistent/config.toml"),
+        )
+        .await
+        {
             Message::Failed {
                 request: failed,
                 error,
             } => {
                 assert_eq!(*failed, request);
                 assert!(error.contains("500"), "{error}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A config file path inside a fresh temporary directory, holding `text`.
+    fn config_file(name: &str, text: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-dispatch-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A client that must not be called: a settings write is not Linear's.
+    fn no_client() -> LinearClient {
+        LinearClient::with_header("unused".into())
+    }
+
+    #[tokio::test]
+    async fn a_settings_write_answers_with_the_new_settings() {
+        let path = config_file("write", "[ui]\ntheme = \"ocean\"\n");
+        let before = crate::infra::settings::read(&path).unwrap();
+        let change = settings::Change {
+            key: Key::parse("ui.theme").unwrap(),
+            value: Some(Value::Text("light".into())),
+            revision: before.revision,
+        };
+        let request = Request::Settings(settings::Request::Write(change));
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsChanged(after) => {
+                assert_eq!(
+                    after.values[&Key::parse("ui.theme").unwrap()],
+                    Value::Text("light".into())
+                );
+                assert_eq!(after, crate::infra::settings::read(&path).unwrap());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settings_write_that_fails_answers_with_the_reason() {
+        let path = config_file("refused", "[ui]\ntheme = \"ocean\"\n");
+        let stale = settings::Change {
+            key: Key::parse("ui.theme").unwrap(),
+            value: Some(Value::Text("light".into())),
+            revision: 1,
+        };
+        let request = Request::Settings(settings::Request::Write(stale));
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsRefused(reason) => {
+                assert_eq!(reason, "config.toml changed on disk: reopen Settings");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"ocean\"\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_settings_read_answers_with_the_file_as_it_is_now() {
+        let path = config_file("read", "[ui]\ntheme = \"ocean\"\n");
+        std::fs::write(&path, "[ui]\ntheme = \"light\"\n").unwrap();
+        let request = Request::Settings(settings::Request::Read);
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsRead(now) => {
+                assert_eq!(now, crate::infra::settings::read(&path).unwrap());
+                assert_eq!(
+                    now.values[&Key::parse("ui.theme").unwrap()],
+                    Value::Text("light".into())
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settings_read_that_fails_answers_with_the_reason() {
+        let path = config_file("unreadable", "[ui]\nsidebar = \"yes\"\n");
+        let request = Request::Settings(settings::Request::Read);
+        match execute_request(&no_client(), request, 50, &path).await {
+            Message::SettingsRefused(reason) => {
+                assert_eq!(reason, "ui.sidebar in config.toml must be true or false");
             }
             other => panic!("unexpected {other:?}"),
         }

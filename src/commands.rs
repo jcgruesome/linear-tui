@@ -10,16 +10,17 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::config::Config;
-use crate::core::entity::{AgentLink, AgentStatus, Hosted, Instance, Organization};
+use crate::config::{self, Config};
+use crate::core::entity::{AgentLink, AgentStatus, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
+use crate::core::usecase::settings::Change;
 use crate::core::usecase::{Request, agent};
 use crate::infra::agent_host;
 use crate::infra::disk::snapshot::{self, Shelf};
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
-use crate::infra::{dispatch, herdr};
+use crate::infra::{dispatch, herdr, settings};
 use crate::interface::cli::{self, Host, Linear, USAGE};
 
 /// Run the subcommand `args` names.
@@ -38,7 +39,8 @@ impl Host for Infra {
     type Linear = SignedIn;
 
     async fn linear(&self) -> Result<SignedIn> {
-        let config = Config::load()?;
+        let config_path = Config::path()?;
+        let config = Config::load_from(&config_path)?;
         let token_store = TokenStore::new()?;
         if !auth::has_credentials(&token_store, &config)? {
             bail!(
@@ -49,6 +51,7 @@ impl Host for Infra {
         Ok(SignedIn {
             client: LinearClient::new(method.into_credentials(token_store)),
             per_page: config.ui.items_per_page,
+            config_path,
         })
     }
 
@@ -88,6 +91,21 @@ impl Host for Infra {
         config
             .handoff_command(&snapshot::workspace_of(cwd), cwd)
             .map(String::from)
+    }
+
+    fn settings(&self) -> Result<Settings> {
+        settings::read(&Config::path()?)
+    }
+
+    fn write_setting(&self, change: &Change) -> Result<Settings> {
+        settings::write(&Config::path()?, change)
+    }
+
+    fn settings_directory(&self, directory: &str) -> Result<String> {
+        let cwd = std::env::current_dir()?;
+        let directory = config::directory_named(directory, &cwd)?;
+        let config = Config::load_from(&Config::path()?)?;
+        Ok(config.settings_key(&directory, &directory))
     }
 
     async fn agents(&self) -> Result<Vec<AgentLink>> {
@@ -162,11 +180,13 @@ fn running_links(hosted: &[Hosted], organization: Option<&str>) -> Vec<AgentLink
 struct SignedIn {
     client: LinearClient,
     per_page: u32,
+    /// Where config.toml is, for a request that writes a setting.
+    config_path: PathBuf,
 }
 
 impl Linear for SignedIn {
     async fn execute(&self, request: Request) -> Message {
-        dispatch::execute_request(&self.client, request, self.per_page).await
+        dispatch::execute_request(&self.client, request, self.per_page, &self.config_path).await
     }
 }
 
@@ -214,10 +234,20 @@ async fn auth(args: &[String]) -> Result<()> {
             let Some(client_id) = args.get(1) else {
                 anyhow::bail!("Usage: linear-tui auth set-oauth <client-id> [client-secret]");
             };
-            let mut config = Config::load()?;
-            config.auth.oauth_client_id = Some(client_id.clone());
-            config.auth.oauth_client_secret = args.get(2).cloned();
-            config.save()?;
+            // No secret given removes the one stored before.
+            config::edit_file(
+                &Config::path()?,
+                &[
+                    (
+                        &["auth", "oauth_client_id"],
+                        Some(client_id.as_str().into()),
+                    ),
+                    (
+                        &["auth", "oauth_client_secret"],
+                        args.get(2).map(|secret| secret.as_str().into()),
+                    ),
+                ],
+            )?;
 
             println!("Logins will now use your application ({client_id}).");
             println!("Register these redirect URIs on it:");
@@ -230,12 +260,11 @@ async fn auth(args: &[String]) -> Result<()> {
         Some("logout") => {
             let clear_key = args.iter().any(|arg| arg == "--all");
             let name = args[1..].iter().find(|arg| !arg.starts_with("--"));
-            let mut config = Config::load()?;
+            let config = Config::load()?;
 
             if clear_key {
                 token_store.clear()?;
-                config.auth.api_key = None;
-                config.save()?;
+                config::edit_file(&Config::path()?, &[(&["auth", "api_key"], None)])?;
                 println!("Logged out of every workspace. Stored tokens and API key removed.");
                 return Ok(());
             }

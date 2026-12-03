@@ -250,6 +250,18 @@ mod tests {
                 other => panic!("the agent commands asked for {other:?}"),
             })
         }
+        fn settings(&self) -> Result<crate::core::entity::Settings> {
+            unreachable!("the agent commands read no settings")
+        }
+        fn write_setting(
+            &self,
+            _change: &crate::core::usecase::settings::Change,
+        ) -> Result<crate::core::entity::Settings> {
+            unreachable!("the agent commands write no settings")
+        }
+        fn settings_directory(&self, _directory: &str) -> Result<String> {
+            unreachable!("the agent commands file no settings")
+        }
     }
 
     fn args(list: &[&str]) -> Vec<String> {

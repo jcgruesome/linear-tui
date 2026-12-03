@@ -31,6 +31,8 @@ pub enum Ctx {
     CycleList,
     CycleDetail,
     ViewList,
+    /// linear-tui's own settings.
+    Settings,
     /// The navigation sidebar has focus.
     Sidebar,
     /// A `g` is pending; the next key finishes the chord.
@@ -46,6 +48,8 @@ pub enum Ctx {
     Rename,
     /// Rewriting an issue's description in linear-tui's own field.
     Describe,
+    /// Typing a setting's new value.
+    Setting,
 }
 
 impl From<Screen> for Ctx {
@@ -58,6 +62,7 @@ impl From<Screen> for Ctx {
             Screen::CycleList => Self::CycleList,
             Screen::CycleDetail => Self::CycleDetail,
             Screen::ViewList => Self::ViewList,
+            Screen::Settings => Self::Settings,
         }
     }
 }
@@ -125,6 +130,7 @@ const TEXT: &[Ctx] = &[
     IssueDescription,
     Rename,
     Describe,
+    Setting,
 ];
 /// Multi-line text fields.
 const MULTILINE: &[Ctx] = &[Comment, Note, IssueDescription, Describe];
@@ -139,6 +145,7 @@ const SUBMITTABLE: &[Ctx] = &[
     IssuePriority,
     Rename,
     Describe,
+    Setting,
 ];
 /// Every input mode that Esc abandons.
 const EDITING: &[Ctx] = &[
@@ -150,6 +157,7 @@ const EDITING: &[Ctx] = &[
     IssuePriority,
     Rename,
     Describe,
+    Setting,
 ];
 
 /// Which modifiers a [`Key`] requires.
@@ -647,6 +655,12 @@ pub static BINDINGS: &[Binding] = &[
             &["claude", "delegate", "start", "work"],
         )
         .on(ISSUE_SCREENS),
+    // Linear's own `g s`.
+    bind(&[plain('s')], &[GoTo], App::open_settings)
+        .help(Section::GoTo, "g s", "Settings")
+        .hint(0, "s", "settings")
+        .command("Settings", &["config", "preferences", "theme", "options"])
+        .on(NORMAL),
     // vim: gg
     bind(&[plain('g')], &[GoTo], first).hint(0, "g", "top"),
     // Destination jumps by number, a TUI shorthand for the sidebar. Linear has
@@ -839,6 +853,41 @@ pub static BINDINGS: &[Binding] = &[
     bind(&[plain('F')], ISSUE_LISTS, App::clear_filters)
         .command("Clear filters", &["reset"])
         .in_section(Section::SearchFilter),
+    // --- The settings screen, whose keys its bottom line shows ---
+    bind(&[plain('j'), code(KeyCode::Down)], &[Settings], |app| {
+        app.move_setting(1)
+    })
+    .hint(1, "\u{2191}\u{2193}", "move"),
+    bind(&[plain('k'), code(KeyCode::Up)], &[Settings], |app| {
+        app.move_setting(-1)
+    }),
+    bind(
+        &[code(KeyCode::Enter), plain(' ')],
+        &[Settings],
+        App::change_setting_under_cursor,
+    )
+    .hint(2, "enter", "change"),
+    bind(
+        &[plain('x'), code(KeyCode::Backspace)],
+        &[Settings],
+        App::unset_setting_under_cursor,
+    )
+    .hint(3, "x", "unset"),
+    bind(&[code(KeyCode::Tab)], &[Settings], |app| {
+        app.next_settings_section(1)
+    })
+    .hint(4, "tab", "section"),
+    bind(&[code(KeyCode::BackTab)], &[Settings], |app| {
+        app.next_settings_section(-1)
+    }),
+    bind(
+        &[code(KeyCode::Esc), plain('q')],
+        &[Settings],
+        App::leave_settings,
+    )
+    .hint(5, "esc", "back"),
+    // A value is one line: Enter submits it.
+    bind(&[bare(KeyCode::Enter)], &[Setting], App::submit_setting),
     // --- Mouse, routed by `App::click` ---
     documented(Section::Mouse, "click", "Select; click again to open"),
     documented(Section::Mouse, "click", "Sidebar, chips, group headers"),
@@ -946,6 +995,7 @@ pub fn context(app: &App) -> Ctx {
         InputMode::Note => Note,
         InputMode::Title => Rename,
         InputMode::Description => Describe,
+        InputMode::Setting => Setting,
         InputMode::NewIssue => match app.view.new_issue.as_ref().map(|form| form.field) {
             Some(FormField::Description) => IssueDescription,
             Some(FormField::Priority) => IssuePriority,
@@ -1265,6 +1315,7 @@ fn cancel(app: &mut App) {
         InputMode::Note => app.cancel_note(),
         InputMode::NewIssue => app.cancel_new_issue(),
         InputMode::Title | InputMode::Description => app.cancel_edit(),
+        InputMode::Setting => app.cancel_setting(),
         InputMode::Normal => {}
     }
 }
@@ -1276,6 +1327,7 @@ fn submit(app: &mut App) {
         InputMode::NewIssue => app.submit_new_issue(),
         InputMode::Title => app.submit_rename(),
         InputMode::Description => app.submit_description(),
+        InputMode::Setting => app.submit_setting(),
         InputMode::Search | InputMode::Normal => {}
     }
 }
@@ -1288,6 +1340,7 @@ fn active_input(app: &mut App) -> Option<&mut Input> {
         InputMode::Note => Some(&mut app.view.note),
         InputMode::Title => Some(&mut app.view.title),
         InputMode::Description => Some(&mut app.view.description),
+        InputMode::Setting => Some(&mut app.view.setting),
         InputMode::NewIssue => app
             .view
             .new_issue

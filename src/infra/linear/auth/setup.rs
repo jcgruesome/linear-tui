@@ -3,7 +3,7 @@ use std::io::{self, Write};
 
 use super::oauth;
 use super::token::TokenStore;
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::core::entity::Viewer;
 
 const API_KEY_SETTINGS_URL: &str = "https://linear.app/settings/account/security";
@@ -78,9 +78,10 @@ async fn api_key_login() -> Result<bool> {
 pub async fn save_api_key(key: &str) -> Result<Viewer> {
     let viewer = super::identify(&super::AuthMethod::ApiKey(key.to_string())).await?;
 
-    let mut config = Config::load()?;
-    config.auth.api_key = Some(key.to_string());
-    config.save()?;
+    config::edit_file(
+        &Config::path()?,
+        &[(&["auth", "api_key"], Some(key.into()))],
+    )?;
 
     Ok(viewer)
 }

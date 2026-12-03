@@ -5,6 +5,7 @@
 //! `main` drives a [`Runtime`] against the real terminal, or — headless —
 //! against an in-memory one that only agents read.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use ratatui::{Terminal, backend::Backend};
 use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
+use crate::config::Config;
 use crate::core::entity::Origin;
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
@@ -39,6 +41,8 @@ pub struct Runtime {
     pub app: App,
     cache: ui::Cache,
     client: Arc<LinearClient>,
+    /// Where config.toml is: settings are written there, and read back.
+    config_path: Arc<PathBuf>,
     tx: mpsc::UnboundedSender<Message>,
     rx: mpsc::UnboundedReceiver<Message>,
     origin: Origin,
@@ -64,19 +68,22 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(app: App, client: LinearClient, origin: Origin, recorder: Option<Recorder>) -> Self {
+    pub fn new(
+        app: App,
+        client: LinearClient,
+        config_path: PathBuf,
+        origin: Origin,
+        recorder: Option<Recorder>,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         // Only the herdr plugin writes the agents file.
         let agents = app.herdr.then(AgentWatch::new).flatten();
-        // Elsewhere the user's own command lists them, when one is set.
-        let listed = (!app.herdr)
-            .then(|| app.agents_command.clone())
-            .flatten()
-            .map(|command| CommandWatch::start(command, origin.workspace.clone()));
+        let listed = command_watch(&app, &origin);
         Self {
             app,
             cache: ui::Cache::default(),
             client: Arc::new(client),
+            config_path: Arc::new(config_path),
             tx,
             rx,
             origin,
@@ -98,9 +105,11 @@ impl Runtime {
     /// fresh `app`, since nothing loaded from one workspace means anything in
     /// the next. Answers still on their way from the last session have
     /// nowhere to land. The view recorder, the control channel, and the
-    /// commands waiting on it carry over.
+    /// commands waiting on it carry over. The agents are listed by the new
+    /// app's command, which config.toml, read again, may have changed.
     pub fn restart(&mut self, app: App, client: LinearClient) {
         let (tx, rx) = mpsc::unbounded_channel();
+        self.listed = command_watch(&app, &self.origin);
         self.app = app;
         self.client = Arc::new(client);
         self.tx = tx;
@@ -146,10 +155,11 @@ impl Runtime {
                 continue;
             }
             let client = Arc::clone(&self.client);
+            let config_path = Arc::clone(&self.config_path);
             let tx = self.tx.clone();
             let per_page = self.app.items_per_page;
             tokio::spawn(async move {
-                let msg = dispatch::execute_request(&client, req, per_page).await;
+                let msg = dispatch::execute_request(&client, req, per_page, &config_path).await;
                 let _ = tx.send(msg);
             });
         }
@@ -184,10 +194,40 @@ impl Runtime {
         let mut moved = false;
         while let Ok(msg) = self.rx.try_recv() {
             self.app.outbox.inflight = self.app.outbox.inflight.saturating_sub(1);
+            let saved = matches!(msg, Message::SettingsChanged(_));
+            let read = saved || matches!(msg, Message::SettingsRead(_));
             self.app.handle_message(msg);
+            if read {
+                self.apply_read_config(saved);
+            }
             moved = true;
         }
         moved
+    }
+
+    /// A setting was saved, or the settings read again: read config.toml
+    /// back and apply what changed in it, so the change shows at once. A new
+    /// agents command is run in place of the old. `saved` says which it was,
+    /// for the words of a file that cannot be read.
+    fn apply_read_config(&mut self, saved: bool) {
+        let config = match Config::load_from(&self.config_path) {
+            Ok(config) => config,
+            Err(e) if saved => {
+                return self.app.set_error(format!(
+                    "Saved, but config.toml could not be read back: {e:#}"
+                ));
+            }
+            Err(e) => {
+                return self
+                    .app
+                    .set_error(format!("config.toml could not be read: {e:#}"));
+            }
+        };
+        let agents_command = self.app.agents_command.clone();
+        self.app.apply_config(&config);
+        if self.app.agents_command != agents_command {
+            self.listed = command_watch(&self.app, &self.origin);
+        }
     }
 
     /// Carry out the commands agents have sent. Returns whether any came.
@@ -337,6 +377,15 @@ impl Runtime {
     }
 }
 
+/// The watch on the user's own `agents` command, which lists the agents
+/// outside herdr; none inside herdr, or with no command set.
+fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
+    (!app.herdr)
+        .then(|| app.agents_command.clone())
+        .flatten()
+        .map(|command| CommandWatch::start(command, origin.workspace.clone()))
+}
+
 /// For a request that acts outside linear-tui rather than on Linear: what
 /// it would do, and the status line it ends with.
 fn external(request: &Request) -> Option<(String, &'static str)> {
@@ -396,6 +445,7 @@ fn text_of(buffer: &Buffer) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::usecase::settings;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
 
@@ -464,11 +514,212 @@ mod tests {
             herdr_pane: None,
         };
         let client = LinearClient::with_header("unused".into());
-        let mut runtime = Runtime::new(app, client, origin, None);
+        let mut runtime =
+            Runtime::new(app, client, "/nonexistent/config.toml".into(), origin, None);
         runtime.hold_external();
         runtime.send_queued(Instant::now());
         assert!(runtime.app.handing_off.is_none());
         assert_eq!(runtime.held, ["would hand ENG-42 off with `run`"]);
+    }
+
+    /// Once a setting is saved, the main loop reads config.toml back and
+    /// the app takes it on: the change shows without a restart.
+    #[tokio::test]
+    async fn a_saved_setting_is_read_back_and_applied() {
+        let dir = std::env::temp_dir().join(format!("linear-tui-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"ocean\"\nsidebar_width = 40\n").unwrap();
+
+        let mut app = App::new(&Config::default());
+        app.outbox.requests.clear();
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path, origin, None);
+        runtime
+            .tx
+            .send(Message::SettingsChanged(Default::default()))
+            .unwrap();
+        assert!(runtime.receive());
+
+        let ocean = crate::config::Theme::from_name(crate::config::ThemeName::Ocean);
+        assert_eq!(runtime.app.theme, ocean);
+        assert_eq!(runtime.app.view.sidebar.width, 40);
+        assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+    }
+
+    /// A new session lists the agents with its own command.
+    #[tokio::test]
+    async fn a_new_session_lists_the_agents_with_its_own_command() {
+        let origin = Origin {
+            workspace: std::env::temp_dir(),
+            cwd: std::env::temp_dir(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = || LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(
+            App::new(&Config::default()),
+            client(),
+            "/nonexistent/config.toml".into(),
+            origin,
+            None,
+        );
+        assert!(runtime.listed.is_none());
+
+        let mut app = App::new(&Config::default());
+        app.agents_command = Some("echo []".into());
+        runtime.restart(app, client());
+        assert!(runtime.listed.is_some());
+    }
+
+    /// Wait for the runtime to receive an answer to what it sent.
+    async fn answered(runtime: &mut Runtime) {
+        for _ in 0..200 {
+            if runtime.receive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no answer came");
+    }
+
+    /// A file changed by hand is read again on request: the change shows,
+    /// and the next change saved is judged against the new reading.
+    #[tokio::test]
+    async fn a_file_changed_by_hand_is_read_again_and_written_against() {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-runtime-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"ocean\"\n").unwrap();
+
+        let mut app = App::new(&Config::load_from(&path).unwrap());
+        app.settings = crate::infra::settings::read(&path).unwrap();
+        app.outbox.requests.clear();
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
+
+        std::fs::write(&path, "[ui]\ntheme = \"ocean\"\nsidebar_width = 40\n").unwrap();
+        runtime.app.request(settings::Request::Read);
+        runtime.send_queued(Instant::now());
+        answered(&mut runtime).await;
+        assert_eq!(
+            runtime.app.settings,
+            crate::infra::settings::read(&path).unwrap()
+        );
+        assert_eq!(runtime.app.view.sidebar.width, 40);
+
+        let change = settings::change(&runtime.app.settings, "ui.theme", Some("light")).unwrap();
+        runtime.app.request(settings::Request::Write(change));
+        runtime.send_queued(Instant::now());
+        answered(&mut runtime).await;
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+        let light = crate::config::Theme::from_name(crate::config::ThemeName::Light);
+        assert_eq!(runtime.app.theme, light);
+    }
+
+    /// A runtime working on the config file at `path`, its settings as read
+    /// from it (or none, when `read` is false).
+    fn on_config(path: &std::path::Path, read: bool) -> Runtime {
+        let mut app = App::new(&Config::load_from(path).unwrap());
+        if read {
+            app.settings = crate::infra::settings::read(path).unwrap();
+        }
+        app.outbox.requests.clear();
+        let origin = Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        Runtime::new(app, client, path.to_path_buf(), origin, None)
+    }
+
+    /// Send what the app queued and take the answers, until nothing is left
+    /// to send or to wait for.
+    async fn settle(runtime: &mut Runtime) {
+        for _ in 0..200 {
+            runtime.send_queued(Instant::now());
+            if runtime.app.outbox.inflight == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            runtime.receive();
+        }
+        panic!("the settings never settled");
+    }
+
+    fn scratch_config(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-runtime-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Two changes asked for before the first is answered both land: the
+    /// second waits for the first and is judged against what it left.
+    #[tokio::test]
+    async fn two_changes_asked_back_to_back_both_land() {
+        let path = scratch_config("back-to-back", "[ui]\ntheme = \"ocean\"\nsidebar = true\n");
+        let mut runtime = on_config(&path, true);
+        runtime.app.nav.screen = crate::interface::tui::app::Screen::Settings;
+        // Appearance: theme, sidebar, sidebar width.
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        runtime.app.view.settings_row = 0;
+        runtime.app.unset_setting_under_cursor();
+        settle(&mut runtime).await;
+
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[ui]\nsidebar = false\n"
+        );
+        assert_eq!(
+            runtime.app.settings,
+            crate::infra::settings::read(&path).unwrap()
+        );
+    }
+
+    /// Opening the settings and changing a row in one go: the change waits
+    /// for the file to be read, and the screen ends with the new value.
+    #[tokio::test]
+    async fn opening_the_settings_and_changing_a_row_at_once_shows_the_change() {
+        let path = scratch_config("open-and-change", "[ui]\ntheme = \"ocean\"\n");
+        let mut runtime = on_config(&path, false);
+        runtime.app.open_settings();
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        settle(&mut runtime).await;
+
+        assert_eq!(runtime.app.view.error_popup, None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"ocean\"\nsidebar = false\n"
+        );
+        let row = runtime.app.setting_under_cursor().unwrap();
+        assert_eq!(row.value, Some(crate::core::entity::Value::Switch(false)));
     }
 
     /// A test terminal the runtime can draw on.
@@ -489,7 +740,8 @@ mod tests {
             pid: 1,
             herdr_pane: None,
         };
-        let mut runtime = Runtime::new(app, client, origin, None);
+        let mut runtime =
+            Runtime::new(app, client, "/nonexistent/config.toml".into(), origin, None);
         let (tx, rx) = mpsc::unbounded_channel();
         runtime.accept_control(rx);
         let mut terminal = terminal();

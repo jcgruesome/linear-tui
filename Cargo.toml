@@ -61,6 +61,7 @@ open = "5"
 
 # Config
 toml = "0.8"
+toml_edit = "0.22"
 directories = "5"
 
 # Logging

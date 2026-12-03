@@ -16,6 +16,7 @@ use interface::{cli, control};
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -95,11 +96,13 @@ async fn run(args: Vec<String>) -> Result<()> {
         None => (Mode::Terminal, None),
     };
 
-    // Load config and authenticate
-    let mut config = Config::load()?;
+    // Load config and authenticate. The file's path is resolved once: the
+    // runtime writes settings there and reads them back.
+    let config_path = Config::path()?;
+    let config = Config::load_from(&config_path)?;
     let token_store = TokenStore::new()?;
     let auth = match mode {
-        Mode::Terminal => match authenticate(&token_store, &config).await? {
+        Mode::Terminal => match authenticate(&token_store, &config, &config_path).await? {
             Some(auth) => auth,
             None => return Ok(()),
         },
@@ -114,6 +117,10 @@ async fn run(args: Vec<String>) -> Result<()> {
         }
     };
     tracing::info!(method = auth.label(), "authenticated successfully");
+    // Read again now: first-run setup may have written an API key, and the
+    // settings' revision must be that of the file as it is now, or the first
+    // change saved would be refused as made against an old reading.
+    let (config, settings) = read_config(&config_path)?;
     let organization = auth.organization().map(|org| org.id.clone());
 
     // An entry for this directory in config.toml wins over the view
@@ -125,12 +132,8 @@ async fn run(args: Vec<String>) -> Result<()> {
         .inspect_err(|e| tracing::warn!("snapshots disabled: {e:#}"))
         .ok();
     let restored = match &pinned {
-        Some(entry) => {
-            if entry.team.is_some() {
-                config.ui.default_team.clone_from(&entry.team);
-            }
-            None
-        }
+        // Its team, if it names one, is opened on: see `App::apply_config`.
+        Some(_) => None,
         // Asked for an issue, the remembered view is not reopened.
         None if open.is_some() => None,
         None => shelf
@@ -147,9 +150,17 @@ async fn run(args: Vec<String>) -> Result<()> {
     });
 
     let client = LinearClient::new(auth.into_credentials(token_store.clone()));
-    let app = new_app(&config, &token_store, &origin, restored, open.as_deref());
+    let app = new_app(
+        &config,
+        settings,
+        &config_path,
+        &token_store,
+        &origin,
+        restored,
+        open.as_deref(),
+    );
     let workspace = origin.workspace.clone();
-    let mut runtime = Runtime::new(app, client, origin.clone(), recorder);
+    let mut runtime = Runtime::new(app, client, config_path.clone(), origin.clone(), recorder);
 
     // Agents drive this instance through the control channel.
     let endpoint = match control_file {
@@ -167,7 +178,7 @@ async fn run(args: Vec<String>) -> Result<()> {
     };
 
     let mut switcher = Switcher {
-        config,
+        config_path,
         token_store,
         origin,
         shelf,
@@ -215,6 +226,7 @@ fn headless_mode(args: &[String]) -> Result<Mode> {
 async fn authenticate(
     token_store: &TokenStore,
     config: &Config,
+    config_path: &Path,
 ) -> Result<Option<auth::AuthMethod>> {
     if auth::has_credentials(token_store, config)? {
         return auth::resolve_auth(token_store, config.auth.api_key.as_deref())
@@ -227,10 +239,15 @@ async fn authenticate(
     }
 
     // Setup may have written an API key, so the file on disk is newer than ours.
-    let config = Config::load()?;
+    let config = Config::load_from(config_path)?;
     auth::resolve_auth(token_store, config.auth.api_key.as_deref())
         .await
         .map(Some)
+}
+
+/// config.toml at `path`: as the app takes it, and as its settings.
+fn read_config(path: &Path) -> Result<(Config, entity::Settings)> {
+    Ok((Config::load_from(path)?, infra::settings::read(path)?))
 }
 
 /// The view a launch in `origin`'s repository reopens, signed in to
@@ -247,6 +264,8 @@ fn reopen(
 /// A fresh session's state, reopening `restored` or the issue `open` names.
 fn new_app(
     config: &Config,
+    settings: entity::Settings,
+    config_path: &Path,
     token_store: &TokenStore,
     origin: &entity::Origin,
     restored: Option<entity::snapshot::ViewSnapshot>,
@@ -256,15 +275,14 @@ fn new_app(
     let mut app = App::new(config);
     // Inside herdr, the actions that hand work to its plugin are offered.
     app.herdr = herdr::available();
-    app.handoff = config
-        .handoff_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
-    app.agents_command = config
-        .agents_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
-    app.show = config
-        .show_command(&origin.workspace, &origin.cwd)
-        .map(String::from);
+    // The directory's own team and commands, now that it is known.
+    app.directory = Some(app::Directory {
+        workspace: origin.workspace.clone(),
+        cwd: origin.cwd.clone(),
+    });
+    app.apply_config(config);
+    app.settings = settings;
+    app.config_file = Some(config::home_relative(config_path));
     app.workspaces = workspace_entries(token_store);
     if let Some(snapshot) = restored {
         tracing::info!(updated_at = %snapshot.updated_at, "restoring the last view");
@@ -293,7 +311,9 @@ fn workspace_entries(token_store: &TokenStore) -> Vec<entity::Workspace> {
 /// Moving between workspaces: switching ends one session and starts another
 /// on the same screen, with that workspace's credentials and a fresh app.
 struct Switcher {
-    config: Config,
+    /// config.toml, read again for each new session: a setting may have
+    /// been saved since the last.
+    config_path: PathBuf,
     token_store: TokenStore,
     origin: entity::Origin,
     /// Where a view to reopen is looked for after switching workspace.
@@ -313,9 +333,18 @@ impl Switcher {
         let Some(target) = runtime.app.switch_to.take() else {
             return false;
         };
+        let (config, settings) = match read_config(&self.config_path) {
+            Ok(read) => read,
+            Err(e) => {
+                runtime
+                    .app
+                    .set_error(format!("Could not switch workspace: {e:#}"));
+                return true;
+            }
+        };
         // The one await on the UI's path: a token past its expiry is renewed
         // before the new session can send anything. The status line says so.
-        let api_key = self.config.auth.api_key.as_deref();
+        let api_key = config.auth.api_key.as_deref();
         match auth::switch_to(&self.token_store, api_key, &target).await {
             Ok(auth) => {
                 tracing::info!(organization = %target, "switched workspace");
@@ -339,7 +368,9 @@ impl Switcher {
                     },
                 );
                 let app = new_app(
-                    &self.config,
+                    &config,
+                    settings,
+                    &self.config_path,
                     &self.token_store,
                     &self.origin,
                     restored,
@@ -600,4 +631,55 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
     write!(stdout, "\x1b]52;c;{encoded}\x07")?;
     stdout.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config file path inside a fresh temporary directory, holding `text`.
+    fn config_file(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-main-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// What first-run setup does to the file: it writes an API key.
+    fn set_up_api_key(path: &Path) {
+        config::edit_file(path, &[(&["auth", "api_key"], Some("lin_api_k".into()))]).unwrap();
+    }
+
+    fn light_theme(revision: u64) -> usecase::settings::Change {
+        usecase::settings::Change {
+            key: entity::Key::parse("ui.theme").unwrap(),
+            value: Some(entity::Value::Text("light".into())),
+            revision,
+        }
+    }
+
+    /// The settings are read once setup has written the file, so the first
+    /// change saved is judged against the file as it is, and is written. A
+    /// reading taken before setup would be refused.
+    #[test]
+    fn the_settings_read_after_setup_take_the_first_change() {
+        let path = config_file("setup", "[ui]\ntheme = \"ocean\"\n");
+        let (_, before_setup) = read_config(&path).unwrap();
+        set_up_api_key(&path);
+        let (_, after_setup) = read_config(&path).unwrap();
+
+        let stale = infra::settings::write(&path, &light_theme(before_setup.revision));
+        assert_eq!(
+            stale.unwrap_err().to_string(),
+            "config.toml changed on disk: reopen Settings"
+        );
+        let saved = infra::settings::write(&path, &light_theme(after_setup.revision)).unwrap();
+        assert_eq!(
+            saved.values[&entity::Key::parse("ui.theme").unwrap()],
+            entity::Value::Text("light".into())
+        );
+    }
 }

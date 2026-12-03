@@ -22,9 +22,39 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Popup::AssigneeChange(_) => draw_assignee_change(f, app),
         Popup::GroupBy => draw_group_by(f, app),
         Popup::CommentPick(action) => draw_comment_pick(f, app, action),
+        Popup::SettingChoice(_) => draw_setting_choice(f, app),
         Popup::Palette => super::palette::draw(f, app),
         Popup::None => {}
     }
+}
+
+/// A setting's choices, its value ticked.
+fn draw_setting_choice(f: &mut Frame, app: &mut App) {
+    let th = app.theme;
+    let num = numbering(app);
+    let Popup::SettingChoice(key) = app.view.popup.clone() else {
+        return;
+    };
+    let Some(row) = app.settings_rows().into_iter().find(|row| row.key == key) else {
+        return;
+    };
+    let current = row.value.map(|value| value.to_string());
+    let title = row.definition.label;
+    let items: Vec<ListItem> = app
+        .setting_choices()
+        .iter()
+        .enumerate()
+        .map(|(i, choice)| {
+            numbered_item(
+                num(i),
+                vec![],
+                choice,
+                current.as_deref() == Some(*choice),
+                &th,
+            )
+        })
+        .collect();
+    render_popup_list(f, app, title, items, None, 38);
 }
 
 /// Draw a pick-one popup: `items` is its full list, one per row of

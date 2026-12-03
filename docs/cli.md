@@ -66,8 +66,9 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 ````
 
 - `- Focus:` is where keys go: a screen (`issue_list`, `issue_detail`,
-  `project_list`, …), the `sidebar`, a text field (`comment field`,
-  `new issue: title`, …), or `go_to` while a `g` chord waits for its key.
+  `project_list`, …, `settings`), the `sidebar`, a text field (`comment field`,
+  `new issue: title`, `setting field`, …), or `go_to` while a `g` chord waits
+  for its key.
 - `- Open:` names what is open over the screen: a picker (`status picker`),
   the command palette, the help, or an error — which any key dismisses.
 - `- Issue:` is the issue under the cursor, or open.
@@ -103,6 +104,53 @@ interrupt. It needs credentials already set up, and its control channel on.
 Where linear-tui keeps its files: `config` (`config.toml`) and `state` (view
 snapshots, and the herdr plugin's outbox). With `--json`:
 `{ "config": "…", "state": "…" }`. Honors `LINEAR_TUI_STATE_DIR`.
+
+## `linear-tui config list [--directory <path>] [--json]`, `config get <key>`, `config set <key> <value>`, `config unset <key>`
+
+linear-tui's own settings, the ones the Settings screen (`g s`) shows, read and
+changed in `config.toml` without opening the TUI. Credentials are never here:
+`auth.*` keys are refused by every one of these ([authentication.md](authentication.md)).
+
+`list` prints a table of key, value, and where the value is from, `default` or
+`config.toml`; a setting with no value shows `-`. `--directory <path>` adds the
+settings of that directory (`workspaces."<path>".team` and the like).
+
+```markdown
+| Key | Value | From |
+| --- | --- | --- |
+| ui.theme | light | config.toml |
+| ui.items_per_page | 50 | default |
+| agent.handoff | - | default |
+```
+
+With `--json`, `value` is `null` when there is none, a string, a number, or a
+boolean (a switch), `origin` is `file` or `default`, `kind` is `text`,
+`number`, `switch`, or `choice`, and `choices` lists a choice's values (else
+`null`):
+
+```json
+{ "settings": [
+  { "key": "ui.theme", "value": "light", "origin": "file", "kind": "choice",
+    "choices": ["default", "light", "ocean"], "help": "The colors linear-tui draws with. …" }
+] }
+```
+
+`get` prints the value alone on one line (the default if the file sets none),
+and nothing, with exit status 0, when the setting has none. `set` prints
+`<key> = <value>` and `unset` prints `<key> unset`; with `--json` they print
+`{ "key": "…", "value": … }`. A key that is not a setting, or a value that does
+not fit (a number out of range, a choice not among its choices), is an error
+and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A change
+is refused if `config.toml` was edited since the command read it.
+
+A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is
+filed the way the Settings screen files it, so one directory never gets two
+entries. `~` is the home directory and a relative path (`.`) is taken from the
+current directory; then the key is the spelling `config.toml` already has for
+that directory, else the path from `~` when it is under the home directory,
+else the absolute path. `set` and `unset` print the key they used:
+`linear-tui config set 'workspaces.".".team' WEB` run in `~/dev/storefront`
+prints `workspaces."~/dev/storefront".team = WEB`.
 
 ## `linear-tui context [--json] [--workspace <path>]`
 

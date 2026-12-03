@@ -323,9 +323,13 @@ impl Theme {
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = Self::config_path()?;
+        Self::load_from(&Self::path()?)
+    }
+
+    /// The config in the file at `path`; an absent file is the defaults.
+    pub fn load_from(path: &Path) -> Result<Self> {
         if path.exists() {
-            let contents = fs::read_to_string(&path)
+            let contents = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config: {}", path.display()))?;
             Self::parse(&contents)
         } else {
@@ -370,6 +374,13 @@ impl Config {
     /// The entry for `workspace` — the repository — or for `cwd` itself,
     /// the more specific one first.
     pub fn workspace(&self, workspace: &Path, cwd: &Path) -> Option<&WorkspaceConfig> {
+        self.workspace_key(workspace, cwd)
+            .and_then(|key| self.workspaces.get(key))
+    }
+
+    /// The path [`Config::workspace`]'s entry is filed under, as the file
+    /// spells it (`~/dev/storefront`).
+    pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
         let expand = |key: &str| match (key.strip_prefix("~/"), &home) {
             (Some(rest), Some(home)) => home.join(rest),
@@ -377,13 +388,24 @@ impl Config {
         };
         let matches = |dir: &Path| {
             let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            self.workspaces.iter().find_map(|(key, entry)| {
+            self.workspaces.keys().find_map(|key| {
                 let path = expand(key);
                 let path = fs::canonicalize(&path).unwrap_or(path);
-                (path == dir).then_some(entry)
+                (path == dir).then_some(key.as_str())
             })
         };
         matches(cwd).or_else(|| matches(workspace))
+    }
+
+    /// The key the settings for `workspace` (or `cwd`) are filed under: the
+    /// spelling the file already has for the directory
+    /// ([`Config::workspace_key`]), else `workspace` from `~` when it is
+    /// under the home directory, else `workspace` as an absolute path. The
+    /// Settings screen and `linear-tui config` both file a directory's
+    /// settings here, so neither makes a second entry for one directory.
+    pub fn settings_key(&self, workspace: &Path, cwd: &Path) -> String {
+        self.workspace_key(workspace, cwd)
+            .map_or_else(|| home_relative(workspace), String::from)
     }
 
     /// The hand-off command for `workspace` (or `cwd`): the directory's own,
@@ -408,22 +430,475 @@ impl Config {
             .or_else(|| set(&self.agent.show))
     }
 
-    /// Write the config back. It can hold an API key and a client secret, so
-    /// it is written owner-only.
-    pub fn save(&self) -> Result<()> {
-        let contents = toml::to_string_pretty(self)?;
-        crate::private_file::write(&Self::config_path()?, contents.as_bytes())
-    }
-
     pub fn config_dir() -> Result<PathBuf> {
         let dirs = ProjectDirs::from("", "", "linear-tui")
             .context("Failed to determine config directory")?;
         Ok(dirs.config_dir().to_path_buf())
     }
 
-    fn config_path() -> Result<PathBuf> {
+    pub fn path() -> Result<PathBuf> {
         Ok(Self::config_dir()?.join("config.toml"))
     }
+}
+
+/// `path` as a person writes it: under the home directory, from `~`.
+pub fn home_relative(path: &Path) -> String {
+    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    match home.as_deref().map(|home| path.strip_prefix(home)) {
+        Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(Ok(rest)) => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+/// The directory `typed` names, as an absolute path: `~` is the home
+/// directory and a relative path (`.`) is taken from `cwd`. A path that
+/// exists is resolved to its real one; one that does not yet is used as
+/// written, without its `.` segments.
+pub fn directory_named(typed: &str, cwd: &Path) -> Result<PathBuf> {
+    let path = match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let home = directories::BaseDirs::new()
+                .context("Failed to determine the home directory")?
+                .home_dir()
+                .to_path_buf();
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(typed),
+    };
+    let path = cwd.join(path);
+    if path.exists() {
+        return fs::canonicalize(&path)
+            .with_context(|| format!("Failed to resolve {}", path.display()));
+    }
+    Ok(path.components().collect())
+}
+
+/// The text of the config file at `path`, or `None` when there is no file.
+pub fn read_file(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("Failed to read config: {}", path.display())),
+    }
+}
+
+/// Held while config.toml is read, checked, and written back, so two tasks
+/// of one process never interleave and one's change never drops the
+/// other's. (Another process is not held off.)
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold off every other write of config.toml from this process until the
+/// guard is dropped.
+pub fn lock_for_writing() -> Result<std::sync::MutexGuard<'static, ()>> {
+    WRITING
+        .lock()
+        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))
+}
+
+/// Set or remove each key of `changes` in the config file at `path`, keep
+/// everything else, and write the file back owner-only: it can hold an API
+/// key and a client secret. Refused, with the file untouched, when the
+/// result no longer parses as a config. Changes that leave the text as it
+/// was write nothing, so an absent file stays absent.
+pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -> Result<()> {
+    let _writing = lock_for_writing()?;
+    let original = read_file(path)?.unwrap_or_default();
+    let mut text = original.clone();
+    for (key, value) in changes {
+        let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
+        text = edit(&text, &key, value.clone())?;
+    }
+    if text == original {
+        return Ok(());
+    }
+    Config::parse(&text).context("The change would leave config.toml unreadable")?;
+    crate::private_file::write(path, text.as_bytes())
+}
+
+/// `text` with one key set or removed, everything else as it was.
+/// Tables on the way to the key are created when missing.
+///
+/// A replaced value keeps the spacing and the comment that followed the old
+/// one. A key whose way runs through something other than a table is
+/// refused, and so is replacing a table with a value.
+///
+/// A removal never deletes a comment. The comment above a removed key moves
+/// to what follows it: the next key of its table, else the end of the
+/// table. A table the removal left empty is removed too, unless a comment
+/// belongs to it: above or beside its header, or between its header and the
+/// next one (or the end of the file). That table keeps its empty header.
+pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Result<String> {
+    let (name, tables) = path.split_last().context("An empty key names no setting")?;
+    let mut document: toml_edit::DocumentMut = text.parse().context("Failed to parse config")?;
+    match value {
+        Some(value) => set_key(document.as_table_mut(), tables, name, value)?,
+        None => remove_key(&mut document, tables, name)?,
+    }
+    Ok(document.to_string())
+}
+
+/// Set `name` in the table `tables` leads to, creating the tables.
+fn set_key(
+    root: &mut dyn toml_edit::TableLike,
+    tables: &[String],
+    name: &str,
+    mut value: toml_edit::Value,
+) -> Result<()> {
+    let mut table = root;
+    for (depth, segment) in tables.iter().enumerate() {
+        if !table.contains_key(segment) {
+            // Implicit: a table holding only tables gets no header of its own.
+            let mut created = toml_edit::Table::new();
+            created.set_implicit(true);
+            table.insert(segment, toml_edit::Item::Table(created));
+        }
+        table = table
+            .get_mut(segment)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .with_context(|| not_a_table(&tables[..=depth]))?;
+    }
+    match table.get_mut(name) {
+        Some(toml_edit::Item::Value(old)) => {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        Some(_) => anyhow::bail!(
+            "`{}` in config.toml is a table, not a value",
+            dotted(tables, name)
+        ),
+        None => {
+            table.insert(name, toml_edit::Item::Value(value));
+        }
+    }
+    Ok(())
+}
+
+/// Remove `name` from the table `tables` leads to, keeping the comment
+/// above it, then every table on the way that the removal left empty and no
+/// comment belongs to, innermost first.
+fn remove_key(document: &mut toml_edit::DocumentMut, tables: &[String], name: &str) -> Result<()> {
+    let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+    let Some(table) = table_at(root, tables)? else {
+        return Ok(());
+    };
+    let above = match table.get(name) {
+        None => return Ok(()),
+        Some(toml_edit::Item::Value(_)) => {
+            let key = table.key(name).context("a key without its name")?;
+            Some(raw_text(key.leaf_decor().prefix())?.to_string()).filter(|text| text.contains('#'))
+        }
+        Some(_) => anyhow::bail!(
+            "`{}` in config.toml is a table, not a value",
+            dotted(tables, name)
+        ),
+    };
+    if let Some(comment) = above {
+        keep_comment_of(document, tables, name, &comment)?;
+    }
+    let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+    table_at(root, tables)?
+        .context("the key's table vanished")?
+        .remove(name);
+    for depth in (1..=tables.len()).rev() {
+        let (parent, child) = (&tables[..depth - 1], &tables[depth - 1]);
+        let root = document.as_table() as &dyn toml_edit::TableLike;
+        let table = table_ref(root, parent).context("a table on the way vanished")?;
+        let empty = table
+            .get(child)
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|t| t.is_empty());
+        if !empty || has_comment(document, parent, child)? {
+            break;
+        }
+        let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+        table_at(root, parent)?
+            .context("a table on the way vanished")?
+            .remove(child);
+    }
+    Ok(())
+}
+
+/// Move `comment`, the text above the key `name` that is about to be
+/// removed, to what follows the key: the next key printed under the same
+/// header, else the end of that header's table (before the next header, or
+/// at the end of the file).
+fn keep_comment_of(
+    document: &mut toml_edit::DocumentMut,
+    tables: &[String],
+    name: &str,
+    comment: &str,
+) -> Result<()> {
+    let section = header_depth(document, tables);
+    // Every table down to the header is a `Table`: an inline table holds
+    // no table that prints a header.
+    let header = header_ref(document.as_table(), &steps(&tables[..section]))
+        .context("the key's header vanished")?;
+    let own: Vec<&str> = tables[section..]
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .collect();
+    let printed = header.get_values();
+    let at = printed
+        .iter()
+        .position(|(path, _)| path.iter().map(|key| key.get()).eq(own.iter().copied()))
+        .context("the key is not printed under its header")?;
+    let next: Option<Vec<String>> = printed
+        .get(at + 1)
+        .map(|(path, _)| path.iter().map(|key| key.get().to_string()).collect());
+    match next {
+        Some(next) => {
+            let (last, on_the_way) = next.split_last().context("a key without its name")?;
+            let root = document.as_table_mut() as &mut dyn toml_edit::TableLike;
+            let mut path = tables[..section].to_vec();
+            path.extend(on_the_way.iter().cloned());
+            let mut key = table_at(root, &path)?
+                .context("the next key's table vanished")?
+                .key_mut(last)
+                .context("the next key vanished")?;
+            let decor = key.leaf_decor_mut();
+            let old = raw_text(decor.prefix())?.to_string();
+            decor.set_prefix(format!("{comment}{old}"));
+        }
+        None => {
+            let own = headers(document)
+                .into_iter()
+                .position(|(path, _)| is_keys(&path, &tables[..section]))
+                .context("the key's header is not printed")?;
+            match next_header(document, own) {
+                Some(path) => {
+                    let table = header_mut(document.as_table_mut(), &path)
+                        .context("the next header vanished")?;
+                    let decor = table.decor_mut();
+                    let old = match decor.prefix() {
+                        Some(prefix) => raw_text(Some(prefix))?.to_string(),
+                        None => "\n".to_string(),
+                    };
+                    decor.set_prefix(format!("{comment}{old}"));
+                }
+                None => {
+                    let old = raw_text(Some(document.trailing()))?.to_string();
+                    document.set_trailing(format!("{comment}{old}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a comment belongs to the table `child` of the table `parent`
+/// leads to: in its header's decor, beside its name, or, for a table that
+/// prints a header, between that header and the next one (or the end of
+/// the file).
+fn has_comment(document: &toml_edit::DocumentMut, parent: &[String], child: &str) -> Result<bool> {
+    let table = table_ref(document.as_table(), parent).context("a table on the way vanished")?;
+    let (key, item) = table.get_key_value(child).context("the table vanished")?;
+    let mut texts = vec![
+        raw_text(key.leaf_decor().prefix())?,
+        raw_text(key.leaf_decor().suffix())?,
+        raw_text(key.dotted_decor().prefix())?,
+        raw_text(key.dotted_decor().suffix())?,
+    ];
+    let decor = match item {
+        toml_edit::Item::Table(table) => Some(table.decor()),
+        toml_edit::Item::Value(value) => Some(value.decor()),
+        _ => None,
+    };
+    if let Some(decor) = decor {
+        texts.push(raw_text(decor.prefix())?);
+        texts.push(raw_text(decor.suffix())?);
+    }
+    let mut path = parent.to_vec();
+    path.push(child.to_string());
+    let printed = headers(document);
+    if let Some(own) = printed.iter().position(|(p, _)| is_keys(p, &path)) {
+        texts.push(match next_header(document, own) {
+            Some(next) => {
+                let next =
+                    header_ref(document.as_table(), &next).context("the next header vanished")?;
+                raw_text(next.decor().prefix())?
+            }
+            None => raw_text(Some(document.trailing()))?,
+        });
+    }
+    Ok(texts.iter().any(|text| text.contains('#')))
+}
+
+/// One step from a table to a table under it: its key, and which of an
+/// array of tables (`[[...]]`) when it is one.
+type Step = (String, Option<usize>);
+
+/// Every table of the document in the order it is printed, with whether it
+/// prints a header. Dotted tables are left out: they print no header and
+/// their keys are printed with the table they are under. The order follows
+/// `toml_edit`'s own: by position, a table without one right after the
+/// table before it.
+fn headers(document: &toml_edit::DocumentMut) -> Vec<(Vec<Step>, bool)> {
+    fn visit(
+        table: &toml_edit::Table,
+        path: &mut Vec<Step>,
+        array: bool,
+        last: &mut usize,
+        out: &mut Vec<(usize, Vec<Step>, bool)>,
+    ) {
+        if !table.is_dotted() {
+            if let Some(position) = table.position() {
+                *last = position;
+            }
+            let prints = !path.is_empty()
+                && (array || !(table.is_implicit() && table.get_values().is_empty()));
+            out.push((*last, path.clone(), prints));
+        }
+        for (key, item) in table.iter() {
+            match item {
+                toml_edit::Item::Table(inner) => {
+                    path.push((key.to_string(), None));
+                    visit(inner, path, false, last, out);
+                    path.pop();
+                }
+                toml_edit::Item::ArrayOfTables(array) => {
+                    for (index, inner) in array.iter().enumerate() {
+                        path.push((key.to_string(), Some(index)));
+                        visit(inner, path, true, last, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(
+        document.as_table(),
+        &mut Vec::new(),
+        false,
+        &mut 0,
+        &mut out,
+    );
+    out.sort_by_key(|(position, _, _)| *position);
+    out.into_iter()
+        .map(|(_, path, prints)| (path, prints))
+        .collect()
+}
+
+/// The first table printed after the `own`th of [`headers`] that prints a
+/// header.
+fn next_header(document: &toml_edit::DocumentMut, own: usize) -> Option<Vec<Step>> {
+    headers(document)
+        .into_iter()
+        .skip(own + 1)
+        .find_map(|(path, prints)| prints.then_some(path))
+}
+
+fn is_keys(path: &[Step], keys: &[String]) -> bool {
+    path.len() == keys.len()
+        && path
+            .iter()
+            .zip(keys)
+            .all(|((step, index), key)| index.is_none() && step == key)
+}
+
+fn header_ref<'a>(root: &'a toml_edit::Table, path: &[Step]) -> Option<&'a toml_edit::Table> {
+    path.iter()
+        .try_fold(root, |table, (key, index)| match (table.get(key)?, index) {
+            (toml_edit::Item::Table(inner), None) => Some(inner),
+            (toml_edit::Item::ArrayOfTables(array), Some(index)) => array.get(*index),
+            _ => None,
+        })
+}
+
+fn header_mut<'a>(
+    root: &'a mut toml_edit::Table,
+    path: &[Step],
+) -> Option<&'a mut toml_edit::Table> {
+    path.iter().try_fold(root, |table, (key, index)| {
+        match (table.get_mut(key)?, index) {
+            (toml_edit::Item::Table(inner), None) => Some(inner),
+            (toml_edit::Item::ArrayOfTables(array), Some(index)) => array.get_mut(*index),
+            _ => None,
+        }
+    })
+}
+
+/// How many of `tables` lead to the table whose header the key under them
+/// is printed with: the last one that is not dotted.
+fn header_depth(document: &toml_edit::DocumentMut, tables: &[String]) -> usize {
+    let mut table = document.as_table() as &dyn toml_edit::TableLike;
+    let mut depth = 0;
+    for (at, segment) in tables.iter().enumerate() {
+        match table.get(segment) {
+            Some(toml_edit::Item::Table(inner)) => {
+                if !inner.is_dotted() {
+                    depth = at + 1;
+                }
+                table = inner;
+            }
+            Some(item) => match item.as_table_like() {
+                Some(inner) => table = inner,
+                None => break,
+            },
+            None => break,
+        }
+    }
+    depth
+}
+
+/// `keys` as steps through tables that are no arrays of tables.
+fn steps(keys: &[String]) -> Vec<Step> {
+    keys.iter().map(|key| (key.clone(), None)).collect()
+}
+
+/// The text of a piece of decor; absent decor is printed as nothing.
+fn raw_text(raw: Option<&toml_edit::RawString>) -> Result<&str> {
+    match raw {
+        None => Ok(""),
+        Some(raw) => raw
+            .as_str()
+            .context("config.toml decor still points into the parsed text"),
+    }
+}
+
+/// The table `tables` leads to from `root`, or `None` when one on the way is
+/// missing or is not a table.
+fn table_ref<'a>(
+    root: &'a dyn toml_edit::TableLike,
+    tables: &[String],
+) -> Option<&'a dyn toml_edit::TableLike> {
+    tables
+        .iter()
+        .try_fold(root, |table, segment| table.get(segment)?.as_table_like())
+}
+
+/// The table `tables` leads to from `root`, or `None` when one on the way is
+/// missing.
+fn table_at<'a>(
+    root: &'a mut dyn toml_edit::TableLike,
+    tables: &[String],
+) -> Result<Option<&'a mut dyn toml_edit::TableLike>> {
+    let mut table = root;
+    for (depth, segment) in tables.iter().enumerate() {
+        table = match table.get_mut(segment) {
+            None => return Ok(None),
+            Some(item) => item
+                .as_table_like_mut()
+                .with_context(|| not_a_table(&tables[..=depth]))?,
+        };
+    }
+    Ok(Some(table))
+}
+
+fn not_a_table(path: &[String]) -> String {
+    format!("`{}` in config.toml is not a table", path.join("."))
+}
+
+fn dotted(tables: &[String], name: &str) -> String {
+    tables
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 #[cfg(test)]
@@ -572,5 +1047,326 @@ mod tests {
         }
         let entry = table["workspaces"]["~/dev/app"].as_table().unwrap();
         assert_eq!(entry.len(), WORKSPACE_KEYS.len(), "{entry:?}");
+    }
+
+    #[test]
+    fn an_edit_changes_one_key_and_nothing_else() {
+        let before = "# mine\n[ui]\ntheme = \"default\"   # dark\nsidebar_width = 30\n\n[agent]\nhandoff = \"run\"\nmystery = 1\n";
+        let after = edit(before, &["ui".into(), "theme".into()], Some("light".into())).unwrap();
+        assert_eq!(after, before.replace("\"default\"", "\"light\""));
+    }
+
+    /// An inline table elsewhere in the file is kept byte for byte, and a key
+    /// inside one is changed in place.
+    #[test]
+    fn an_edit_keeps_an_inline_table_as_written() {
+        let before = "[ui]\ntheme = \"default\"\n\n[workspaces]\n\"~/dev/app\" = { team = \"WEB\",  handoff = \"run\" }  # mine\n";
+        let after = edit(before, &key("ui.theme"), Some("light".into())).unwrap();
+        assert_eq!(after, before.replace("\"default\"", "\"light\""));
+
+        let path = vec![
+            "workspaces".to_string(),
+            "~/dev/app".to_string(),
+            "team".to_string(),
+        ];
+        let after = edit(before, &path, Some("SHOP".into())).unwrap();
+        assert_eq!(after, before.replace("\"WEB\"", "\"SHOP\""));
+    }
+
+    /// Every key config.toml understands outside `auth` is a setting the
+    /// Settings screen and `linear-tui config` show, so a new key cannot be
+    /// left out of them unnoticed.
+    #[test]
+    fn every_known_key_outside_auth_is_a_setting() {
+        use crate::core::entity::{Key, definition};
+        let known = KNOWN_KEYS
+            .iter()
+            .filter(|(section, _)| !section.is_empty() && *section != "auth")
+            .flat_map(|(section, keys)| keys.iter().map(|key| vec![*section, *key]));
+        let workspace = WORKSPACE_KEYS
+            .iter()
+            .map(|key| vec!["workspaces", "~/dev/app", *key]);
+        for path in known.chain(workspace) {
+            let key = Key(path.iter().map(|segment| segment.to_string()).collect());
+            assert!(definition(&key).is_some(), "{key} has no setting");
+        }
+    }
+
+    #[test]
+    fn an_edit_creates_the_tables_it_needs() {
+        let after = edit(
+            "",
+            &["workspaces".into(), "~/dev/app".into(), "team".into()],
+            Some("WEB".into()),
+        )
+        .unwrap();
+        let config = Config::parse(&after).unwrap();
+        assert_eq!(config.workspaces["~/dev/app"].team.as_deref(), Some("WEB"));
+    }
+
+    #[test]
+    fn removing_a_tables_last_key_removes_the_table() {
+        let after = edit(
+            "[ui]\ntheme = \"light\"\n",
+            &["ui".into(), "theme".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(after.trim(), "");
+    }
+
+    /// The lines of `text` that are a comment, trimmed and sorted, so two
+    /// texts can be compared for having lost or gained one.
+    fn comment_lines(text: &str) -> Vec<&str> {
+        let mut lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('#'))
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    fn key(text: &str) -> Vec<String> {
+        text.split('.').map(str::to_string).collect()
+    }
+
+    /// The example `config.toml` in `docs/configuration.md`.
+    fn documented_example() -> &'static str {
+        let doc = include_str!("../docs/configuration.md");
+        let start = doc.find("```toml\n").expect("the example") + "```toml\n".len();
+        let end = start + doc[start..].find("```").expect("the example's end");
+        &doc[start..end]
+    }
+
+    /// An unset never deletes a comment: not the commented-out keys under
+    /// `[agent]`, not the comment above `[workspaces."~/dev/storefront"]`,
+    /// however many keys are taken out and in what order.
+    #[test]
+    fn an_unset_on_the_documented_example_keeps_every_comment() {
+        let example = documented_example();
+        let storefront = || {
+            vec![
+                "workspaces".to_string(),
+                "~/dev/storefront".to_string(),
+                "team".to_string(),
+            ]
+        };
+        let keys = [
+            storefront(),
+            key("agent.control"),
+            key("ui.default_team"),
+            key("ui.items_per_page"),
+            key("ui.theme"),
+            key("ui.sidebar"),
+            key("ui.sidebar_width"),
+            key("ui.group_by"),
+        ];
+        for key in &keys {
+            let after = edit(example, key, None).unwrap();
+            assert_eq!(
+                comment_lines(&after),
+                comment_lines(example),
+                "{}:\n{after}",
+                key.join(".")
+            );
+            Config::parse(&after).unwrap();
+        }
+        let mut text = example.to_string();
+        for key in &keys {
+            text = edit(&text, key, None).unwrap();
+            assert_eq!(comment_lines(&text), comment_lines(example), "{text}");
+        }
+        let after_storefront = edit(example, &storefront(), None).unwrap();
+        assert_eq!(
+            after_storefront,
+            example.replace("team = \"WEB\"\n", ""),
+            "the table, its comment, and the comments under it all stay"
+        );
+    }
+
+    /// Emptying the first table keeps the comment at the top of the file,
+    /// and with it the table's header.
+    #[test]
+    fn unsetting_the_only_key_of_the_first_table_keeps_the_files_top_comment() {
+        let before = "# my linear-tui\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
+        let after = edit(before, &key("auth.api_key"), None).unwrap();
+        assert_eq!(after, before.replace("api_key = \"k\"\n", ""));
+        assert_eq!(comment_lines(&after), comment_lines(before));
+    }
+
+    /// The comment above a removed key moves to what follows it: the next
+    /// key, or the end of the table, which then keeps its header.
+    #[test]
+    fn unsetting_a_key_keeps_the_comment_above_it() {
+        let before = "[ui]\n# the look\ntheme = \"light\"\nsidebar = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\nsidebar = true\n");
+
+        let before =
+            "[ui]\nsidebar = true\n# the look\ntheme = \"light\"\n\n[agent]\ncontrol = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(
+            after,
+            "[ui]\nsidebar = true\n# the look\n\n[agent]\ncontrol = true\n"
+        );
+
+        let before = "[ui]\n# the look\ntheme = \"light\"\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\n");
+        assert_eq!(comment_lines(&after), comment_lines(before));
+
+        // Written with dotted keys, the comment follows the same rule.
+        let before = "[workspaces]\n# here\n\"~/a\".team = \"A\"\n# there\n\"~/b\".team = \"B\"\n";
+        let path = |dir: &str| vec!["workspaces".into(), dir.into(), "team".into()];
+        let after = edit(before, &path("~/a"), None).unwrap();
+        assert_eq!(
+            after,
+            "[workspaces]\n# here\n# there\n\"~/b\".team = \"B\"\n"
+        );
+        let after = edit(&after, &path("~/b"), None).unwrap();
+        assert_eq!(after, "[workspaces]\n# here\n# there\n");
+    }
+
+    /// A directory is filed under the spelling the file already has for it,
+    /// however it is named: from `~` or as an absolute path.
+    #[test]
+    fn a_directory_is_filed_under_the_files_own_spelling() {
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        let name = format!("linear-tui-no-such-dir-{}", std::process::id());
+        let absolute = home.join(&name);
+        let tilde = format!("~/{name}");
+        let cwd = std::env::temp_dir();
+
+        let config = Config::parse(&format!("[workspaces.\"{tilde}\"]\nteam = \"WEB\"\n")).unwrap();
+        let dir = directory_named(absolute.to_str().unwrap(), &cwd).unwrap();
+        assert_eq!(config.settings_key(&dir, &dir), tilde);
+
+        let spelled = absolute.display().to_string();
+        let config =
+            Config::parse(&format!("[workspaces.\"{spelled}\"]\nteam = \"WEB\"\n")).unwrap();
+        let dir = directory_named(&tilde, &cwd).unwrap();
+        assert_eq!(config.settings_key(&dir, &dir), spelled);
+
+        // Not in the file: from `~` under the home directory, else absolute.
+        assert_eq!(Config::default().settings_key(&dir, &dir), tilde);
+        let dir = directory_named("/nowhere/at/all", &cwd).unwrap();
+        assert_eq!(
+            Config::default().settings_key(&dir, &dir),
+            "/nowhere/at/all"
+        );
+    }
+
+    /// `.` and other relative paths are taken from the current directory.
+    #[test]
+    fn a_relative_directory_is_taken_from_the_current_one() {
+        let cwd = std::env::temp_dir();
+        let real = fs::canonicalize(&cwd).unwrap();
+        assert_eq!(directory_named(".", &cwd).unwrap(), real);
+        assert_eq!(
+            directory_named("./not-made-yet/.", &cwd).unwrap(),
+            cwd.join("not-made-yet")
+        );
+        let key = Config::default().settings_key(&real, &real);
+        assert!(!key.ends_with('.'), "{key}");
+    }
+
+    /// Removing keys the file does not hold writes nothing: `auth logout
+    /// --all` with no config.toml leaves none behind, and a file is not
+    /// rewritten.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_of_the_file_that_changes_nothing_writes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-no-op-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let logout: &[(&[&str], Option<toml_edit::Value>)] = &[
+            (&["auth", "api_key"], None),
+            (&["auth", "oauth_client_id"], None),
+        ];
+        edit_file(&path, logout).unwrap();
+        assert!(!path.exists(), "an absent file stays absent");
+
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, "[ui]\ntheme = \"light\"\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        edit_file(&path, logout).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "the file was rewritten");
+    }
+
+    /// `linear-tui auth`'s writes take their turn with the settings' own.
+    #[test]
+    fn an_edit_of_the_file_waits_for_another_under_way() {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-turns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let other = lock_for_writing().unwrap();
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                edit_file(&path, &[(&["auth", "api_key"], Some("k".into()))])
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!writer.is_finished(), "the edit did not wait its turn");
+        assert!(!path.exists());
+        drop(other);
+        writer.join().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[auth]\napi_key = \"k\"\n"
+        );
+    }
+
+    /// Removing a key the file does not hold leaves the file as it was.
+    #[test]
+    fn removing_an_absent_key_changes_nothing() {
+        let before = "# mine\n[ui]\ntheme = \"light\"\n";
+        let after = edit(before, &["agent".into(), "handoff".into()], None).unwrap();
+        assert_eq!(after, before);
+    }
+
+    /// A key whose way passes through a value, not a table, is refused.
+    #[test]
+    fn an_edit_through_a_value_is_refused() {
+        let error = edit(
+            "ui = 1\n",
+            &["ui".into(), "theme".into()],
+            Some("light".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "`ui` in config.toml is not a table");
+    }
+
+    #[test]
+    fn every_definition_round_trips_through_the_writer_and_the_reader() {
+        use crate::core::entity::{DEFINITIONS, Kind};
+        for definition in DEFINITIONS {
+            let path: Vec<String> = definition
+                .path
+                .iter()
+                .map(|segment| match *segment {
+                    "*" => "~/dev/app".to_string(),
+                    segment => segment.to_string(),
+                })
+                .collect();
+            let value: toml_edit::Value = match definition.kind {
+                Kind::Text => "some text".into(),
+                Kind::Number { min, .. } => min.into(),
+                Kind::Switch => false.into(),
+                Kind::Choice(choices) => choices[choices.len() - 1].into(),
+            };
+            let written = edit("", &path, Some(value)).unwrap();
+            let config = Config::parse(&written)
+                .unwrap_or_else(|e| panic!("{}: {e:#}\n{written}", path.join(".")));
+            assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        }
     }
 }

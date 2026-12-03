@@ -15,13 +15,15 @@ impl App {
         if self.store.teams.is_empty() || self.restore.as_ref().is_some_and(|r| r.dest.is_some()) {
             return None;
         }
-        let screen = self.nav.screen;
+        // The settings screen is never recorded: the page it was opened
+        // from is.
+        let screen = self.nav.page();
         let behind = if screen == Screen::IssueDetail {
             self.nav.detail_return
         } else {
             screen
         };
-        let (rows, rows_total, selected_row) = self.snapshot_rows();
+        let (rows, rows_total, selected_row) = self.snapshot_rows(screen);
         Some(ViewSnapshot {
             version: snap::VERSION,
             workspace: origin.workspace.clone(),
@@ -131,8 +133,8 @@ impl App {
     }
 
     /// The list on screen as rows, with how many it has and which is selected.
-    fn snapshot_rows(&self) -> (Vec<snap::Row>, usize, Option<usize>) {
-        let (rows, cursor): (Vec<snap::Row>, usize) = match self.nav.screen {
+    fn snapshot_rows(&self, screen: Screen) -> (Vec<snap::Row>, usize, Option<usize>) {
+        let (rows, cursor): (Vec<snap::Row>, usize) = match screen {
             Screen::ProjectList => (
                 self.project_rows().iter().map(project_row).collect(),
                 self.project_cursor(),
@@ -149,12 +151,13 @@ impl App {
                     .collect(),
                 self.view.selected_view_index,
             ),
+            Screen::Settings => unreachable!("a snapshot records the page under the settings"),
             Screen::IssueList
             | Screen::IssueDetail
             | Screen::ProjectDetail
             | Screen::CycleDetail => {
                 let issues = self.visible_issues();
-                let cursor = match (&self.store.current_issue, self.nav.screen) {
+                let cursor = match (&self.store.current_issue, screen) {
                     // An issue page may have been stepped away from the cursor.
                     (Some(open), Screen::IssueDetail) => issues
                         .iter()
@@ -260,6 +263,9 @@ impl From<Screen> for snap::Screen {
             Screen::CycleList => Self::CycleList,
             Screen::CycleDetail => Self::CycleDetail,
             Screen::ViewList => Self::ViewList,
+            Screen::Settings => {
+                unreachable!("the settings screen is recorded as the screen it was opened from")
+            }
         }
     }
 }

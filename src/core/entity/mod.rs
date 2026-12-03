@@ -19,6 +19,7 @@ mod note;
 mod page;
 mod preset;
 mod project;
+pub mod settings;
 pub mod snapshot;
 mod team;
 pub mod timestamp;
@@ -34,5 +35,7 @@ pub use note::*;
 pub use page::*;
 pub use preset::*;
 pub use project::*;
+// `settings::Origin` is left out: `instance::Origin` already has that name here.
+pub use settings::{DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition};
 pub use team::*;
 pub use view::*;
