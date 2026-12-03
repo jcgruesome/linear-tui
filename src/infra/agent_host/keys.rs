@@ -1,7 +1,7 @@
 //! A key press as the bytes an agent's terminal expects, from the key
 //! encoder of the emulator, which follows the modes the program has set.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use ghostty_vt::Terminal;
 use ghostty_vt::key::{Action, Encoder, Event, Key, Mods, OptionAsAlt};
 
@@ -11,14 +11,12 @@ use crate::core::entity::{PaneKey, PaneKeyCode};
 /// emulator's handles are `!Send`.
 pub struct KeyEncoder {
     encoder: Encoder,
-    event: Event,
 }
 
 impl KeyEncoder {
     pub fn new() -> Result<Self> {
         Ok(Self {
             encoder: Encoder::new().context("creating the key encoder")?,
-            event: Event::new().context("creating a key event")?,
         })
     }
 
@@ -28,7 +26,7 @@ impl KeyEncoder {
         // The call above resets this, and an Alt that reached crossterm is a real Alt.
         self.encoder.set_macos_option_as_alt(OptionAsAlt::True);
 
-        let (physical_key, unshifted) = physical(key.code);
+        let (physical_key, unshifted) = physical(key.code)?;
         let shifted_character = match (&key.text, unshifted) {
             (Some(text), Some(unshifted)) => *text != unshifted.to_string(),
             _ => false,
@@ -38,7 +36,10 @@ impl KeyEncoder {
         mods.set(Mods::ALT, key.alt);
         mods.set(Mods::SHIFT, key.shift || shifted_character);
 
-        self.event
+        // A fresh event for every key: the binding cannot clear a field, so
+        // a reused one would carry the last key's unshifted codepoint over.
+        let mut event = Event::new().context("creating a key event")?;
+        event
             .set_action(Action::Press)
             .set_key(physical_key)
             .set_mods(mods)
@@ -50,20 +51,20 @@ impl KeyEncoder {
             .set_composing(false)
             .set_utf8(key.text.clone());
         if let Some(unshifted) = unshifted {
-            self.event.set_unshifted_codepoint(unshifted);
+            event.set_unshifted_codepoint(unshifted);
         }
 
         let mut bytes = Vec::new();
         self.encoder
-            .encode_to_vec(&self.event, &mut bytes)
+            .encode_to_vec(&event, &mut bytes)
             .context("encoding a key press")?;
         Ok(bytes)
     }
 }
 
 /// The key a code is on a US layout, and the character it types unshifted.
-fn physical(code: PaneKeyCode) -> (Key, Option<char>) {
-    match code {
+fn physical(code: PaneKeyCode) -> Result<(Key, Option<char>)> {
+    Ok(match code {
         PaneKeyCode::Char(c) => character(c),
         PaneKeyCode::Enter => (Key::Enter, None),
         PaneKeyCode::Tab => (Key::Tab, None),
@@ -79,8 +80,8 @@ fn physical(code: PaneKeyCode) -> (Key, Option<char>) {
         PaneKeyCode::Down => (Key::ArrowDown, None),
         PaneKeyCode::Left => (Key::ArrowLeft, None),
         PaneKeyCode::Right => (Key::ArrowRight, None),
-        PaneKeyCode::F(n) => (function(n), None),
-    }
+        PaneKeyCode::F(n) => (function(n)?, None),
+    })
 }
 
 const FUNCTION: [Key; 25] = [
@@ -111,13 +112,13 @@ const FUNCTION: [Key; 25] = [
     Key::F25,
 ];
 
-/// `F1..=F25`; any other number has no key.
-fn function(n: u8) -> Key {
+/// `F1..=F25`; any other number is an error.
+fn function(n: u8) -> Result<Key> {
     usize::from(n)
         .checked_sub(1)
         .and_then(|index| FUNCTION.get(index))
         .copied()
-        .unwrap_or(Key::Unidentified)
+        .ok_or_else(|| anyhow!("no terminal has a key F{n}"))
 }
 
 const LETTERS: [Key; 26] = [
@@ -322,5 +323,39 @@ mod tests {
         assert_eq!(keys.encode(&term, &up).unwrap(), b"\x1b[A");
         term.vt_write(b"\x1b[?1h");
         assert_eq!(keys.encode(&term, &up).unwrap(), b"\x1bOA");
+    }
+
+    /// A key no terminal has is refused, not sent as some other key.
+    #[test]
+    fn a_function_key_no_terminal_has_is_an_error() {
+        let term = terminal();
+        let mut keys = KeyEncoder::new().unwrap();
+        for n in [0, 26] {
+            let error = keys.encode(&term, &named(PaneKeyCode::F(n))).unwrap_err();
+            assert_eq!(error.to_string(), format!("no terminal has a key F{n}"));
+        }
+    }
+
+    /// Nothing of one key press, such as its unshifted character, reaches the next.
+    #[test]
+    fn one_key_leaves_nothing_behind_for_the_next() {
+        // Kitty flags 1, 4 and 8: disambiguate, report alternate keys, and
+        // report every key as an escape code.
+        let term = fed(b"\x1b[>13u");
+        let mut keys = KeyEncoder::new().unwrap();
+        for key in [
+            typed('a'),
+            named(PaneKeyCode::Enter),
+            typed('\u{e9}'),
+            named(PaneKeyCode::F(1)),
+            with(typed('A'), false, false, true),
+            typed('\u{4e2d}'),
+        ] {
+            assert_eq!(
+                keys.encode(&term, &key).unwrap(),
+                encode(&term, &key),
+                "{key:?}"
+            );
+        }
     }
 }
