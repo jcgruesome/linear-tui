@@ -1,0 +1,409 @@
+//! linear-tui's own settings: seeing them all, and changing one.
+//!
+//! [`list`] shows every setting with its value and where the value is from;
+//! [`change`] judges one new value and answers the [`Change`] to write.
+//! Reading and writing config.toml is `crate::config`'s.
+
+// Nothing calls these yet; the file writer, the commands, and the screen that follow do.
+#![allow(dead_code)]
+
+use super::Refusal;
+use crate::core::entity::settings::Origin;
+use crate::core::entity::{
+    DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition,
+};
+
+/// What the settings use cases ask of the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Write(Change),
+}
+
+/// One key, its new value (`None` removes it from the file), and the
+/// reading of the file the change was judged against.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub key: Key,
+    pub value: Option<Value>,
+    pub revision: u64,
+}
+
+/// A setting as shown: its definition, its value, and where the value is from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub key: Key,
+    pub definition: &'static Definition,
+    pub value: Option<Value>,
+    pub origin: Origin,
+}
+
+/// **See every setting**, with its value and where that value is from.
+///
+/// Every setting is listed in the order the settings screen shows them:
+/// General, Appearance, Agents. A setting the file sets shows that value,
+/// from the file; one it does not set shows its default, or no value when
+/// it has none. With a directory, that directory's four settings follow,
+/// keyed by its path; without one they are left out. Credentials (`auth`)
+/// are never listed, even when the file holds some.
+pub fn list(settings: &Settings, directory: Option<&str>) -> Vec<Row> {
+    DEFINITIONS
+        .iter()
+        .filter_map(|definition| {
+            let key = if definition.section == Section::Directory {
+                let directory = directory?;
+                Key(definition
+                    .path
+                    .iter()
+                    .map(|segment| match *segment {
+                        "*" => directory.to_string(),
+                        segment => segment.to_string(),
+                    })
+                    .collect())
+            } else {
+                Key(definition.path.iter().map(|s| s.to_string()).collect())
+            };
+            let (value, origin) = match settings.values.get(&key) {
+                Some(value) => (Some(value.clone()), Origin::File),
+                None => (default_value(definition), Origin::Default),
+            };
+            Some(Row {
+                key,
+                definition,
+                value,
+                origin,
+            })
+        })
+        .collect()
+}
+
+/// The definition's default as a value. Every default satisfies its own kind
+/// (checked in `entity::settings`), so one that does not is a bug.
+fn default_value(definition: &Definition) -> Option<Value> {
+    let default = definition.default?;
+    let name = definition.path.join(".");
+    Some(match definition.kind {
+        Kind::Text | Kind::Choice(_) => Value::Text(default.to_string()),
+        Kind::Number { .. } => Value::Number(
+            default
+                .parse()
+                .unwrap_or_else(|_| panic!("the default of {name} is not a number")),
+        ),
+        Kind::Switch => Value::Switch(match default {
+            "on" => true,
+            "off" => false,
+            _ => panic!("the default of {name} is not on or off"),
+        }),
+    })
+}
+
+/// **Change a setting**: give one a new value, or unset it.
+///
+/// A key that does not parse or that linear-tui has no setting for is
+/// refused, and so is a directory placeholder (`*`) used as if it were a
+/// path. A key under `auth` is refused too: credentials are changed with
+/// `linear-tui auth`. Text is kept as typed, trimmed, and text that is empty
+/// after trimming is refused: unset it instead. A number must be a whole
+/// number inside its range, and the refusal names the range. A switch takes
+/// `on`, `off`, `true`, or `false`. A choice must be one of its choices, in
+/// lower case, and the refusal lists them. No value unsets the setting,
+/// whatever its kind. Nothing is clamped or guessed: a value that does not fit
+/// is refused as typed.
+///
+/// The change carries the reading of the file it was judged against, so a
+/// file edited in the meantime is noticed when it is written.
+pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {
+    let no_such = || Refusal::NoSuchSetting(key.to_string());
+    let parsed = Key::parse(key).ok_or_else(no_such)?;
+    if parsed.0.first().is_some_and(|segment| segment == "auth") {
+        return Err(Refusal::NotASetting(key.to_string()));
+    }
+    if parsed.0.iter().any(|segment| segment == "*") {
+        return Err(no_such());
+    }
+    let definition = definition(&parsed).ok_or_else(no_such)?;
+    let value = value
+        .map(|text| {
+            parse_value(definition.kind, text).map_err(|reason| Refusal::BadValue {
+                key: parsed.to_string(),
+                reason,
+            })
+        })
+        .transpose()?;
+    Ok(Change {
+        key: parsed,
+        value,
+        revision: settings.revision,
+    })
+}
+
+/// The value `text` stands for in `kind`, or why it does not.
+fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
+    let text = text.trim();
+    match kind {
+        Kind::Text if text.is_empty() => Err("is empty: unset it instead".to_string()),
+        Kind::Text => Ok(Value::Text(text.to_string())),
+        Kind::Number { min, max } => text
+            .parse::<i64>()
+            .ok()
+            .filter(|number| (min..=max).contains(number))
+            .map(Value::Number)
+            .ok_or_else(|| format!("must be {min} to {max}")),
+        Kind::Switch => match text {
+            "on" | "true" => Ok(Value::Switch(true)),
+            "off" | "false" => Ok(Value::Switch(false)),
+            _ => Err("must be on, off, true or false".to_string()),
+        },
+        Kind::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_string())),
+        Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(text: &str) -> Key {
+        Key::parse(text).unwrap()
+    }
+
+    /// Settings as a file holding `values` would read.
+    fn file_with(values: &[(&str, Value)]) -> Settings {
+        Settings {
+            values: values.iter().map(|(k, v)| (key(k), v.clone())).collect(),
+            revision: 1,
+        }
+    }
+
+    /// Every setting is listed in the order the screen shows them.
+    #[test]
+    fn every_setting_is_listed_in_screen_order() {
+        let rows = list(&Settings::default(), None);
+        let paths: Vec<_> = rows.iter().map(|r| r.key.to_string()).collect();
+        let wanted: Vec<_> = DEFINITIONS
+            .iter()
+            .filter(|d| d.section != Section::Directory)
+            .map(|d| d.path.join("."))
+            .collect();
+        assert_eq!(paths, wanted);
+        let sections: Vec<_> = rows.iter().map(|r| r.definition.section).collect();
+        assert_eq!(sections.first(), Some(&Section::General));
+        assert_eq!(sections.last(), Some(&Section::Agents));
+    }
+
+    /// A setting the file sets shows that value, from the file.
+    #[test]
+    fn a_setting_the_file_sets_shows_its_value_from_the_file() {
+        let settings = file_with(&[("ui.theme", Value::Text("ocean".into()))]);
+        let rows = list(&settings, None);
+        let row = rows.iter().find(|r| r.key == key("ui.theme")).unwrap();
+        assert_eq!(row.value, Some(Value::Text("ocean".into())));
+        assert_eq!(row.origin, Origin::File);
+    }
+
+    /// A setting the file does not set shows its default, or no value when
+    /// it has none.
+    #[test]
+    fn a_setting_the_file_leaves_out_shows_its_default() {
+        let rows = list(&Settings::default(), None);
+        let width = rows
+            .iter()
+            .find(|r| r.key == key("ui.sidebar_width"))
+            .unwrap();
+        assert_eq!(width.value, Some(Value::Number(26)));
+        assert_eq!(width.origin, Origin::Default);
+        let sidebar = rows.iter().find(|r| r.key == key("ui.sidebar")).unwrap();
+        assert_eq!(sidebar.value, Some(Value::Switch(true)));
+        let team = rows
+            .iter()
+            .find(|r| r.key == key("ui.default_team"))
+            .unwrap();
+        assert_eq!(team.value, None);
+        assert_eq!(team.origin, Origin::Default);
+    }
+
+    /// With a directory, its four settings follow, keyed by its path.
+    #[test]
+    fn a_directorys_settings_follow_when_one_is_given() {
+        let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
+        let rows = list(&settings, Some("/r"));
+        let general = list(&settings, None).len();
+        assert_eq!(rows.len(), general + 4);
+        let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
+        assert_eq!(
+            keys,
+            [
+                r#"workspaces."/r".team"#,
+                r#"workspaces."/r".handoff"#,
+                r#"workspaces."/r".agents"#,
+                r#"workspaces."/r".show"#,
+            ]
+        );
+        assert_eq!(rows[general].value, Some(Value::Text("ENG".into())));
+        assert_eq!(rows[general].origin, Origin::File);
+        assert_eq!(rows[general + 1].origin, Origin::Default);
+    }
+
+    /// Without a directory, the directory settings are left out.
+    #[test]
+    fn without_a_directory_its_settings_are_left_out() {
+        let rows = list(&Settings::default(), None);
+        assert!(
+            rows.iter()
+                .all(|r| r.definition.section != Section::Directory)
+        );
+        assert_eq!(rows.len(), 10);
+    }
+
+    /// Credentials are never listed, even when the file holds some.
+    #[test]
+    fn credentials_are_never_listed() {
+        let settings = file_with(&[("auth.api_key", Value::Text("secret".into()))]);
+        let rows = list(&settings, Some("/r"));
+        assert!(rows.iter().all(|r| r.key.0[0] != "auth"));
+        assert_eq!(rows.len(), list(&Settings::default(), Some("/r")).len());
+    }
+
+    /// A key that does not parse or has no setting is refused.
+    #[test]
+    fn an_unknown_key_is_refused() {
+        for text in ["ui.theem", "ui.", "nonsense", "ui.theme.extra"] {
+            let refusal = change(&Settings::default(), text, Some("x")).unwrap_err();
+            assert_eq!(
+                refusal.to_string(),
+                format!("No such setting: {text} (see `linear-tui config list`)"),
+            );
+        }
+    }
+
+    /// The directory placeholder is not a path: a key naming it is refused.
+    #[test]
+    fn the_directory_placeholder_is_not_a_directory() {
+        let refusal = change(&Settings::default(), "workspaces.*.team", Some("ENG")).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NoSuchSetting("workspaces.*.team".to_string())
+        );
+    }
+
+    /// A key under auth is refused, and points to the auth command.
+    #[test]
+    fn a_credential_is_changed_with_auth_not_here() {
+        let refusal = change(&Settings::default(), "auth.api_key", Some("x")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "auth.api_key is not changed here: use `linear-tui auth`"
+        );
+    }
+
+    /// Text is kept as typed, trimmed.
+    #[test]
+    fn text_is_kept_as_typed_but_trimmed() {
+        let change = change(&Settings::default(), "agent.handoff", Some("  Run Me  ")).unwrap();
+        assert_eq!(change.value, Some(Value::Text("Run Me".into())));
+    }
+
+    /// Text that is empty after trimming is refused.
+    #[test]
+    fn empty_text_is_refused() {
+        let refusal = change(&Settings::default(), "agent.handoff", Some("   ")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "agent.handoff: is empty: unset it instead"
+        );
+    }
+
+    /// A number outside its range is refused, and the reason names the range.
+    #[test]
+    fn a_number_outside_its_range_is_refused_with_the_range() {
+        let refusal = change(&Settings::default(), "ui.sidebar_width", Some("3")).unwrap_err();
+        assert_eq!(refusal.to_string(), "ui.sidebar_width: must be 18 to 48");
+    }
+
+    /// A number must parse; one that does not is refused with the range.
+    #[test]
+    fn a_number_that_does_not_parse_is_refused() {
+        let refusal = change(&Settings::default(), "ui.sidebar_width", Some("wide")).unwrap_err();
+        assert_eq!(refusal.to_string(), "ui.sidebar_width: must be 18 to 48");
+        let ok = change(&Settings::default(), "ui.sidebar_width", Some(" 30 ")).unwrap();
+        assert_eq!(ok.value, Some(Value::Number(30)));
+    }
+
+    /// A switch takes on, off, true, and false, and nothing else.
+    #[test]
+    fn a_switch_takes_on_off_true_and_false() {
+        for (text, wanted) in [
+            ("on", true),
+            ("true", true),
+            ("off", false),
+            ("false", false),
+        ] {
+            let change = change(&Settings::default(), "ui.sidebar", Some(text)).unwrap();
+            assert_eq!(change.value, Some(Value::Switch(wanted)), "{text}");
+        }
+        let refusal = change(&Settings::default(), "ui.sidebar", Some("yes")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "ui.sidebar: must be on, off, true or false"
+        );
+    }
+
+    /// A choice must be one of its choices, in lower case, and the reason
+    /// lists them.
+    #[test]
+    fn a_choice_must_be_one_of_its_choices() {
+        let ok = change(&Settings::default(), "ui.theme", Some("ocean")).unwrap();
+        assert_eq!(ok.value, Some(Value::Text("ocean".into())));
+        for text in ["Ocean", "neon"] {
+            let refusal = change(&Settings::default(), "ui.theme", Some(text)).unwrap_err();
+            assert_eq!(
+                refusal.to_string(),
+                "ui.theme: must be one of default, light, ocean",
+                "{text}"
+            );
+        }
+    }
+
+    /// No value unsets the setting, whatever its kind.
+    #[test]
+    fn no_value_unsets_whatever_the_kind() {
+        for text in [
+            "agent.handoff",
+            "ui.sidebar_width",
+            "ui.sidebar",
+            "ui.theme",
+        ] {
+            let change = change(&Settings::default(), text, None).unwrap();
+            assert_eq!(change.value, None, "{text}");
+        }
+    }
+
+    /// Nothing is clamped: an out-of-range number is refused, not pulled in.
+    #[test]
+    fn nothing_is_clamped_or_guessed() {
+        for text in ["17", "49", "-1", "26.5"] {
+            assert!(
+                change(&Settings::default(), "ui.sidebar_width", Some(text)).is_err(),
+                "{text}"
+            );
+        }
+        assert!(change(&Settings::default(), "ui.theme", Some("lite")).is_err());
+    }
+
+    /// A change carries the reading of the file it was judged against.
+    #[test]
+    fn a_change_carries_the_reading_it_was_judged_against() {
+        let settings = Settings {
+            revision: 7,
+            ..Settings::default()
+        };
+        let change = change(&settings, "ui.theme", Some("light")).unwrap();
+        assert_eq!(
+            change,
+            Change {
+                key: Key::parse("ui.theme").unwrap(),
+                value: Some(Value::Text("light".into())),
+                revision: 7
+            }
+        );
+    }
+}

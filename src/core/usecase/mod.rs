@@ -15,6 +15,7 @@
 //! | [`agent`] | a coding agent beside linear-tui | which one works on an issue, jump to it, hand an issue off to a new one |
 //! | [`instance`] | a running linear-tui and the view it records | which to reopen, which an agent reads |
 //! | [`workspace`] | a signed-in Linear workspace | offer, switch, come back to |
+//! | [`settings`] | linear-tui's own settings | list, change |
 //!
 //! A use case takes the [`Store`](crate::core::store::Store) and explicit
 //! arguments — which issue, which value — applies the optimistic change, and
@@ -38,6 +39,7 @@ pub mod instance;
 pub mod issue;
 pub mod notes;
 pub mod project;
+pub mod settings;
 pub mod team;
 pub mod user;
 pub mod view;
@@ -223,6 +225,15 @@ pub enum Refusal {
     /// Switching workspace needs another one signed in.
     #[error("Only one workspace is signed in \u{2014} `linear-tui auth login` adds another")]
     OnlyOneWorkspace,
+    /// A setting key that linear-tui has no setting for.
+    #[error("No such setting: {0} (see `linear-tui config list`)")]
+    NoSuchSetting(String),
+    /// A credential, which `auth` changes, not the settings.
+    #[error("{0} is not changed here: use `linear-tui auth`")]
+    NotASetting(String),
+    /// A value the setting's kind does not allow.
+    #[error("{key}: {reason}")]
+    BadValue { key: String, reason: String },
 }
 
 #[cfg(test)]

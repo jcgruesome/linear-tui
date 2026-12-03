@@ -4,7 +4,7 @@
 //! value it takes, its default, and the words a person sees beside it. Reading
 //! and writing the file belongs to the outer layers.
 
-// Nothing uses these yet; the use cases and the screen that follow do.
+// Nothing outside the use cases uses these yet; the file writer, the commands, and the screen that follow do.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
