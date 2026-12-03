@@ -45,6 +45,16 @@ pub mod host;
 pub mod client;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the pane engine encodes keys, from the next commit"
+    )
+)]
+mod keys;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
 mod spawn;
 
 #[cfg(all(unix, feature = "agent-terminal"))]

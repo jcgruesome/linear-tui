@@ -16,4 +16,5 @@ pub mod grouping;
 pub mod keys;
 pub mod look;
 pub mod palette;
+pub mod pane_key;
 pub mod ui;

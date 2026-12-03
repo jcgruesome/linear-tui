@@ -1,0 +1,326 @@
+//! A key press as the bytes an agent's terminal expects, from the key
+//! encoder of the emulator, which follows the modes the program has set.
+
+use anyhow::{Context, Result};
+use ghostty_vt::Terminal;
+use ghostty_vt::key::{Action, Encoder, Event, Key, Mods, OptionAsAlt};
+
+use crate::core::entity::{PaneKey, PaneKeyCode};
+
+/// Turns a [`PaneKey`] into bytes. Lives on the engine's thread: the
+/// emulator's handles are `!Send`.
+pub struct KeyEncoder {
+    encoder: Encoder,
+    event: Event,
+}
+
+impl KeyEncoder {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            encoder: Encoder::new().context("creating the key encoder")?,
+            event: Event::new().context("creating a key event")?,
+        })
+    }
+
+    /// The bytes `key` sends to a program in `term`'s modes. Empty when it sends none.
+    pub fn encode(&mut self, term: &Terminal, key: &PaneKey) -> Result<Vec<u8>> {
+        self.encoder.set_options_from_terminal(term);
+        // The call above resets this, and an Alt that reached crossterm is a real Alt.
+        self.encoder.set_macos_option_as_alt(OptionAsAlt::True);
+
+        let (physical_key, unshifted) = physical(key.code);
+        let shifted_character = match (&key.text, unshifted) {
+            (Some(text), Some(unshifted)) => *text != unshifted.to_string(),
+            _ => false,
+        };
+        let mut mods = Mods::empty();
+        mods.set(Mods::CTRL, key.ctrl);
+        mods.set(Mods::ALT, key.alt);
+        mods.set(Mods::SHIFT, key.shift || shifted_character);
+
+        self.event
+            .set_action(Action::Press)
+            .set_key(physical_key)
+            .set_mods(mods)
+            .set_consumed_mods(if shifted_character {
+                Mods::SHIFT
+            } else {
+                Mods::empty()
+            })
+            .set_composing(false)
+            .set_utf8(key.text.clone());
+        if let Some(unshifted) = unshifted {
+            self.event.set_unshifted_codepoint(unshifted);
+        }
+
+        let mut bytes = Vec::new();
+        self.encoder
+            .encode_to_vec(&self.event, &mut bytes)
+            .context("encoding a key press")?;
+        Ok(bytes)
+    }
+}
+
+/// The key a code is on a US layout, and the character it types unshifted.
+fn physical(code: PaneKeyCode) -> (Key, Option<char>) {
+    match code {
+        PaneKeyCode::Char(c) => character(c),
+        PaneKeyCode::Enter => (Key::Enter, None),
+        PaneKeyCode::Tab => (Key::Tab, None),
+        PaneKeyCode::Backspace => (Key::Backspace, None),
+        PaneKeyCode::Escape => (Key::Escape, None),
+        PaneKeyCode::Delete => (Key::Delete, None),
+        PaneKeyCode::Insert => (Key::Insert, None),
+        PaneKeyCode::Home => (Key::Home, None),
+        PaneKeyCode::End => (Key::End, None),
+        PaneKeyCode::PageUp => (Key::PageUp, None),
+        PaneKeyCode::PageDown => (Key::PageDown, None),
+        PaneKeyCode::Up => (Key::ArrowUp, None),
+        PaneKeyCode::Down => (Key::ArrowDown, None),
+        PaneKeyCode::Left => (Key::ArrowLeft, None),
+        PaneKeyCode::Right => (Key::ArrowRight, None),
+        PaneKeyCode::F(n) => (function(n), None),
+    }
+}
+
+const FUNCTION: [Key; 25] = [
+    Key::F1,
+    Key::F2,
+    Key::F3,
+    Key::F4,
+    Key::F5,
+    Key::F6,
+    Key::F7,
+    Key::F8,
+    Key::F9,
+    Key::F10,
+    Key::F11,
+    Key::F12,
+    Key::F13,
+    Key::F14,
+    Key::F15,
+    Key::F16,
+    Key::F17,
+    Key::F18,
+    Key::F19,
+    Key::F20,
+    Key::F21,
+    Key::F22,
+    Key::F23,
+    Key::F24,
+    Key::F25,
+];
+
+/// `F1..=F25`; any other number has no key.
+fn function(n: u8) -> Key {
+    usize::from(n)
+        .checked_sub(1)
+        .and_then(|index| FUNCTION.get(index))
+        .copied()
+        .unwrap_or(Key::Unidentified)
+}
+
+const LETTERS: [Key; 26] = [
+    Key::A,
+    Key::B,
+    Key::C,
+    Key::D,
+    Key::E,
+    Key::F,
+    Key::G,
+    Key::H,
+    Key::I,
+    Key::J,
+    Key::K,
+    Key::L,
+    Key::M,
+    Key::N,
+    Key::O,
+    Key::P,
+    Key::Q,
+    Key::R,
+    Key::S,
+    Key::T,
+    Key::U,
+    Key::V,
+    Key::W,
+    Key::X,
+    Key::Y,
+    Key::Z,
+];
+
+/// Index 0 is `0`, then `1..=9`.
+const DIGITS: [Key; 10] = [
+    Key::Digit0,
+    Key::Digit1,
+    Key::Digit2,
+    Key::Digit3,
+    Key::Digit4,
+    Key::Digit5,
+    Key::Digit6,
+    Key::Digit7,
+    Key::Digit8,
+    Key::Digit9,
+];
+
+/// The key and unshifted character of one printable character, on a US layout.
+fn character(c: char) -> (Key, Option<char>) {
+    match c {
+        'a'..='z' => (LETTERS[usize::from(c as u8 - b'a')], Some(c)),
+        'A'..='Z' => (
+            LETTERS[usize::from(c as u8 - b'A')],
+            Some(c.to_ascii_lowercase()),
+        ),
+        '0'..='9' => (DIGITS[usize::from(c as u8 - b'0')], Some(c)),
+        '!' => (Key::Digit1, Some('1')),
+        '@' => (Key::Digit2, Some('2')),
+        '#' => (Key::Digit3, Some('3')),
+        '$' => (Key::Digit4, Some('4')),
+        '%' => (Key::Digit5, Some('5')),
+        '^' => (Key::Digit6, Some('6')),
+        '&' => (Key::Digit7, Some('7')),
+        '*' => (Key::Digit8, Some('8')),
+        '(' => (Key::Digit9, Some('9')),
+        ')' => (Key::Digit0, Some('0')),
+        '`' | '~' => (Key::Backquote, Some('`')),
+        '-' | '_' => (Key::Minus, Some('-')),
+        '=' | '+' => (Key::Equal, Some('=')),
+        '[' | '{' => (Key::BracketLeft, Some('[')),
+        ']' | '}' => (Key::BracketRight, Some(']')),
+        '\\' | '|' => (Key::Backslash, Some('\\')),
+        ';' | ':' => (Key::Semicolon, Some(';')),
+        '\'' | '"' => (Key::Quote, Some('\'')),
+        ',' | '<' => (Key::Comma, Some(',')),
+        '.' | '>' => (Key::Period, Some('.')),
+        '/' | '?' => (Key::Slash, Some('/')),
+        ' ' => (Key::Space, Some(' ')),
+        _ => (Key::Unidentified, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ghostty_vt::terminal::Options;
+
+    use super::*;
+    use crate::infra::agent_host::SCROLLBACK;
+
+    fn terminal() -> Terminal {
+        Terminal::new(Options {
+            cols: 80,
+            rows: 24,
+            max_scrollback: SCROLLBACK,
+        })
+        .unwrap()
+    }
+
+    fn named(code: PaneKeyCode) -> PaneKey {
+        PaneKey {
+            code,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            text: None,
+        }
+    }
+
+    fn with(mut key: PaneKey, ctrl: bool, alt: bool, shift: bool) -> PaneKey {
+        key.ctrl = ctrl;
+        key.alt = alt;
+        key.shift = shift;
+        key
+    }
+
+    /// A terminal that has read `bytes`, as if a program had written them.
+    fn fed(bytes: &[u8]) -> Terminal {
+        let mut term = terminal();
+        term.vt_write(bytes);
+        term
+    }
+
+    fn encode(term: &Terminal, key: &PaneKey) -> Vec<u8> {
+        KeyEncoder::new().unwrap().encode(term, key).unwrap()
+    }
+
+    fn typed(c: char) -> PaneKey {
+        PaneKey {
+            code: PaneKeyCode::Char(c),
+            ctrl: false,
+            alt: false,
+            shift: false,
+            text: Some(c.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_character_with_no_key_of_its_own_is_sent_as_its_text() {
+        let term = terminal();
+        let mut keys = KeyEncoder::new().unwrap();
+        assert_eq!(keys.encode(&term, &typed('é')).unwrap(), "é".as_bytes());
+        assert_eq!(keys.encode(&term, &typed('中')).unwrap(), "中".as_bytes());
+    }
+
+    /// A terminal whose program has asked for nothing gets the legacy forms.
+    #[test]
+    fn a_plain_terminal_gets_the_legacy_bytes() {
+        let term = terminal();
+        let cases: Vec<(PaneKey, &[u8])> = vec![
+            (typed('a'), b"a"),
+            (with(typed('A'), false, false, true), b"A"),
+            (typed('?'), b"?"),
+            (named(PaneKeyCode::Enter), b"\r"),
+            (named(PaneKeyCode::Tab), b"\t"),
+            (with(named(PaneKeyCode::Tab), false, false, true), b"\x1b[Z"),
+            (named(PaneKeyCode::Backspace), b"\x7f"),
+            (named(PaneKeyCode::Escape), b"\x1b"),
+            (named(PaneKeyCode::Delete), b"\x1b[3~"),
+            (named(PaneKeyCode::Up), b"\x1b[A"),
+            (named(PaneKeyCode::Home), b"\x1b[H"),
+            (named(PaneKeyCode::PageUp), b"\x1b[5~"),
+            (named(PaneKeyCode::F(1)), b"\x1bOP"),
+            (named(PaneKeyCode::F(5)), b"\x1b[15~"),
+            (with(typed('c'), true, false, false), b"\x03"),
+            (with(typed('\\'), true, false, false), b"\x1c"),
+            (with(typed('b'), false, true, false), b"\x1bb"),
+        ];
+        for (key, bytes) in cases {
+            assert_eq!(encode(&term, &key), bytes, "{key:?}");
+        }
+    }
+
+    /// A program that asked for application cursor keys gets `ESC O` arrows.
+    #[test]
+    fn application_cursor_keys_change_the_arrows() {
+        let term = fed(b"\x1b[?1h");
+        assert_eq!(encode(&term, &named(PaneKeyCode::Up)), b"\x1bOA");
+    }
+
+    /// A program that turned the Kitty keyboard protocol on gets its forms.
+    #[test]
+    fn the_kitty_protocol_is_used_once_the_program_asks_for_it() {
+        let term = fed(b"\x1b[>1u");
+        let cases: Vec<(PaneKey, &[u8])> = vec![
+            (named(PaneKeyCode::Escape), b"\x1b[27u"),
+            (with(typed('c'), true, false, false), b"\x1b[99;5u"),
+            (
+                with(named(PaneKeyCode::Enter), false, false, true),
+                b"\x1b[13;2u",
+            ),
+            (typed('a'), b"a"),
+        ];
+        for (key, bytes) in cases {
+            assert_eq!(encode(&term, &key), bytes, "{key:?}");
+        }
+    }
+
+    /// One encoder, one terminal: a mode set between two keys shows in the second.
+    #[test]
+    fn the_modes_are_read_again_for_every_key() {
+        let mut term = terminal();
+        let mut keys = KeyEncoder::new().unwrap();
+        let up = named(PaneKeyCode::Up);
+        assert_eq!(keys.encode(&term, &up).unwrap(), b"\x1b[A");
+        term.vt_write(b"\x1b[?1h");
+        assert_eq!(keys.encode(&term, &up).unwrap(), b"\x1bOA");
+    }
+}
