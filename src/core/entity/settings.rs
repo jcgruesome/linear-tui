@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::pane::DEFAULT_LEAVE_KEY;
+
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(pub Vec<String>);
@@ -71,9 +73,14 @@ impl fmt::Display for Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Text,
-    Number { min: i64, max: i64 },
+    Number {
+        min: i64,
+        max: i64,
+    },
     Switch,
     Choice(&'static [&'static str]),
+    /// A key a person presses, spelled as `PaneKey::leave_key` reads it.
+    KeyPress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +206,14 @@ pub const DEFINITIONS: &[Definition] = &[
         help: "The shell command that brings an agent beside linear-tui, or sends it back.",
     },
     Definition {
+        path: &["agent", "leave_key"],
+        kind: Kind::KeyPress,
+        default: Some(DEFAULT_LEAVE_KEY),
+        section: Section::Agents,
+        label: "Key that leaves the agent's terminal",
+        help: "The key that moves the keys between an agent's terminal and linear-tui, such as ctrl+\\ or f12. Every other key goes to the agent while its terminal has the keys.",
+    },
+    Definition {
         path: &["workspaces", "*", "team"],
         kind: Kind::Text,
         default: None,
@@ -263,6 +278,7 @@ pub struct Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::entity::PaneKey;
 
     #[test]
     fn a_key_is_its_dotted_path() {
@@ -317,6 +333,9 @@ mod tests {
                 }
                 Kind::Choice(choices) => assert!(choices.contains(&default), "{name}"),
                 Kind::Switch => assert!(["on", "off"].contains(&default), "{name}"),
+                Kind::KeyPress => {
+                    PaneKey::leave_key(default).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+                }
             }
         }
     }

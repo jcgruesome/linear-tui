@@ -262,6 +262,8 @@ pub struct App {
     // Taken from the config by `apply_config`.
     pub theme: Theme,
     pub items_per_page: u32,
+    /// The key that moves the keyboard between an agent's pane and linear-tui.
+    pub leave_key: PaneKey,
     default_team: Option<String>,
     /// What the config said when last applied, so a saved setting changes
     /// only what changed in the file. `None` before the first time.
@@ -280,6 +282,7 @@ struct Applied {
     handoff: Option<String>,
     agents_command: Option<String>,
     show: Option<String>,
+    leave_key: PaneKey,
 }
 
 impl Applied {
@@ -308,6 +311,8 @@ impl Applied {
             handoff,
             agents_command,
             show,
+            leave_key: PaneKey::leave_key(&config.agent.leave_key)
+                .expect("checked when config.toml was read"),
         }
     }
 }
@@ -355,6 +360,7 @@ impl App {
             // Set by `apply_config` below.
             theme: Theme::from_name(Default::default()),
             items_per_page: 0,
+            leave_key: PaneKey::leave_key(DEFAULT_LEAVE_KEY).expect("the default is a key"),
             default_team: None,
             applied: None,
         };
@@ -424,6 +430,9 @@ impl App {
         }
         if take(|a, b| a.show == b.show) {
             self.show = next.show.clone();
+        }
+        if take(|a, b| a.leave_key == b.leave_key) {
+            self.leave_key = next.leave_key.clone();
         }
     }
 

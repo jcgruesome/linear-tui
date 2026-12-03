@@ -142,7 +142,7 @@ impl PaneKey {
             }
         }
         let code = Self::named(name)
-            .ok_or_else(|| format!("`{name}` is not a key (one character, or esc, enter, tab, space, backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, f1 to f12)"))?;
+            .ok_or_else(|| format!("`{name}` is not a key (one character, or esc, enter, tab, space, backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, f1 to f12), and it must carry Ctrl or Alt unless it is a function key"))?;
         let key = PaneKey {
             code,
             ctrl,
@@ -214,7 +214,7 @@ impl PaneKey {
     pub fn label(&self) -> String {
         let key = match self.code {
             PaneKeyCode::Char(' ') => "Space".to_string(),
-            PaneKeyCode::Char(c) => c.to_uppercase().collect(),
+            PaneKeyCode::Char(c) => c.to_string(),
             PaneKeyCode::F(n) => format!("F{n}"),
             code => self.named_label(code).to_string(),
         };
