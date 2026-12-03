@@ -1145,6 +1145,7 @@ dependencies = [
  "rand 0.9.5",
  "ratatui",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

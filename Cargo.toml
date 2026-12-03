@@ -67,5 +67,9 @@ tracing-appender = "0.2"
 anyhow = "1"
 thiserror = "2"
 
+[target.'cfg(unix)'.dependencies]
+# Process groups, to stop a command along with what it started.
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 wiremock = "0.6.5"
