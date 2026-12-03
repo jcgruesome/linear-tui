@@ -136,9 +136,9 @@ impl App {
         self.pane = None;
     }
 
-    /// No attach was tried: no pane, and the reason in the status line.
+    /// No attach was tried, so nothing changes: the pane open, if any,
+    /// stays as it was, and the reason goes in the status line.
     pub fn pane_refused(&mut self, reason: String) {
-        self.pane = None;
         self.set_status(reason);
     }
 
@@ -863,12 +863,18 @@ mod tests {
         assert_eq!(app.pane_attach_size(), None);
     }
 
-    /// A pane that was not tried shows nothing, and the status says why.
+    /// A pane that was not tried changes nothing: with none open none
+    /// shows, an open one stays as it was, and the status says why.
     #[test]
     fn a_pane_that_was_not_tried_says_why() {
         let mut app = app();
         app.pane_refused("not this one".into());
         assert!(app.pane.is_none());
+        assert_eq!(app.view.status_message.as_deref(), Some("not this one"));
+        opened(&mut app);
+        let before = app.pane.clone();
+        app.pane_refused("not this one".into());
+        assert_eq!(app.pane, before);
         assert_eq!(app.view.status_message.as_deref(), Some("not this one"));
     }
 

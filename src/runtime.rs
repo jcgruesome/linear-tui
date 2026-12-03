@@ -1290,7 +1290,9 @@ mod tests {
             assert!(text(&terminal).contains("ENG-42 \u{b7} opening"));
 
             let before = (runtime.app.nav.dest, runtime.app.nav.screen);
-            let window = Instant::now() + ms(1500);
+            // 1.2 s from `g w`, which leaves about 0.8 s before the host's
+            // 2 s wait would end in a refusal.
+            let window = sent + ms(1200);
             let mut pressed = false;
             while Instant::now() < window {
                 let pass = Instant::now();
@@ -1421,6 +1423,19 @@ mod tests {
         async fn a_busy_pane_does_not_hold_up_a_control_reply() {
             let (_running, mut runtime, mut terminal) = shown("rt-busy", "yes").await;
             open(&mut runtime, &mut terminal, "ENG-42").await;
+            // A screen from `yes` waits to be drawn, and yet the runtime is
+            // settled: only `dirty` counts toward a control reply.
+            runtime.draw(&mut terminal).unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                runtime.settle(false, Instant::now());
+                if runtime.will_draw() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no screen came from `yes`");
+                tokio::time::sleep(ms(5)).await;
+            }
+            assert!(runtime.will_draw() && runtime.settled());
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
             let (answer, mut answered) = oneshot::channel();
@@ -1439,6 +1454,73 @@ mod tests {
                 runtime.settle(moved, Instant::now());
                 tokio::time::sleep(ms(5)).await;
             }
+        }
+
+        /// A swap refused because the terminal is too small tried nothing:
+        /// the pane open stays as it was, view and engine both, and only the
+        /// status says why.
+        #[tokio::test]
+        async fn a_swap_refused_for_size_leaves_the_open_pane_as_it_was() {
+            let (running, mut runtime, mut terminal) =
+                shown("rt-small-swap", "printf hello; cat").await;
+            let _other = start_beside(&running, "ENG-51", "printf other; cat");
+            runtime.app.outbox.agents_changed = true;
+            settle_until(&mut runtime, "ENG-51 being listed", |app| {
+                app.hosted_on("ENG-51").is_some()
+            })
+            .await;
+            open(&mut runtime, &mut terminal, "hello").await;
+            leave(&mut runtime);
+            terminal.backend_mut().resize(10, 4);
+            event::handle(&mut runtime.app, Event::Resize(10, 4));
+            runtime.touch();
+            runtime.draw(&mut terminal).unwrap();
+            press(&mut runtime, "jgw");
+            assert_eq!(
+                runtime.app.outbox.requests,
+                [Request::Agent(agent::Request::OpenPane {
+                    identifier: "ENG-51".into()
+                })]
+            );
+            runtime.send_queued(Instant::now());
+            assert_eq!(
+                runtime.app.view.status_message.as_deref(),
+                Some("The terminal is too small to show an agent")
+            );
+            assert!(runtime.app.pane.as_ref().is_some_and(|pane| {
+                pane.identifier == "ENG-42" && pane.phase == PanePhase::Open
+            }));
+            assert!(runtime.pane.is_some());
+
+            terminal.backend_mut().resize(200, 40);
+            event::handle(&mut runtime.app, Event::Resize(200, 40));
+            runtime.touch();
+            runtime.draw(&mut terminal).unwrap();
+            leave(&mut runtime);
+            press(&mut runtime, "x");
+            until(&mut runtime, &mut terminal, "the echo", |_, text| {
+                text.contains("hellox")
+            })
+            .await;
+        }
+
+        /// With no pane open, an open refused because the terminal is too
+        /// small opens nothing.
+        #[tokio::test]
+        async fn an_open_refused_for_size_opens_nothing() {
+            let (_running, mut runtime, mut terminal) = shown("rt-small-open", "cat").await;
+            terminal.backend_mut().resize(10, 4);
+            event::handle(&mut runtime.app, Event::Resize(10, 4));
+            runtime.touch();
+            runtime.draw(&mut terminal).unwrap();
+            press(&mut runtime, "gw");
+            runtime.send_queued(Instant::now());
+            assert_eq!(
+                runtime.app.view.status_message.as_deref(),
+                Some("The terminal is too small to show an agent")
+            );
+            assert!(runtime.app.pane.is_none());
+            assert!(runtime.pane.is_none());
         }
 
         /// Known bytes fed to a terminal come out painted with their colours:
