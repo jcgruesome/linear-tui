@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::args::{Args, text_or_stdin};
 use super::resolve;
-use super::{Host, Linear};
+use super::{ChosenAgent, Host, Linear};
 use crate::core::entity::{
     AgentLink, IssueId, ProjectId, User, UserId, WorkflowState, is_identifier,
 };
@@ -32,8 +32,10 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         "comment" => comment(&linear, rest).await?,
         "status" => status(&linear, rest).await?,
         "handoff" => {
-            let command = host.handoff_command(&std::env::current_dir()?);
-            handoff(&linear, rest, command, host.agents().await?).await?
+            let cwd = std::env::current_dir()?;
+            let command = host.handoff_command(&cwd);
+            let chosen = host.chosen_agent(&cwd);
+            handoff(&linear, rest, command, chosen, host.agents().await?).await?
         }
         other => bail!("unknown command: issue {other}"),
     };
@@ -729,6 +731,7 @@ async fn handoff(
     linear: &impl Linear,
     args: &[String],
     command: Option<String>,
+    (harness, harness_command, harness_profile): ChosenAgent,
     agents: Vec<AgentLink>,
 ) -> Result<String> {
     let args = Args::parse(args, &["json"], &["note"])?;
@@ -773,7 +776,11 @@ async fn handoff(
         &notes,
         &issue.id,
         Some(&command),
-        &usecase::agent::Chosen::default(),
+        &usecase::agent::Chosen {
+            harness: harness.as_deref(),
+            command: harness_command.as_deref(),
+            profile: harness_profile.as_deref(),
+        },
     )?;
     let answer = linear
         .run(request)
@@ -1443,9 +1450,15 @@ mod tests {
     #[tokio::test]
     async fn handoff_launches_then_assigns_and_starts_the_issue() {
         let linear = FakeLinear::default();
-        let out = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
-            .await
-            .unwrap();
+        let out = handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            Default::default(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             out,
             "WEB-7: handed off (assigned to me, Todo → In Progress)"
@@ -1478,6 +1491,7 @@ mod tests {
             &linear,
             &args(&["web-7", "--note", "start with the coupon"]),
             Some("run".into()),
+            Default::default(),
             Vec::new(),
         )
         .await
@@ -1495,14 +1509,59 @@ mod tests {
     #[tokio::test]
     async fn handoff_without_a_command_fails_and_sends_nothing() {
         let linear = FakeLinear::default();
-        let err = handoff(&linear, &args(&["web-7"]), None, Vec::new())
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &linear,
+            &args(&["web-7"]),
+            None,
+            Default::default(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             usecase::Refusal::NoHandoffCommand.to_string()
         );
         assert!(linear.sent.borrow().is_empty());
+    }
+
+    /// The hand-off starts the agent the settings chose.
+    #[tokio::test]
+    async fn handoff_starts_the_chosen_agent() {
+        let linear = FakeLinear::default();
+        let chosen = (Some("gemini".to_string()), None, None);
+        handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            chosen,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let launch = launched(&linear).unwrap();
+        assert_eq!(launch.agent.unwrap().command, ["gemini", "-i"]);
+    }
+
+    /// A profile folder with no agent chosen is refused before anything runs.
+    #[tokio::test]
+    async fn handoff_with_a_profile_and_no_agent_fails_and_sends_nothing() {
+        let linear = FakeLinear::default();
+        let chosen = (None, None, Some(std::path::PathBuf::from("/profile")));
+        let err = handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            chosen,
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            usecase::Refusal::ProfileNeedsHarness.to_string()
+        );
+        assert!(acts(&linear).is_empty());
     }
 
     /// A command that fails leaves the issue as it was, and says why.
@@ -1512,9 +1571,15 @@ mod tests {
             launch_fails: true,
             ..FakeLinear::default()
         };
-        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            Default::default(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "Failed to hand off: no pane. Linear was not changed."
@@ -1530,9 +1595,15 @@ mod tests {
             assign_fails: true,
             ..FakeLinear::default()
         };
-        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), Vec::new())
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            Default::default(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "WEB-7 was handed off and the agent is running, but assigning it to me did not \
@@ -1555,6 +1626,7 @@ mod tests {
             &linear,
             &args(&["web-7", "--json"]),
             Some("run".into()),
+            Default::default(),
             Vec::new(),
         )
         .await
@@ -1574,9 +1646,15 @@ mod tests {
             { "pane": "w1:p1", "agent": "claude", "status": "working", "issue": "WEB-7" }
         ]))
         .unwrap();
-        let err = handoff(&linear, &args(&["web-7"]), Some("run".into()), agents)
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &linear,
+            &args(&["web-7"]),
+            Some("run".into()),
+            Default::default(),
+            agents,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             usecase::Refusal::AgentAlreadyOn("WEB-7".into()).to_string()

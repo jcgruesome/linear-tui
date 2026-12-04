@@ -223,9 +223,12 @@ impl Runtime {
                     .set_error(format!("config.toml could not be read: {e:#}"));
             }
         };
-        let agents_command = self.app.agents_command.clone();
+        let watched = (
+            self.app.agents_command.clone(),
+            self.app.harness_command.clone(),
+        );
         self.app.apply_config(&config);
-        if self.app.agents_command != agents_command {
+        if (&watched.0, &watched.1) != (&self.app.agents_command, &self.app.harness_command) {
             self.listed = command_watch(&self.app, &self.origin);
         }
     }
@@ -384,8 +387,7 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
         .then(|| app.agents_command.clone())
         .flatten()
         .map(|command| {
-            // Task 5: harness::commands(app.harness_command.as_deref())
-            let commands = crate::core::entity::commands(None);
+            let commands = crate::core::entity::commands(app.harness_command.as_deref());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
 }
@@ -583,6 +585,53 @@ mod tests {
         app.agents_command = Some("echo []".into());
         runtime.restart(app, client());
         assert!(runtime.listed.is_some());
+    }
+
+    /// The watch on the agents command starts again when the custom agent's
+    /// command changes, since the command it runs is told that command's
+    /// program. The agents command here names the last program it is told.
+    #[tokio::test]
+    async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
+        let path = std::env::temp_dir().join(format!(
+            "linear-tui-runtime-custom-{}.toml",
+            std::process::id()
+        ));
+        let agents = "agents = \"printf '{\\\"version\\\":1,\\\"agents\\\":[{\\\"pane\\\":\\\"p\\\",\\\"agent\\\":\\\"%s\\\",\\\"status\\\":\\\"working\\\"}]}' \\\"${LINEAR_TUI_AGENT_COMMANDS##* }\\\"\"\n";
+        std::fs::write(&path, format!("[agent]\n{agents}")).unwrap();
+        let origin = Origin {
+            workspace: std::env::temp_dir(),
+            cwd: std::env::temp_dir(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let mut app = App::new(&Config::default());
+        app.agents_command = Some(Config::load_from(&path).unwrap().agent.agents.unwrap());
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
+        assert!(runtime.listed.is_some());
+
+        std::fs::write(
+            &path,
+            format!("[agent]\n{agents}harness = \"custom\"\nharness_command = \"mine -x\"\n"),
+        )
+        .unwrap();
+        runtime.apply_read_config(true);
+        assert_eq!(runtime.app.harness_command.as_deref(), Some("mine -x"));
+
+        let mut seen = Vec::new();
+        for _ in 0..300 {
+            if let Some(watch) = &mut runtime.listed
+                && let Some(agents) = watch.poll()
+            {
+                seen = agents.into_iter().map(|a| a.agent).collect();
+                if seen == ["mine"] {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(seen, ["mine"], "the watch was not restarted");
     }
 
     /// Wait for the runtime to receive an answer to what it sent.

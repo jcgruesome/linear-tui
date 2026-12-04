@@ -1804,6 +1804,89 @@ fn the_directorys_own_settings_win_over_the_general_ones() {
     assert_eq!(app.show.as_deref(), Some("dock"));
 }
 
+/// The launch `g h` asked for, with the user known and ENG-1 under the cursor.
+fn handed_off_launch(app: &mut App) -> crate::core::entity::Launch {
+    app.store.viewer_id = Some("me".into());
+    app.store.issues[IssueSource::Team].items = vec![issue("i1", "ENG-1", "t")];
+    app.outbox.requests.clear();
+    app.hand_off();
+    let launch = app.outbox.requests.iter().find_map(|r| match r {
+        Request::Agent(crate::core::usecase::agent::Request::Launch(launch)) => {
+            Some(launch.clone())
+        }
+        _ => None,
+    });
+    match launch {
+        Some(launch) => launch,
+        None => panic!(
+            "no launch in {:?}; {:?}",
+            app.outbox.requests, app.view.status_message
+        ),
+    }
+}
+
+/// The directory's agent and profile win over the general ones.
+#[test]
+fn a_directorys_agent_and_profile_are_taken() {
+    let mut app = app_with(Vec::new());
+    app.directory = Some(Directory {
+        workspace: "/nowhere/repo".into(),
+        cwd: "/nowhere/repo".into(),
+    });
+    let config = Config::parse(
+        "[agent]\nharness = \"claude\"\nharness_command = \"mine -x\"\n\
+         harness_profile = \"/general\"\n\
+         [workspaces.\"/nowhere/repo\"]\nharness = \"codex\"\nharness_profile = \"/here\"\n",
+    )
+    .unwrap();
+    app.apply_config(&config);
+
+    assert_eq!(app.harness.as_deref(), Some("codex"));
+    assert_eq!(app.harness_command.as_deref(), Some("mine -x"));
+    assert_eq!(app.harness_profile, Some("/here".into()));
+}
+
+/// A change made in the Settings screen applies to the next hand-off.
+#[test]
+fn changing_the_agent_in_settings_takes_effect_at_once() {
+    let mut app = app_with(Vec::new());
+    app.directory = Some(Directory {
+        workspace: "/nowhere/repo".into(),
+        cwd: "/nowhere/repo".into(),
+    });
+    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\n").unwrap());
+    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\nharness = \"pi\"\n").unwrap());
+
+    let launch = handed_off_launch(&mut app);
+    assert_eq!(launch.agent.unwrap().command, ["pi"]);
+}
+
+/// A custom agent with no command says which setting to add.
+#[test]
+fn a_custom_agent_without_a_command_says_which_setting() {
+    let mut app = app_with(Vec::new());
+    app.directory = Some(Directory {
+        workspace: "/nowhere/repo".into(),
+        cwd: "/nowhere/repo".into(),
+    });
+    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\nharness = \"custom\"\n").unwrap());
+    app.store.viewer_id = Some("me".into());
+    app.store.issues[IssueSource::Team].items = vec![issue("i1", "ENG-1", "t")];
+    app.outbox.requests.clear();
+
+    app.hand_off();
+
+    assert!(app.outbox.requests.is_empty());
+    assert_eq!(
+        app.view.status_message.as_deref(),
+        Some(
+            crate::core::usecase::Refusal::NoHarnessCommand
+                .to_string()
+                .as_str()
+        )
+    );
+}
+
 /// A saved setting changes only what changed in the file: the sidebar hidden
 /// and the grouping picked this session stay as they are.
 #[test]

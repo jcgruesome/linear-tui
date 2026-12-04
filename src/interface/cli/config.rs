@@ -264,6 +264,9 @@ mod tests {
         fn handoff_command(&self, _: &Path) -> Option<String> {
             unreachable!()
         }
+        fn chosen_agent(&self, _: &Path) -> crate::interface::cli::ChosenAgent {
+            unreachable!()
+        }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!()
         }

@@ -377,8 +377,9 @@ team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 ## `linear-tui issue handoff <ID> [--note <text>] [--json]`
 
 Starts a coding agent on the issue with the command set as `handoff` for the
-current directory ([configuration.md](configuration.md#agent)), then picks the
-issue up: an issue with no assignee is assigned to you, and one in triage, the
+current directory ([configuration.md](configuration.md#agent)). The command
+starts the agent chosen in the settings (`agent.harness`, with its custom
+command and profile folder). It then picks the issue up: an issue with no assignee is assigned to you, and one in triage, the
 backlog, or not yet started moves to its team's first started state. Someone
 else's assignee and any other state stay. `--note` is a note about the issue
 that goes into the agent's first message, as a note written in the TUI would;

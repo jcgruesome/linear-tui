@@ -210,6 +210,12 @@ pub struct App {
     /// The command that hands an issue off to a coding agent in this
     /// workspace, if one is configured.
     pub handoff: Option<String>,
+    /// The coding agent a hand-off starts, if one is chosen.
+    pub harness: Option<String>,
+    /// The words of the custom agent, if set.
+    pub harness_command: Option<String>,
+    /// The folder the agent reads its profile from, if one is set.
+    pub harness_profile: Option<std::path::PathBuf>,
     /// The command that lists the agents at work, outside herdr.
     pub agents_command: Option<String>,
     /// The command that brings an agent beside linear-tui or sends it back,
@@ -265,6 +271,9 @@ struct Applied {
     sidebar_width: u16,
     group_by: GroupBy,
     handoff: Option<String>,
+    harness: Option<String>,
+    harness_command: Option<String>,
+    harness_profile: Option<std::path::PathBuf>,
     agents_command: Option<String>,
     show: Option<String>,
 }
@@ -274,16 +283,18 @@ impl Applied {
     /// directory's own team and commands win over the general ones; with no
     /// directory known there are no commands.
     fn read(config: &Config, directory: Option<&Directory>) -> Self {
-        let (team, handoff, agents_command, show) = match directory {
+        let (team, handoff, harness, harness_profile, agents_command, show) = match directory {
             Some(Directory { workspace, cwd }) => (
                 config
                     .workspace(workspace, cwd)
                     .and_then(|entry| entry.team.clone()),
                 config.handoff_command(workspace, cwd).map(String::from),
+                config.harness(workspace, cwd).map(String::from),
+                config.harness_profile(workspace, cwd),
                 config.agents_command(workspace, cwd).map(String::from),
                 config.show_command(workspace, cwd).map(String::from),
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None, None),
         };
         Self {
             theme: Theme::from_name(config.ui.theme),
@@ -293,6 +304,9 @@ impl Applied {
             sidebar_width: config.ui.sidebar_width,
             group_by: GroupBy::from_config(config.ui.group_by),
             handoff,
+            harness,
+            harness_command: config.harness_command().map(String::from),
+            harness_profile,
             agents_command,
             show,
         }
@@ -322,6 +336,9 @@ impl App {
             agents: Vec::new(),
             notes: Default::default(),
             handoff: None,
+            harness: None,
+            harness_command: None,
+            harness_profile: None,
             agents_command: None,
             show: None,
             handing_off: None,
@@ -400,6 +417,15 @@ impl App {
         }
         if take(|a, b| a.handoff == b.handoff) {
             self.handoff = next.handoff.clone();
+        }
+        if take(|a, b| a.harness == b.harness) {
+            self.harness = next.harness.clone();
+        }
+        if take(|a, b| a.harness_command == b.harness_command) {
+            self.harness_command = next.harness_command.clone();
+        }
+        if take(|a, b| a.harness_profile == b.harness_profile) {
+            self.harness_profile = next.harness_profile.clone();
         }
         if take(|a, b| a.agents_command == b.agents_command) {
             self.agents_command = next.agents_command.clone();

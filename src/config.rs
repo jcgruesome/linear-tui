@@ -491,8 +491,6 @@ impl Config {
     /// The coding agent a hand-off starts for `workspace` (or `cwd`): the
     /// directory's own, else the one under `[agent]`. A blank one counts as
     /// none.
-    // Read by the hand-off, which chooses the agent to start.
-    #[allow(dead_code)]
     pub fn harness(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.harness))
@@ -501,16 +499,12 @@ impl Config {
 
     /// The words of the custom agent, from `[agent]` only: a command is not
     /// set per directory. A blank one counts as none.
-    // Read by the hand-off, which starts the custom agent.
-    #[allow(dead_code)]
     pub fn harness_command(&self) -> Option<&str> {
         set(&self.agent.harness_command)
     }
 
     /// The agent's profile folder for `workspace` (or `cwd`), chosen as the
     /// agent is, with a leading `~/` taken as the home directory.
-    // Read by the hand-off, which points the agent at its profile.
-    #[allow(dead_code)]
     pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<PathBuf> {
         let profile = self
             .workspace(workspace, cwd)
