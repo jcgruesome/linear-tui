@@ -188,6 +188,24 @@ pub struct Key {
 }
 
 impl Key {
+    /// A press this key answers, as a terminal would send it: for the tests
+    /// that sweep the binding table.
+    #[cfg(test)]
+    pub fn example(&self) -> KeyEvent {
+        let modifiers = match self.mods {
+            Mods::Any | Mods::NoCtrl | Mods::Bare => KeyModifiers::NONE,
+            Mods::Ctrl | Mods::CtrlNoShift | Mods::CtrlOrAlt => KeyModifiers::CONTROL,
+            Mods::CtrlShift => KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        };
+        let modifiers = match self.code {
+            KeyCode::Char(c) if c.is_ascii_uppercase() => modifiers | KeyModifiers::SHIFT,
+            _ => modifiers,
+        };
+        let key = KeyEvent::new(self.code, modifiers);
+        assert!(self.matches(&key), "{self:?} does not answer {key:?}");
+        key
+    }
+
     fn matches(&self, key: &KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);

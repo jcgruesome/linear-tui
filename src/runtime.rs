@@ -33,7 +33,7 @@ use crate::infra::herdr::AgentWatch;
 use crate::infra::linear::client::LinearClient;
 use crate::interface::control::{Asked, Command, Reply};
 use crate::interface::control::{notation, screen};
-use crate::interface::tui::app::{App, Hands, KEYBOARD_ONLY, Redaction};
+use crate::interface::tui::app::{App, Hands, KEYBOARD_ONLY, Redaction, Side};
 use crate::interface::tui::{event, palette, ui};
 
 /// Spinner advance interval.
@@ -344,27 +344,28 @@ impl Runtime {
             Command::Press { keys } => {
                 let keys = notation::parse(&keys).map_err(|e| Reply::error(e.to_string()))?;
                 for key in keys {
-                    event::handle(&mut self.app, Event::Key(key));
-                    self.take_refusal()?;
+                    self.guarded(|app| event::handle(app, Event::Key(key)))?;
                 }
             }
             Command::Type { text } => {
                 for c in text.chars() {
-                    event::handle(&mut self.app, Event::Key(notation::char_key(c)));
-                    self.take_refusal()?;
+                    self.guarded(|app| event::handle(app, Event::Key(notation::char_key(c))))?;
                 }
             }
             Command::Run { title } => {
-                self.app.cancel_restore();
-                palette::run_command(&mut self.app, &title).map_err(Reply::error)?;
-                self.take_refusal()?;
+                self.guarded(|app| {
+                    app.cancel_restore();
+                    palette::run_command(app, &title)
+                })?
+                .map_err(Reply::error)?;
             }
             Command::Open { issue } => {
                 let key = crate::interface::cli::issue_key(&issue)
                     .map_err(|e| Reply::error(e.to_string()))?;
-                self.app.cancel_restore();
-                self.app.open_issue_by_identifier(&key);
-                self.take_refusal()?;
+                self.guarded(|app| {
+                    app.cancel_restore();
+                    app.open_issue_by_identifier(&key);
+                })?;
             }
             Command::Quit => {
                 self.app.quit();
@@ -374,13 +375,24 @@ impl Runtime {
         Ok(())
     }
 
-    /// The refusal the app noted while the control channel acted, as the
-    /// error the command is answered with.
-    fn take_refusal(&mut self) -> Result<(), Reply> {
-        if std::mem::take(&mut self.app.control_refused) {
+    /// One action of the control channel (a key, a character, a palette
+    /// command, an opened issue), refused when the app refused it.
+    ///
+    /// The app's refusals are the first line: an action that would reach an
+    /// agent's terminal asks `refuse_control` before it does anything, and a
+    /// new one must too. This is the second, and fails closed: should an
+    /// action that forgot to ask put a key in front of the agent, ask to
+    /// open or close a pane, or give the pane the keys, exactly that is
+    /// undone here and the command is refused.
+    fn guarded<R>(&mut self, action: impl FnOnce(&mut App) -> R) -> Result<R, Reply> {
+        let before = Reach::of(&self.app);
+        let done = action(&mut self.app);
+        let slipped = before.undo(&mut self.app);
+        let refused = std::mem::take(&mut self.app.control_refused);
+        if refused || slipped {
             return Err(Reply::error(KEYBOARD_ONLY));
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Whether everything asked of Linear has been answered and drawn.
@@ -580,6 +592,72 @@ impl Runtime {
     fn serve_pane(&mut self, _now: Instant) {
         self.app.outbox.pane.clear();
     }
+}
+
+/// How far the app reaches into an agent's pane, noted before an action of
+/// the control channel so that whatever the action added can be undone.
+struct Reach {
+    /// What was queued for the pane's engine.
+    sent: usize,
+    /// The `OpenPane` and `ClosePane` requests queued.
+    asked: usize,
+    /// Whether the pane had the keys.
+    keys: bool,
+}
+
+impl Reach {
+    fn of(app: &App) -> Self {
+        Self {
+            sent: app.outbox.pane.len(),
+            asked: app
+                .outbox
+                .requests
+                .iter()
+                .filter(|r| is_pane_request(r))
+                .count(),
+            keys: pane_has_the_keys(app),
+        }
+    }
+
+    /// Undo what was added to `app` since `self` was noted: what was queued
+    /// for the pane, the pane requests past those there were, and the keys
+    /// given to the pane. Whether there was anything to undo.
+    fn undo(&self, app: &mut App) -> bool {
+        let mut slipped = false;
+        if app.outbox.pane.len() > self.sent {
+            app.outbox.pane.truncate(self.sent);
+            slipped = true;
+        }
+        let mut seen = 0;
+        app.outbox.requests.retain(|request| {
+            if !is_pane_request(request) {
+                return true;
+            }
+            seen += 1;
+            seen <= self.asked
+        });
+        slipped |= seen > self.asked;
+        if !self.keys && pane_has_the_keys(app) {
+            if let Some(pane) = app.pane.as_mut() {
+                pane.keys = Side::Board;
+            }
+            slipped = true;
+        }
+        slipped
+    }
+}
+
+fn is_pane_request(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Agent(agent::Request::OpenPane { .. } | agent::Request::ClosePane)
+    )
+}
+
+fn pane_has_the_keys(app: &App) -> bool {
+    app.pane
+        .as_ref()
+        .is_some_and(|pane| pane.keys == Side::Pane)
 }
 
 /// The watch on the user's own `agents` command, which lists the agents
@@ -1606,6 +1684,205 @@ mod tests {
             assert_eq!(reply.error, None);
             assert!(runtime.app.view.show_help);
             assert!(runtime.app.outbox.pane.is_empty());
+        }
+
+        /// The `OpenPane` and `ClosePane` requests queued.
+        fn pane_requests(app: &App) -> usize {
+            app.outbox
+                .requests
+                .iter()
+                .filter(|request| {
+                    matches!(
+                        request,
+                        Request::Agent(agent::Request::OpenPane { .. } | agent::Request::ClosePane)
+                    )
+                })
+                .count()
+        }
+
+        /// What slips past a refusal, from the control channel's hands, is
+        /// undone: the key for the agent, the pane's request and the keys
+        /// given to the pane all go, what else the action did stays, and the
+        /// command is refused.
+        #[tokio::test]
+        async fn the_backstop_undoes_a_key_that_slipped_past_a_refusal() {
+            let (mut runtime, _tx, mut terminal) = controlled();
+            opened(&mut runtime, &mut terminal);
+            board_takes_the_keys(&mut runtime);
+            runtime.app.outbox.pane.clear();
+            runtime.app.hands = Hands::Control;
+            let detail = Request::Issue(issue::Request::Detail {
+                issue_id: "i1".into(),
+            });
+            let kept = detail.clone();
+            let done = runtime.guarded(move |app| {
+                let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+                let key = crate::interface::tui::pane_key::pane_key(&key).unwrap();
+                app.outbox
+                    .pane
+                    .push(crate::core::entity::PaneCommand::Key(key));
+                app.request(detail);
+                app.request(agent::Request::ClosePane);
+                app.pane.as_mut().unwrap().keys = Side::Pane;
+            });
+            assert_eq!(done.unwrap_err().error.as_deref(), Some(KEYBOARD_ONLY));
+            assert!(runtime.app.outbox.pane.is_empty());
+            assert_eq!(pane_requests(&runtime.app), 0);
+            assert_eq!(runtime.app.outbox.requests, [kept]);
+            assert_eq!(keys(&runtime), Side::Board);
+        }
+
+        /// The states a pane can be in when a command comes.
+        #[derive(Debug, Clone, Copy)]
+        enum State {
+            /// Open beside the board, which has the keys.
+            BoardBeside,
+            /// Open, with the keys.
+            PaneHasKeys,
+            /// Opening, with the keys.
+            Opening,
+        }
+
+        /// An app with ENG-42 hosted and its pane in `state`, nothing
+        /// queued. No frame is drawn, for speed: the frame's areas are set
+        /// as a 200 by 40 draw with the pane beside the board leaves them.
+        fn app_in(state: State) -> App {
+            let mut app = app_with_issues();
+            app.set_hosted(vec![Hosted {
+                identifier: "ENG-42".into(),
+                organization: Some("acme".into()),
+                command: vec!["claude".into()],
+                cwd: "/work".into(),
+                status: AgentStatus::Working,
+                title: String::new(),
+                showable: true,
+            }]);
+            app.frame.content_area = Rect::new(26, 0, 174, 39);
+            app.frame.pane_area = Rect::new(113, 0, 87, 39);
+            app.frame.pane_inner = Rect::new(114, 1, 86, 38);
+            app.pane_opening("ENG-42".into(), (86, 38));
+            if !matches!(state, State::Opening) {
+                app.pane_event(PaneEvent::Opened { cols: 86, rows: 38 }, Instant::now());
+            }
+            if matches!(state, State::BoardBeside) {
+                let leave = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
+                event::handle(&mut app, Event::Key(leave));
+                assert_eq!(app.pane.as_ref().unwrap().keys, Side::Board);
+            }
+            app.outbox.pane.clear();
+            app.outbox.requests.clear();
+            app
+        }
+
+        /// `key` in the notation `tui press` reads.
+        fn notation_of(key: KeyEvent) -> String {
+            let name = match key.code {
+                KeyCode::Char(' ') => "Space".to_string(),
+                KeyCode::Char('<') => "lt".to_string(),
+                KeyCode::Char(c) => c.to_string(),
+                KeyCode::Enter => "Enter".into(),
+                KeyCode::Esc => "Esc".into(),
+                KeyCode::Tab => "Tab".into(),
+                KeyCode::BackTab => "BackTab".into(),
+                KeyCode::Backspace => "BS".into(),
+                KeyCode::Delete => "Del".into(),
+                KeyCode::Up => "Up".into(),
+                KeyCode::Down => "Down".into(),
+                KeyCode::Left => "Left".into(),
+                KeyCode::Right => "Right".into(),
+                KeyCode::Home => "Home".into(),
+                KeyCode::End => "End".into(),
+                KeyCode::PageUp => "PageUp".into(),
+                KeyCode::PageDown => "PageDown".into(),
+                KeyCode::F(n) => format!("F{n}"),
+                other => panic!("no notation for {other:?}: teach the sweep its name"),
+            };
+            let mut mods = String::new();
+            for (flag, prefix) in [
+                (KeyModifiers::CONTROL, "C-"),
+                (KeyModifiers::ALT, "A-"),
+                (KeyModifiers::SHIFT, "S-"),
+            ] {
+                if key.modifiers.contains(flag) {
+                    mods.push_str(prefix);
+                }
+            }
+            format!("<{mods}{name}>")
+        }
+
+        /// Every key the binding table binds, alone and after `g`, so the
+        /// chords are pressed too.
+        fn bound_presses() -> Vec<String> {
+            let mut presses: Vec<String> = crate::interface::tui::keys::BINDINGS
+                .iter()
+                .flat_map(|binding| binding.keys.iter())
+                .flat_map(|key| {
+                    let key = notation_of(key.example());
+                    [key.clone(), format!("g {key}")]
+                })
+                .collect();
+            presses.sort();
+            presses.dedup();
+            presses
+        }
+
+        /// Every palette title offered in `state`.
+        fn offered_titles(state: State) -> Vec<&'static str> {
+            let app = app_in(state);
+            crate::interface::tui::keys::commands(
+                crate::interface::tui::keys::context(&app),
+                app.reaches_agents(),
+            )
+            .into_iter()
+            .filter_map(|binding| binding.command.map(|command| command.title))
+            .collect()
+        }
+
+        /// No binding and no palette entry, from the control channel, puts
+        /// anything in front of the agent, opens or closes a pane, or moves
+        /// the keys to or from it, whatever state the pane is in. Each runs
+        /// on a fresh app; the runtime around it is kept, as building its
+        /// Linear client is slow and the client is never used here.
+        #[tokio::test]
+        async fn no_binding_or_palette_entry_reaches_the_pane_from_the_control_channel() {
+            let presses = bound_presses();
+            let mut runtime = runtime_on(app_with_issues());
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            for state in [State::BoardBeside, State::PaneHasKeys, State::Opening] {
+                let titles = offered_titles(state);
+                let commands = titles
+                    .iter()
+                    .map(|title| Command::Run {
+                        title: (*title).to_string(),
+                    })
+                    .chain(presses.iter().map(|keys| press(keys)));
+                for command in commands {
+                    runtime.app = app_in(state);
+                    runtime.waiting.clear();
+                    let before = keys(&runtime);
+                    // Checked as the command leaves it, before a frame: what
+                    // a frame does after (`fit_pane`) is not the control
+                    // channel acting.
+                    let (answer, _answered) = oneshot::channel();
+                    tx.send((command.clone(), answer)).unwrap();
+                    assert!(runtime.serve_control());
+                    assert!(
+                        runtime.app.outbox.pane.is_empty(),
+                        "{state:?} {command:?} reached the agent"
+                    );
+                    assert_eq!(
+                        pane_requests(&runtime.app),
+                        0,
+                        "{state:?} {command:?} asked to open or close a pane"
+                    );
+                    assert_eq!(
+                        keys(&runtime),
+                        before,
+                        "{state:?} {command:?} moved the keys"
+                    );
+                }
+            }
         }
     }
 

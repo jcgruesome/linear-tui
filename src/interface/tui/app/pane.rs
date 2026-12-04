@@ -134,7 +134,8 @@ impl PaneView {
 )]
 impl App {
     /// The runtime began an attach at `size`: show the pane at once, in phase
-    /// `Opening`, and give it the keys.
+    /// `Opening`, and give it the keys. Not refused: this is the runtime
+    /// carrying out the person's own `g w`.
     pub fn pane_opening(&mut self, identifier: String, size: (u16, u16)) {
         self.pane = Some(PaneView {
             identifier,
@@ -145,7 +146,7 @@ impl App {
             keys: Side::Board,
             size,
         });
-        self.give_pane_the_keys();
+        self.hand_the_pane_the_keys();
     }
 
     /// The pane was closed: no pane.
@@ -385,8 +386,9 @@ impl App {
 
     /// The pane takes the keys. The board gives them up, so a chord begun on
     /// it ends: a key typed after coming back must not finish it. Called
-    /// unrefused only by `fit_pane`, which runs after a frame and is never
-    /// the control channel acting, however the hands are set.
+    /// unrefused only by `pane_opening` (the runtime carrying out `g w`) and
+    /// `fit_pane` (after a frame), neither of which is the control channel
+    /// acting, however the hands are set.
     fn hand_the_pane_the_keys(&mut self) {
         if let Some(pane) = self.pane.as_mut() {
             pane.keys = Side::Pane;
