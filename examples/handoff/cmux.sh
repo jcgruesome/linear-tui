@@ -61,6 +61,10 @@ else
   set -- "${LINEAR_TUI_AGENT:-claude}"
 fi
 agent="$1"
+# A word that starts with a dash would be read as an option by `command -v`.
+case "$agent" in
+-*) fail "not an agent: $agent" ;;
+esac
 command -v cmux >/dev/null 2>&1 || fail "cmux is not on PATH"
 command -v "$agent" >/dev/null 2>&1 || fail "$agent is not on PATH"
 [ -n "${LINEAR_TUI_BRANCH:-}" ] || fail "LINEAR_TUI_BRANCH is empty"
