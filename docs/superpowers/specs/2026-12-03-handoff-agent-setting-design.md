@@ -248,11 +248,13 @@ ways:
   an agent" check and the jump to an agent's terminal; and two repositories
   set to different agents could never both be marked. Without the variable
   (an older linear-tui) it looks for `LINEAR_TUI_AGENT` or `claude`, as today.
-- **It matches the base name of the process's first or second argument
-  only**, exactly. The first covers a native program, the second a script run
-  by `node` or `bun`. It never searches the whole argument list: the prompt
-  is in it, so an issue titled "try codex" would mark a Claude Code row, and
-  `pi` is inside half the words in English.
+- **It matches the program, never the arguments at large.** The base name of
+  the process's first word must be an agent's command exactly; or, when the
+  first word is `node`, `bun` or `deno`, the base name of the second. It
+  never searches the whole argument list: the prompt is in it, so an issue
+  titled "try codex" would mark a Claude Code row, and `pi` is inside half
+  the words in English. A second word under any other program does not
+  count, or `vim pi` in an issue's checkout would be marked as an agent.
 
 Agents hosted by linear-tui itself (`host.sh`) need none of that: the host
 knows what it started, so rows are marked for every agent.
@@ -316,9 +318,9 @@ rows above are the least certain.
 - **Taking an agent off the list later** fails the load of `config.toml` for
   whoever chose it. An entry, once shipped, is removed only with a release
   note.
-- **A wrapper program with the agent's name as its second argument** (for
-  example `env claude`) is not matched by `cmux-agents.sh`. Hosted agents are
-  not affected.
+- **An agent started through a wrapper** (for example `env claude`), or by an
+  interpreter other than `node`, `bun` or `deno`, is not matched by
+  `cmux-agents.sh`. Hosted agents are not affected.
 
 ## Left to the builder
 
