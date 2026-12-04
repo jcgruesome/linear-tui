@@ -148,7 +148,7 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         Kind::Words if text.is_empty() => Err("is empty: unset it instead".to_string()),
         Kind::Words => match plain_words(text) {
             Ok(_) => Ok(Value::Text(text.to_string())),
-            Err(_) => Err("may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script".to_string()),
+            Err(_) => Err("may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -".to_string()),
         },
         Kind::Number { min, max } => text
             .parse::<i64>()
@@ -296,6 +296,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(change.value, Some(Value::Text("my-agent --flag".into())));
+    }
+
+    /// A command that starts with a dash would be read as an option by the
+    /// recipes' `command -v`, so it is refused.
+    #[test]
+    fn a_custom_command_that_starts_with_a_dash_is_refused() {
+        let refusal =
+            change(&Settings::default(), "agent.harness_command", Some("-v x")).unwrap_err();
+        assert!(
+            refusal.to_string().contains("may not start with -"),
+            "{refusal}"
+        );
     }
 
     /// An agent off the list is refused, and the refusal names the ten choices.

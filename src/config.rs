@@ -441,7 +441,7 @@ impl Config {
             && plain_words(command).is_err()
         {
             anyhow::bail!(
-                "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script"
+                "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -"
             );
         }
         Ok(())
@@ -1154,6 +1154,15 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains("agent.harness_command"), "{text}");
         assert!(text.contains("wrapper script"), "{text}");
+    }
+
+    /// A custom command that starts with a dash fails the load.
+    #[test]
+    fn a_custom_command_that_starts_with_a_dash_fails_the_load() {
+        let error = Config::parse("[agent]\nharness_command = \"-v x\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent.harness_command"), "{text}");
+        assert!(text.contains("may not start with -"), "{text}");
     }
 
     /// The five new keys are known: none is flagged as a typo.

@@ -103,7 +103,9 @@ pub fn harness(id: &str) -> Option<&'static Harness> {
 ///
 /// Words are split on spaces. Quotes, escapes, shell operators, expansions,
 /// globs, braces, `~`, `#`, `!`, and any whitespace but a space are refused,
-/// so the text reaches the shell as exactly the words it shows.
+/// so the text reaches the shell as exactly the words it shows. The first
+/// word, the program, may not start with `-`: a recipe's `command -v` would
+/// read it as an option.
 pub fn plain_words(text: &str) -> Result<Vec<&str>, char> {
     const REFUSED: &str = "'\"\\;&|<>$`()*?[]{}~#!";
     if let Some(c) = text
@@ -112,7 +114,11 @@ pub fn plain_words(text: &str) -> Result<Vec<&str>, char> {
     {
         return Err(c);
     }
-    Ok(text.split(' ').filter(|w| !w.is_empty()).collect())
+    let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.first().is_some_and(|w| w.starts_with('-')) {
+        return Err('-');
+    }
+    Ok(words)
 }
 
 /// Every built-in agent's command, then the first word of `custom` when it
@@ -222,6 +228,19 @@ mod tests {
             let text = format!("mytool a{c}b");
             assert_eq!(plain_words(&text), Err(c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn plain_words_refuses_a_first_word_that_starts_with_a_dash() {
+        assert_eq!(plain_words("-v x"), Err('-'));
+        assert_eq!(plain_words("  --version"), Err('-'));
+        assert_eq!(plain_words("-"), Err('-'));
+    }
+
+    #[test]
+    fn plain_words_allows_a_dash_after_the_first_word() {
+        assert_eq!(plain_words("mytool --chat"), Ok(vec!["mytool", "--chat"]));
+        assert_eq!(plain_words("my-tool -x"), Ok(vec!["my-tool", "-x"]));
     }
 
     #[test]
