@@ -57,14 +57,21 @@ async fn launch_in(
     use anyhow::bail;
 
     // Checked before anything is written: a missing profile folder would
-    // start the agent with a fresh, empty profile.
-    if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref())
-        && !folder.is_dir()
-    {
-        if folder.exists() {
-            bail!("the profile folder {} is not a folder", folder.display());
+    // start the agent with a fresh, empty profile. So would a relative one:
+    // the command runs in the workspace, not where linear-tui does.
+    if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+        if !folder.is_absolute() {
+            bail!(
+                "the profile folder {} must be a full path or start with ~/",
+                folder.display()
+            );
         }
-        bail!("the profile folder {} does not exist", folder.display());
+        if !folder.is_dir() {
+            if folder.exists() {
+                bail!("the profile folder {} is not a folder", folder.display());
+            }
+            bail!("the profile folder {} does not exist", folder.display());
+        }
     }
     let dir = state_dir.join("handoff");
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
@@ -511,6 +518,59 @@ mod tests {
         assert!(text.contains(&file.display().to_string()), "{text}");
         assert!(text.contains("is not a folder"), "{text}");
         assert!(!dir.join("env").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The launch of a profile folder written as `folder`, whose command
+    /// would leave a `ran` file in the workspace.
+    async fn refused_folder(name: &str, folder: &str, make: bool) -> (PathBuf, String) {
+        let dir = scratch(name);
+        if make {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))));
+        let launch = Launch {
+            command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
+            ..agent_launch(Some(agent))
+        };
+        let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
+        (dir, error.to_string())
+    }
+
+    fn nothing_left(dir: &Path) {
+        assert!(!dir.join("ran").exists());
+        assert!(
+            !dir.join("handoff").exists()
+                || fs::read_dir(dir.join("handoff")).unwrap().next().is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relative_profile_folder_is_refused() {
+        // It exists under the workspace, which is not linear-tui's own
+        // working directory, so the agent would not find the same folder.
+        let (dir, text) = refused_folder("profile-relative", "profile", true).await;
+        assert!(text.contains("profile"), "{text}");
+        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_relative_profile_folder_that_exists_here_is_refused() {
+        // `src` exists beside Cargo.toml, where tests run.
+        let (dir, text) = refused_folder("profile-relative-here", "src", false).await;
+        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_bare_tilde_profile_folder_is_refused() {
+        let (dir, text) = refused_folder("profile-tilde", "~", false).await;
+        assert!(text.contains('~'), "{text}");
+        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }
