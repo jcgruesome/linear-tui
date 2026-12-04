@@ -2214,19 +2214,52 @@ mod tests {
             assert!(runtime.pane.is_some());
         }
 
-        /// A host that goes away leaves its last screen in the pane, which
-        /// says it is gone.
+        /// A host that is stopped leaves its last screen in the pane, which
+        /// says how it ended, and `g w` closes it. The stop ends the agent,
+        /// so the pane ends as exited or, when the host closes the connection
+        /// before it tells the exit, as gone: which comes first differs by
+        /// platform, and both are right.
         #[tokio::test]
-        async fn a_host_that_goes_away_leaves_the_last_screen_and_says_so() {
+        async fn a_host_that_is_stopped_leaves_the_last_screen_and_says_how() {
             let (running, mut runtime, mut terminal) = shown("rt-gone", "printf hello; cat").await;
             open(&mut runtime, &mut terminal, "hello").await;
             drop(running);
-            until(&mut runtime, &mut terminal, "the loss", |runtime, text| {
-                matches!(phase(runtime), Some(PanePhase::Lost(_)))
-                    && text.contains("hello")
-                    && text.contains("\u{b7} gone")
+            until(&mut runtime, &mut terminal, "the end", |runtime, _| {
+                matches!(phase(runtime), Some(PanePhase::Exited | PanePhase::Lost(_)))
             })
             .await;
+            runtime.draw(&mut terminal).unwrap();
+            let shown = text(&terminal);
+            assert!(shown.contains("hello"), "{shown}");
+            assert!(!runtime.app.pane_has_keys());
+            match phase(&runtime) {
+                Some(PanePhase::Lost(reason)) => {
+                    assert!(shown.contains("\u{b7} gone"), "{shown}");
+                    assert!(!reason.is_empty());
+                    assert!(
+                        runtime
+                            .app
+                            .view
+                            .status_message
+                            .as_deref()
+                            .is_some_and(|status| status
+                                .strip_prefix("ENG-42: ")
+                                .is_some_and(|rest| !rest.is_empty())),
+                        "{:?}",
+                        runtime.app.view.status_message
+                    );
+                    assert!(runtime.pane.is_none());
+                }
+                Some(PanePhase::Exited) => {
+                    assert!(shown.contains("\u{b7} exited"), "{shown}");
+                }
+                other => panic!("the pane ended as {other:?}"),
+            }
+            // The keys that ended the pane were guarded; past the guard, `g w` closes it.
+            runtime.app.pane_guard = None;
+            press(&mut runtime, "gw");
+            runtime.send_queued(Instant::now());
+            assert!(runtime.app.pane.is_none());
             assert!(runtime.pane.is_none());
         }
 

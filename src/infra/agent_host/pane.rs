@@ -1346,14 +1346,29 @@ mod tests {
         assert_eq!(lost(&pane.pane.poll()), None);
     }
 
-    /// A host that goes away is told as lost, with the reason.
+    /// A host that is stopped ends the pane one way or the other, and both
+    /// are right: the stop ends the agent, so the host may tell `Exited`
+    /// before it closes the connection (the pane ends as exited), or close it
+    /// first (the pane ends as lost, with the reason). Which comes first
+    /// depends on how soon the host sees the agent's output end, and that
+    /// differs by platform.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_host_that_goes_away_is_reported_lost_with_the_reason() {
+    async fn a_host_that_is_stopped_ends_the_pane_one_way_or_the_other() {
         let host = start("pane-p", "cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         drop(host);
-        until(&mut pane, "the loss", |events, _| lost(events).is_some()).await;
-        assert!(!lost(&pane.events).unwrap().is_empty());
+        until(&mut pane, "the end", |events, _| {
+            events.contains(&PaneEvent::Exited) || lost(events).is_some()
+        })
+        .await;
+        if let Some(reason) = lost(&pane.events) {
+            assert!(!reason.is_empty());
+        } else {
+            // Told exited: the host's closing after it is the quiet end.
+            tokio::time::sleep(ms(300)).await;
+            pane.events.extend(pane.pane.poll());
+            assert_eq!(lost(&pane.events), None);
+        }
     }
 
     /// Opening an issue no host serves is told as lost, with the reason.
