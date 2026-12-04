@@ -118,15 +118,16 @@ pub struct Chosen<'a> {
 /// issue, so the issue can be handed off again.
 ///
 /// When the settings choose a coding agent, the launch names how to start
-/// it; with none chosen, the launch
-/// names none. An agent in the table starts with its program and its words.
-/// `custom` starts with the words of `harness_command`; that command is
-/// ignored for any other agent. A `custom` agent with no command, or a blank
-/// one, is refused, and the user is told which setting to add. A profile
-/// folder goes in the variable that names it for the chosen agent. A profile
-/// folder with no agent chosen is refused, and so is one for an agent that
-/// has no such variable, `custom` included. These come after the refusals
-/// above, in that order.
+/// it; with none chosen, the launch names none. An agent in the table starts
+/// with its program and its words. `custom` starts with the words of
+/// `harness_command`; that command is ignored for any other agent. A profile
+/// folder goes in the variable that names it for the chosen agent.
+///
+/// Some choices are refused. They come after the refusals above, and in this
+/// order: a `custom` agent with no command, or a blank one (the user is told
+/// which setting to add), before its profile is looked at; then a profile
+/// folder for `custom`, or for an agent that has no such variable; and a
+/// profile folder with no agent chosen.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -677,6 +678,18 @@ mod tests {
                 "{command:?}"
             );
         }
+    }
+
+    /// The missing command is the refusal, whatever the profile: the profile
+    /// of a custom agent is not looked at first.
+    #[test]
+    fn a_custom_agent_with_no_command_is_refused_before_its_profile() {
+        let chosen = Chosen {
+            harness: Some("custom"),
+            command: None,
+            profile: Some(Path::new("/p")),
+        };
+        assert_eq!(hand_off_with(&chosen), Err(Refusal::NoHarnessCommand));
     }
 
     /// The custom command is for `custom` alone.
