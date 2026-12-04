@@ -485,13 +485,7 @@ impl App {
         self.store.teams.get(self.nav.team)
     }
 
-    /// Quit. Not from the control channel while an agent's pane is open:
-    /// quitting closes the pane, and what a person types into it would go
-    /// to the shell instead.
     pub fn quit(&mut self) {
-        if self.pane.is_some() && self.refuse_control() {
-            return;
-        }
         self.should_quit = true;
     }
 

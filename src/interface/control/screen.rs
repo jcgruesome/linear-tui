@@ -75,12 +75,10 @@ pub struct CommandEntry {
 /// what was held back from the desktop.
 ///
 /// While the agent's pane has the keys, no key here reaches the board, so
-/// none is offered; while it holds them, no command runs from the control
-/// channel, so none is listed.
+/// none is offered.
 pub fn report(app: &App, lines: Vec<String>, size: (u16, u16), held: Vec<String>) -> ScreenReport {
     let ctx = keys::context(app);
     let to_pane = app.pane_has_keys();
-    let held_by_pane = app.pane_holds_the_keys();
     ScreenReport {
         showing: app.view_label(),
         lines,
@@ -107,28 +105,19 @@ pub fn report(app: &App, lines: Vec<String>, size: (u16, u16), held: Vec<String>
                 })
                 .collect()
         },
-        commands: if held_by_pane {
-            Vec::new()
-        } else {
-            commands(ctx, app)
-        },
+        commands: keys::commands(ctx, app.reaches_agents())
+            .into_iter()
+            .filter_map(|b| {
+                let command = b.command?;
+                let keys = b.keys_label();
+                Some(CommandEntry {
+                    title: command.title.to_string(),
+                    keys: (!keys.is_empty()).then_some(keys),
+                })
+            })
+            .collect(),
         held,
     }
-}
-
-/// The palette commands that apply in `ctx`, by title.
-fn commands(ctx: keys::Ctx, app: &App) -> Vec<CommandEntry> {
-    keys::commands(ctx, app.reaches_agents())
-        .into_iter()
-        .filter_map(|b| {
-            let command = b.command?;
-            let keys = b.keys_label();
-            Some(CommandEntry {
-                title: command.title.to_string(),
-                keys: (!keys.is_empty()).then_some(keys),
-            })
-        })
-        .collect()
 }
 
 fn focus(app: &App, ctx: keys::Ctx) -> String {

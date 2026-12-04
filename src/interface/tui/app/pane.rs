@@ -315,14 +315,6 @@ impl App {
                 .is_some_and(|pane| pane.is_live() && pane.keys == Side::Pane)
     }
 
-    /// Whether the pane holds the keys, though an overlay may be over it for
-    /// now: what the person types next is meant for the agent.
-    pub fn pane_holds_the_keys(&self) -> bool {
-        self.pane
-            .as_ref()
-            .is_some_and(|pane| pane.keys == Side::Pane)
-    }
-
     /// A key press while the pane holds the keys. The leave key closes a
     /// pane that covers the board, and otherwise gives the board the keys.
     /// `Shift+PageUp` and `Shift+PageDown` do nothing. Any other press a

@@ -355,12 +355,6 @@ impl Runtime {
                 }
             }
             Command::Run { title } => {
-                // While the pane holds the keys they are the agent's: a
-                // command run on the board could open a field or a picker
-                // over the pane, and take what the person types for it.
-                if self.app.pane_holds_the_keys() {
-                    return Err(Reply::error(KEYBOARD_ONLY));
-                }
                 self.app.cancel_restore();
                 palette::run_command(&mut self.app, &title).map_err(Reply::error)?;
                 self.take_refusal()?;
@@ -374,7 +368,6 @@ impl Runtime {
             }
             Command::Quit => {
                 self.app.quit();
-                self.take_refusal()?;
                 return Err(Reply::done());
             }
         }
@@ -1596,11 +1589,10 @@ mod tests {
             assert!(!runtime.app.control_refused);
         }
 
-        /// While the pane has the keys, no palette command runs from the
-        /// control channel: it could open a field or a picker over the pane,
-        /// and take what the person types for the agent.
+        /// A palette command that reaches no agent's terminal still runs
+        /// while the pane has the keys: it acts on the board.
         #[tokio::test]
-        async fn run_is_refused_while_the_pane_has_the_keys() {
+        async fn run_with_a_board_command_still_runs_while_the_pane_has_the_keys() {
             let (mut runtime, tx, mut terminal) = controlled();
             opened(&mut runtime, &mut terminal);
             let reply = asked(
@@ -1611,65 +1603,9 @@ mod tests {
                     title: "Show keyboard shortcuts".into(),
                 },
             );
-            assert!(refused(&reply), "{reply:?}");
-            assert!(!runtime.app.view.show_help);
-            let screen = asked(&mut runtime, &tx, &mut terminal, Command::Screen)
-                .screen
-                .unwrap();
-            assert!(screen["commands"].as_array().unwrap().is_empty());
-        }
-
-        /// While a pane is open the control channel cannot quit, by key or
-        /// by command: quitting closes the pane. With none open it can.
-        #[tokio::test]
-        async fn the_control_channel_cannot_quit_while_a_pane_is_open() {
-            let (mut runtime, tx, mut terminal) = controlled();
-            opened(&mut runtime, &mut terminal);
-            board_takes_the_keys(&mut runtime);
-            let reply = asked(&mut runtime, &tx, &mut terminal, press("q"));
-            assert!(refused(&reply), "{reply:?}");
-            assert!(!runtime.app.should_quit);
-            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Quit);
-            assert!(refused(&reply), "{reply:?}");
-            assert!(!runtime.app.should_quit);
-
-            let (mut runtime, tx, mut terminal) = controlled();
-            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Quit);
             assert_eq!(reply.error, None);
-            assert!(runtime.app.should_quit);
-        }
-
-        /// While a pane is open the control channel cannot switch workspace,
-        /// as the switch closes the pane.
-        #[tokio::test]
-        async fn the_control_channel_cannot_switch_workspace_while_a_pane_is_open() {
-            let (mut runtime, tx, mut terminal) = controlled();
-            let workspace = |id: &str, name: &str, current| crate::core::entity::Workspace {
-                organization: crate::core::entity::Organization {
-                    id: id.into(),
-                    name: name.into(),
-                    url_key: name.to_lowercase(),
-                },
-                current,
-            };
-            runtime.app.workspaces = vec![
-                workspace("o1", "Globex", false),
-                workspace("acme", "Acme", true),
-            ];
-            opened(&mut runtime, &mut terminal);
-            board_takes_the_keys(&mut runtime);
-            let reply = asked(
-                &mut runtime,
-                &tx,
-                &mut terminal,
-                Command::Run {
-                    title: "Switch workspace".into(),
-                },
-            );
-            assert_eq!(reply.error, None);
-            let reply = asked(&mut runtime, &tx, &mut terminal, press("<Up> <Enter>"));
-            assert!(refused(&reply), "{reply:?}");
-            assert_eq!(runtime.app.switch_to, None);
+            assert!(runtime.app.view.show_help);
+            assert!(runtime.app.outbox.pane.is_empty());
         }
     }
 

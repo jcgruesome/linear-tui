@@ -92,11 +92,10 @@ out — an unknown key, a title that names no single entry — fails on stderr
 and leaves the screen as it was.
 
 Only a person at the keyboard reaches an agent's terminal. A command that
-would open, close, or focus an agent's pane, type into it, send it the notes,
-or quit or switch workspace while a pane is open fails with `A person does
-this at the keyboard: the control channel does not reach an agent's
-terminal`; a batch of keys stops at the first such key. While the pane has
-the keys, `tui run` is refused too, and no command is listed.
+would open, close, or focus an agent's pane, type into it, or send it the
+notes while a pane is open fails with `A person does this at the keyboard:
+the control channel does not reach an agent's terminal`; a batch of keys
+stops at the first such key.
 
 The instance listens on a loopback port, and writes where with a token to
 `<pid>.control` beside its view snapshot, readable only by you. Set
