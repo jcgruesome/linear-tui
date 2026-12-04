@@ -59,6 +59,10 @@ const ATTACH_WAIT: Duration = Duration::from_secs(2);
 /// How long after the agent's exit its output may still arrive, when a
 /// child of its own holds the PTY open, before clients are told it exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
+/// The longest after the agent's exit that output still coming keeps
+/// clients from being told of it: a child that holds the PTY open and
+/// prints without pause cannot hold the exit back for ever.
+const EXIT_DRAIN_MAX: Duration = Duration::from_secs(5);
 
 /// Colours the host answers colour queries with until a client gives the
 /// outer terminal's: light text on a dark ground.
@@ -266,28 +270,45 @@ enum Ending {
     Killed { give_up_at: Instant },
 }
 
-/// When clients may be told the agent exited: once its output has ended,
-/// or `EXIT_DRAIN` after its exit when a child of its own holds the PTY
-/// open. So `Exited` never overtakes the agent's last output.
+/// When clients may be told the agent exited: once its output has ended;
+/// or, when a child of its own holds the PTY open, once nothing is queued
+/// from the agent and `EXIT_DRAIN` has passed since the later of the exit
+/// and the last output; and in any case `EXIT_DRAIN_MAX` after the exit.
+/// So `Exited` does not overtake output queued behind it, however far
+/// behind the loop is. Not guaranteed: a last chunk the output thread has
+/// read but not yet sent, with the channel empty, for longer than
+/// `EXIT_DRAIN`; that send blocks only on a full channel, which is queued.
 #[derive(Default)]
 struct ExitGate {
     /// When the agent exited (it stays unreaped while the host runs).
     exited_at: Option<Instant>,
     /// Whether the PTY reached end of file.
     output_ended: bool,
+    /// When the loop last handled a chunk of output.
+    last_output: Option<Instant>,
 }
 
 impl ExitGate {
-    fn due(&self, now: Instant) -> bool {
-        self.exited_at
-            .is_some_and(|at| self.output_ended || now >= at + EXIT_DRAIN)
+    /// Whether clients may be told now; `queued` says whether anything from
+    /// the agent waits to be handled.
+    fn due(&self, now: Instant, queued: bool) -> bool {
+        let Some(exited_at) = self.exited_at else {
+            return false;
+        };
+        self.output_ended
+            || now >= exited_at + EXIT_DRAIN_MAX
+            || (!queued && now >= self.quiet_since(exited_at) + EXIT_DRAIN)
     }
 
     /// When `due` turns true by time alone, if it will.
     fn wake(&self) -> Option<Instant> {
-        self.exited_at
-            .filter(|_| !self.output_ended)
-            .map(|at| at + EXIT_DRAIN)
+        let exited_at = self.exited_at.filter(|_| !self.output_ended)?;
+        Some((self.quiet_since(exited_at) + EXIT_DRAIN).min(exited_at + EXIT_DRAIN_MAX))
+    }
+
+    /// The later of the exit and the last output.
+    fn quiet_since(&self, exited_at: Instant) -> Instant {
+        self.last_output.map_or(exited_at, |at| at.max(exited_at))
     }
 }
 
@@ -465,6 +486,7 @@ impl Host {
                 self.term.vt_write(&chunk);
                 self.drain_terminal();
                 self.tracker.output(now);
+                self.exit.last_output = Some(now);
                 self.broadcast(&Frame::Output(chunk));
                 // After the broadcast: a snapshot taken now holds this chunk,
                 // so an attacher registered now must not be sent it.
@@ -500,7 +522,7 @@ impl Host {
 
     /// Tell clients the agent exited, when its `ExitGate` says so.
     fn declare_exit(&mut self, now: Instant) -> Result<()> {
-        if self.exited || !self.exit.due(now) {
+        if self.exited || !self.exit.due(now, !self.agent.is_empty()) {
             return Ok(());
         }
         self.exited = true;
