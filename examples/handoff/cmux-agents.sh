@@ -7,16 +7,13 @@
 # each agent's "pane" the cmux surface that `cmux-show.sh` moves and "agent"
 # the command that matched.
 #
-# A process is matched by its command alone: the base name of the first word
-# of its arguments (a native program) or of the second (a script run by
-# `node` or `bun`), compared exactly with each command. The rest of the
-# arguments are never searched, because the prompt is there. Words are split
-# on spaces, so a program path with a space in it is not matched. Nor is a
-# program behind a wrapper that puts it third or later, such as
-# `env FOO=1 claude`.
-#
-# cmux does not say whether an agent is working or waiting, so every agent
-# is reported with the status "unknown".
+# A process is matched by its command alone, compared exactly with each
+# command: the base name of the first word of its arguments, or, when that is
+# `node`, `bun` or `deno`, the base name of the second (a script run by one of
+# them). The rest of the arguments are never searched, because the prompt is
+# there. Words are split on spaces, so a program path with a space in it is not
+# matched. A wrapper such as `env claude` is not matched either, and neither is
+# a file that merely shares an agent's name, as in `vim pi`.
 #
 # Reads (yours):
 #   LINEAR_TUI_AGENT_COMMANDS   the agent commands to look for, separated by
@@ -46,8 +43,12 @@ find_agent() {
     set -- $args
     first="${1-}"
     second="${2-}"
+    target="${first##*/}"
+    case "$target" in
+      node | bun | deno) target="${second##*/}" ;;
+    esac
     for name in $names; do
-      if [ "${first##*/}" = "$name" ] || [ "${second##*/}" = "$name" ]; then
+      if [ "${first##*/}" = "$name" ] || [ "$target" = "$name" ]; then
         agent="$name"
         dir="$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')"
         return 0

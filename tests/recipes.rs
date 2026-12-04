@@ -528,6 +528,25 @@ mod cmux_agents {
     }
 
     #[test]
+    fn an_agent_run_by_bun_is_found() {
+        let lab = Lab::new("agents-bun");
+        let got = lab.agents(&[Term("/usr/bin/bun /x/pi -p y", "feat/eng-16-x")], ALL);
+        assert_eq!(got, [found("ENG-16", "pi")]);
+    }
+
+    #[test]
+    fn a_file_named_like_an_agent_marks_nothing() {
+        let lab = Lab::new("agents-file");
+        let terms = [
+            Term("vim pi", "feat/eng-17-x"),
+            Term("less claude", "feat/eng-18-x"),
+            Term("env claude x", "feat/eng-19-x"),
+        ];
+        let got = lab.agents(&terms, ALL);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
     fn a_custom_agent_is_found() {
         let lab = Lab::new("agents-custom");
         let got = lab.agents(&[Term("mytool --chat x", "feat/eng-7-x")], ALL);
@@ -569,6 +588,7 @@ mod cmux_agents {
         let terms = [
             Term("claudex x", "feat/eng-11-x"),
             Term("env FOO=1 claude x", "feat/eng-12-x"),
+            Term("node FOO=1 claude x", "feat/eng-15-x"),
             Term("python3 -m pi x", "feat/eng-13-x"),
         ];
         let got = lab.agents(&terms, ALL);
