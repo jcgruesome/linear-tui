@@ -590,6 +590,7 @@ mod tests {
     /// The watch on the agents command starts again when the custom agent's
     /// command changes, since the command it runs is told that command's
     /// program. The agents command here names the last program it is told.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
         let path = std::env::temp_dir().join(format!(
