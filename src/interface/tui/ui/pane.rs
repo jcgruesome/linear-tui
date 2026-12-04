@@ -40,7 +40,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, beside_board: bool) {
     if pane.phase != PanePhase::Opening {
         paint(&pane.screen, inner, f.buffer_mut());
     }
-    let cursor = cursor_at(pane, inner);
+    let cursor = cursor_at(pane, app.pane_has_keys(), inner);
     app.frame.pane_area = area;
     app.frame.pane_inner = inner;
     if let Some(position) = cursor {
@@ -133,8 +133,10 @@ pub fn title(pane: &PaneView) -> String {
 
 /// Where the terminal cursor goes: the agent's cursor, moved by the same
 /// offset `paint` applies, while the pane is open and has the keys.
-pub fn cursor_at(pane: &PaneView, inner: Rect) -> Option<Position> {
-    if pane.phase != PanePhase::Open || pane.keys != Side::Pane {
+/// `has_keys` is `App::pane_has_keys`: not while an overlay of linear-tui
+/// (the help, a popup, a field being typed in) is over the pane.
+pub fn cursor_at(pane: &PaneView, has_keys: bool, inner: Rect) -> Option<Position> {
+    if pane.phase != PanePhase::Open || !has_keys {
         return None;
     }
     let (x, y) = pane.screen.cursor?;
@@ -148,6 +150,7 @@ pub fn cursor_at(pane: &PaneView, inner: Rect) -> Option<Position> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use crate::core::entity::AgentStatus;
 
     fn cell(text: &str) -> PaneCell {
@@ -183,6 +186,23 @@ mod tests {
             keys,
             size: (80, 24),
         }
+    }
+
+    /// Where the cursor goes for `pane` held by an app with nothing over it,
+    /// after `change` has been made to that app.
+    fn cursor_in_app(
+        pane: PaneView,
+        inner: Rect,
+        change: impl FnOnce(&mut App),
+    ) -> Option<Position> {
+        let mut app = App::new(&Config::default());
+        app.pane = Some(pane);
+        change(&mut app);
+        cursor_at(app.pane.as_ref().unwrap(), app.pane_has_keys(), inner)
+    }
+
+    fn shown(pane: PaneView, inner: Rect) -> Option<Position> {
+        cursor_in_app(pane, inner, |_| {})
     }
 
     /// Indexed, default and RGB colours go out as such, for both ground.
@@ -293,9 +313,21 @@ mod tests {
         s.cursor = Some((2, 1));
         let inner = Rect::new(107, 1, 20, 3);
         let pane = view(s.clone(), PanePhase::Open, Side::Pane);
-        assert_eq!(cursor_at(&pane, inner), Some(Position::new(109, 2)));
+        assert_eq!(shown(pane, inner), Some(Position::new(109, 2)));
         let board = view(s, PanePhase::Open, Side::Board);
-        assert_eq!(cursor_at(&board, inner), None);
+        assert_eq!(shown(board, inner), None);
+    }
+
+    /// An overlay of linear-tui over a pane that holds the keys has the keys
+    /// itself, so the agent's cursor does not blink inside or beside it.
+    #[test]
+    fn the_agents_cursor_is_not_shown_under_an_overlay() {
+        let mut s = screen(4, 3, vec![PaneCell::default(); 12]);
+        s.cursor = Some((2, 1));
+        let inner = Rect::new(107, 1, 20, 3);
+        let pane = view(s, PanePhase::Open, Side::Pane);
+        let under_help = cursor_in_app(pane, inner, |app| app.view.show_help = true);
+        assert_eq!(under_help, None);
     }
 
     /// A cursor the agent hides is not shown.
@@ -303,7 +335,7 @@ mod tests {
     fn a_cursor_the_agent_hides_is_not_shown() {
         let s = screen(4, 3, vec![PaneCell::default(); 12]);
         let pane = view(s, PanePhase::Open, Side::Pane);
-        assert_eq!(cursor_at(&pane, Rect::new(0, 0, 4, 3)), None);
+        assert_eq!(shown(pane, Rect::new(0, 0, 4, 3)), None);
     }
 
     /// A cursor outside the pane is not shown.
@@ -313,7 +345,7 @@ mod tests {
         s.cursor = Some((1, 0));
         let pane = view(s, PanePhase::Open, Side::Pane);
         // The area shows the bottom 2 rows, so row 0 is cut off.
-        assert_eq!(cursor_at(&pane, Rect::new(0, 0, 4, 2)), None);
+        assert_eq!(shown(pane, Rect::new(0, 0, 4, 2)), None);
     }
 
     /// After the exit the title says so.
@@ -342,6 +374,6 @@ mod tests {
         s.cursor = Some((0, 0));
         let pane = view(s, PanePhase::Opening, Side::Pane);
         assert_eq!(title(&pane), "ENG-42 \u{b7} opening");
-        assert_eq!(cursor_at(&pane, Rect::new(0, 0, 4, 3)), None);
+        assert_eq!(shown(pane, Rect::new(0, 0, 4, 3)), None);
     }
 }

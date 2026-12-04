@@ -384,12 +384,20 @@ impl Runtime {
     /// action that forgot to ask put a key in front of the agent, ask to
     /// open or close a pane, or give the pane the keys, exactly that is
     /// undone here and the command is refused.
+    ///
+    /// A refused action leaves what the person sees as it was: a key press
+    /// ends the status line and cancels a pending restore before the key is
+    /// looked at, so both are noted first and put back on a refusal.
     fn guarded<R>(&mut self, action: impl FnOnce(&mut App) -> R) -> Result<R, Reply> {
         let before = Reach::of(&self.app);
+        let status = self.app.view.status_message.clone();
+        let restore = self.app.pending_restore();
         let done = action(&mut self.app);
         let slipped = before.undo(&mut self.app);
         let refused = std::mem::take(&mut self.app.control_refused);
         if refused || slipped {
+            self.app.view.status_message = status;
+            self.app.put_back_restore(restore);
             return Err(Reply::error(KEYBOARD_ONLY));
         }
         Ok(done)
@@ -1418,6 +1426,18 @@ mod tests {
                 assert!(runtime.app.outbox.pane.is_empty(), "{key} while opening");
                 assert_eq!(keys(&runtime), Side::Pane, "{key} while opening");
             }
+        }
+
+        /// A refused key from the control channel leaves the status line the
+        /// person was reading as it was.
+        #[tokio::test]
+        async fn a_refused_control_key_leaves_the_status_line_as_it_was() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            opened(&mut runtime, &mut terminal);
+            runtime.app.set_status("Saved");
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("x"));
+            assert!(refused(&reply), "{reply:?}");
+            assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
         }
 
         /// No text from the control channel reaches the agent.
