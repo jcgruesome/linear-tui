@@ -115,6 +115,18 @@ pub fn plain_words(text: &str) -> Result<Vec<&str>, char> {
     Ok(text.split(' ').filter(|w| !w.is_empty()).collect())
 }
 
+/// Every built-in agent's command, then the first word of `custom` when it
+/// has one, by spaces. A first word already in the list is not repeated.
+pub fn commands(custom: Option<&str>) -> String {
+    let mut words: Vec<&str> = HARNESSES.iter().map(|h| h.command).collect();
+    if let Some(first) = custom.and_then(|text| text.split(' ').find(|w| !w.is_empty()))
+        && !words.contains(&first)
+    {
+        words.push(first);
+    }
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +227,14 @@ mod tests {
     #[test]
     fn an_empty_command_has_no_words() {
         assert_eq!(plain_words("  "), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_commands_are_every_agents_and_the_custom_one() {
+        let all = "claude codex gemini pi opencode copilot goose qwen droid";
+        assert_eq!(commands(None), all);
+        assert_eq!(commands(Some("mytool --chat")), format!("{all} mytool"));
+        assert_eq!(commands(Some("goose run")), all);
+        assert_eq!(commands(Some("  ")), all);
     }
 }

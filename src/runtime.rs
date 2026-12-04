@@ -383,7 +383,11 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
     (!app.herdr)
         .then(|| app.agents_command.clone())
         .flatten()
-        .map(|command| CommandWatch::start(command, origin.workspace.clone()))
+        .map(|command| {
+            // Task 5: harness::commands(app.harness_command.as_deref())
+            let commands = crate::core::entity::commands(None);
+            CommandWatch::start(command, origin.workspace.clone(), commands)
+        })
 }
 
 /// For a request that acts outside linear-tui rather than on Linear: what
