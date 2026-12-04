@@ -49,9 +49,13 @@
 #   [agent]
 #   handoff = "/path/to/host.sh"
 #
-#   # a different Claude profile for one repository:
+#   # a different agent and profile for one repository:
 #   [workspaces."/path/to/repo"]
-#   handoff = "CLAUDE_CONFIG_DIR=/path/to/profile /path/to/host.sh"
+#   harness = "codex"
+#   harness_profile = "~/.codex-acme"
+#
+# A variable written into the handoff line wins over `harness_profile`, so
+# remove it when you set the setting.
 set -eu
 # Byte-wise character ranges, whatever the user's locale.
 LC_ALL=C
