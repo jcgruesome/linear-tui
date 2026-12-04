@@ -48,6 +48,9 @@ find_agent() {
       node | bun | deno) target="${second##*/}" ;;
     esac
     for name in $names; do
+      # A command given as a path is matched, and reported, by its base name.
+      name="${name##*/}"
+      [ -n "$name" ] || continue
       if [ "${first##*/}" = "$name" ] || [ "$target" = "$name" ]; then
         agent="$name"
         dir="$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')"

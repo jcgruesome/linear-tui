@@ -393,7 +393,7 @@ mod cmux_agents {
             fs::create_dir_all(&table).unwrap();
             let mut surfaces = Vec::new();
             for (i, Term(args, branch)) in terms.iter().enumerate() {
-                let (pid, tty) = (100 + i, format!("ttys{i:03}"));
+                let tty = format!("ttys{i:03}");
                 let repo = self.dir.join(format!("term-{i}"));
                 fs::create_dir_all(&repo).unwrap();
                 for git in [
@@ -410,13 +410,19 @@ mod cmux_agents {
                         .unwrap();
                     assert!(status.success(), "git {git:?} failed");
                 }
-                fs::write(table.join(format!("tty-{tty}")), format!("  {pid}\n")).unwrap();
-                fs::write(table.join(format!("args-{pid}")), format!("{args}\n")).unwrap();
-                fs::write(
-                    table.join(format!("cwd-{pid}")),
-                    format!("n{}\n", repo.display()),
-                )
-                .unwrap();
+                // One process per line of `args`, in that order.
+                let mut pids = String::new();
+                for (j, line) in args.lines().enumerate() {
+                    let pid = 100 + i * 10 + j;
+                    pids.push_str(&format!("  {pid}\n"));
+                    fs::write(table.join(format!("args-{pid}")), format!("{line}\n")).unwrap();
+                    fs::write(
+                        table.join(format!("cwd-{pid}")),
+                        format!("n{}\n", repo.display()),
+                    )
+                    .unwrap();
+                }
+                fs::write(table.join(format!("tty-{tty}")), pids).unwrap();
                 surfaces.push(format!(
                     r#"{{"ref":"surface:{i}","type":"terminal","tty":"/dev/{tty}"}}"#
                 ));
@@ -460,8 +466,16 @@ mod cmux_agents {
                     "{name} must resolve to the scratch bin"
                 );
             }
+            // The script runs where files are named like agents, so that
+            // filename expansion of a name or an argument would be seen.
+            let cwd = self.dir.join("cwd");
+            fs::create_dir_all(&cwd).unwrap();
+            for name in ["claude", "pi"] {
+                fs::write(cwd.join(name), "").unwrap();
+            }
             let output = self
                 .command("sh")
+                .current_dir(&cwd)
                 .arg(AGENTS_SH)
                 .envs(env.iter().copied())
                 .output()
@@ -509,6 +523,10 @@ mod cmux_agents {
         let lab = Lab::new("agents-prompt");
         let got = lab.agents(&[Term("vim notes.md codex pi claude", "feat/eng-3-x")], ALL);
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn an_agent_whose_prompt_names_another_is_reported_as_itself() {
         let lab = Lab::new("agents-prompt-claude");
         let got = lab.agents(&[Term("claude try codex", "feat/eng-4-x")], ALL);
         assert_eq!(got, [found("ENG-4", "claude")]);
@@ -596,12 +614,63 @@ mod cmux_agents {
     }
 
     #[test]
-    fn a_name_that_starts_with_a_dash_or_is_a_pattern_breaks_nothing() {
-        let lab = Lab::new("agents-odd");
+    fn a_name_that_starts_with_a_dash_breaks_nothing() {
+        let lab = Lab::new("agents-dash");
         let got = lab.agents(
             &[Term("claude x", "feat/eng-14-x")],
-            &[("LINEAR_TUI_AGENT_COMMANDS", "-x * claude")],
+            &[("LINEAR_TUI_AGENT_COMMANDS", "-x claude")],
         );
         assert_eq!(got, [found("ENG-14", "claude")]);
+    }
+
+    #[test]
+    fn a_pattern_among_the_names_is_not_expanded() {
+        // Expanded in the directory the script runs in, `*` would become
+        // `claude pi` and mark the terminal.
+        let lab = Lab::new("agents-glob-name");
+        let got = lab.agents(
+            &[Term("claude x", "feat/eng-20-x")],
+            &[("LINEAR_TUI_AGENT_COMMANDS", "*")],
+        );
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_pattern_among_the_arguments_is_not_expanded() {
+        // Expanded, `node *` would become `node claude pi`.
+        let lab = Lab::new("agents-glob-arg");
+        let got = lab.agents(&[Term("node *", "feat/eng-21-x")], ALL);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_custom_agent_given_by_its_path_is_found() {
+        let lab = Lab::new("agents-custom-path");
+        let terms = [
+            Term("/opt/bin/mytool --chat x", "feat/eng-22-x"),
+            Term("mytool x", "feat/eng-23-x"),
+        ];
+        let got = lab.agents(
+            &terms,
+            &[("LINEAR_TUI_AGENT_COMMANDS", "claude /opt/bin/mytool")],
+        );
+        assert_eq!(got, [found("ENG-22", "mytool"), found("ENG-23", "mytool")]);
+    }
+
+    #[test]
+    fn the_single_agent_given_by_its_path_is_found() {
+        let lab = Lab::new("agents-single-path");
+        let got = lab.agents(
+            &[Term("pi x", "feat/eng-24-x")],
+            &[("LINEAR_TUI_AGENT", "/usr/local/bin/pi")],
+        );
+        assert_eq!(got, [found("ENG-24", "pi")]);
+    }
+
+    #[test]
+    fn an_agent_behind_a_login_shell_on_the_same_terminal_is_found() {
+        let lab = Lab::new("agents-two-pids");
+        let got = lab.agents(&[Term("-zsh\nclaude x", "feat/eng-25-x")], ALL);
+        assert_eq!(got, [found("ENG-25", "claude")]);
     }
 }
