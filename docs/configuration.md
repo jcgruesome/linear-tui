@@ -103,7 +103,7 @@ for each theme.
 | `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside linear-tui, or to send it back. It is run like `handoff`, with `LINEAR_TUI_ISSUE`, `LINEAR_TUI_PANE` (the agent's `pane` from `agents`), and `LINEAR_TUI_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
 | `harness` | unset | The coding agent a hand-off starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. See [Which coding agent a hand-off starts](#which-coding-agent-a-hand-off-starts). |
 | `harness_command` | unset | The command that starts the agent when `harness` is `"custom"`: words separated by spaces, with no quoting. Ignored for any other `harness`. Shown as "Custom agent command". |
-| `harness_profile` | unset | The folder the agent keeps its account in. It may start with `~/`, and it needs `harness` to be set. Shown as "Profile folder". |
+| `harness_profile` | unset | The folder the agent keeps its account in. It must be a full path or start with `~/`, and it needs `harness` to be set. Shown as "Profile folder". |
 
 ### The hand-off command
 
@@ -138,8 +138,8 @@ a tenth value, `custom`, runs a command you give.
 
 - **Unset** (the default), linear-tui passes the recipe nothing about the
   agent. The recipe decides: Claude Code, unless you export
-  `LINEAR_TUI_AGENT`. Settings shows "not set (the recipe decides, Claude Code
-  unless you changed it)".
+  `LINEAR_TUI_AGENT`. Settings shows `(none)`, and the row's help line says the
+  recipe decides, Claude Code unless you changed it.
 - **Once set, it wins.** It beats an exported `LINEAR_TUI_AGENT`, and one
   written into the `handoff` line. To go back to the variable, unset the
   setting.
@@ -159,28 +159,33 @@ need the variables [below](#the-agent-variables).
 | GitHub Copilot CLI | `copilot` | `copilot -i "prompt"` | `COPILOT_HOME` | Yes, for the directory and below |
 | Goose | `goose` | `goose run -s -t "prompt"` | `GOOSE_PATH_ROOT` | Not known |
 | Qwen Code | `qwen` | `qwen -i "prompt"` | `QWEN_HOME` | Only when its folder trust is turned on, which it is not by default |
-| Droid | `droid` | `droid "prompt"` | none | Not known |
+| Droid | `droid` | `droid "prompt"` | none known | Not known |
 
-Codex, OpenCode and Qwen Code are not checked by hand. Their command forms and
-profile variables come from documentation and source, and for those three the
-sources are thin: Codex's `CODEX_HOME` is used in its docs but not defined
-there, OpenCode's `OPENCODE_CONFIG_DIR` is in its older docs only, and Qwen
-Code's `QWEN_HOME` is in its source only. Test one hand-off before you rely on
-them, above all a profile folder, since a wrong variable starts the agent under
-your default account.
+None of these agents was run by hand. The command forms and profile variables
+come from each tool's documentation and source. For Codex, OpenCode and Qwen
+Code the sources are thin. Codex's form is sure, but not that it submits the
+prompt, and its `CODEX_HOME` is used in its docs but not defined there.
+OpenCode's `OPENCODE_CONFIG_DIR` is in its older docs only, and so is its
+`--prompt` form (its newer docs omit it). Qwen Code's `QWEN_HOME` is in its
+source only. Test one hand-off before you rely on any of them, above all a
+profile folder, since a wrong variable starts the agent under your default
+account.
 
 linear-tui never adds a flag that skips an agent's trust or permission prompts.
-Each agent runs with its own defaults. An agent that stops to ask waits for
-you, so a hand-off to a hosted agent (`host.sh`) that has no pane open can
-wait unseen.
+Each agent runs with its own defaults. An agent that stops to ask (a trust or
+permission prompt) waits for you, so a hand-off to a hosted agent (`host.sh`)
+that has no pane open can wait unseen. Settle those prompts before a hand-off:
+open the agent once in the repository to trust it, or set the agent's own
+option in its own configuration.
 
 **An agent that is not built in.** Set `harness` to `custom` and
 `harness_command` to the command that starts it. linear-tui adds the prompt as
 the last argument. The command is words separated by spaces, with no quoting.
 These are refused, when you set it and when `config.toml` is read: a quote of
-either kind, a backslash, a tab or newline, and any of
-`` ; & | < > $ ` ( ) * ? [ ] { } ~ # ! ``. An argument with a space in it needs
-a wrapper script. Then `harness_command` is its path, and the script does the
+either kind, a backslash, any whitespace but a space (a tab or a newline, for
+one), and any of `` ; & | < > $ ` ( ) * ? [ ] { } ~ # ! ``. The command may
+not start with `-` either (`mytool --chat` is fine). An argument with a space
+in it needs a wrapper script. Then `harness_command` is its path, and the script does the
 rest:
 
 ```sh
@@ -251,6 +256,10 @@ to the full path of `~/.claude-acme`; one in `~/dev/globex-app` uses
 - It needs `harness` to be set. Unset, linear-tui cannot know which variable
   to use, and a hand-off is refused: "A profile folder is set: set
   agent.harness to say which coding agent it is for".
+- The folder must be a full path or start with `~/`. A relative path, or a
+  bare `~`, is refused with "the profile folder <path> must be a full path or
+  start with ~/", because the recipe runs in the repository's checkout, where
+  a relative path could name another folder.
 - The folder must exist, and be a folder. A hand-off for a folder that is
   missing is refused with "the profile folder <path> does not exist" (or "is
   not a folder"). A misspelt path would otherwise start the agent in a new,

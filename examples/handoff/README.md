@@ -99,13 +99,19 @@ show = "/path/to/cmux-show.sh"
 
 - `cmux-agents.sh` lists the cmux terminals that run any built-in agent (or
   the first word of the custom command) in a checkout whose branch names an
-  issue. linear-tui gives it their commands in `LINEAR_TUI_AGENT_COMMANDS`;
-  without that, it looks for `LINEAR_TUI_AGENT`, or `claude`. A terminal
-  matches when its program's name is an agent's command, or when the program
-  is `node`, `bun` or `deno` and the script's name is. A wrapper such as
-  `env claude` is not matched. The prompt in the arguments is never searched. cmux does
-  not say whether an agent is working or waiting, so each is listed with the
-  status `unknown`.
+  issue. linear-tui gives it their commands in `LINEAR_TUI_AGENT_COMMANDS`.
+  An exported `LINEAR_TUI_AGENT` is looked for as well, so an agent that is
+  not built in can be marked. Without the list, it looks for
+  `LINEAR_TUI_AGENT`, or `claude`.
+  - A terminal matches when its program's name is an agent's command, or when
+    the program is `node`, `bun` or `deno` and the script's name is. A command
+    given by its path is matched by its base name. A program path with a space
+    in it is not matched. A wrapper such as `env claude` is not matched. The
+    prompt in the arguments is never searched.
+  - Another program with an agent's name, such as the `goose` database
+    migration tool, is marked while it runs in an issue's checkout.
+  - cmux does not say whether an agent is working or waiting, so each is
+    listed with the status `unknown`.
 - `cmux-show.sh` is run by `g` `w`. It moves the agent's terminal into a split
   to the right of linear-tui, or, when it is already there, back to a
   workspace named after the issue. Nothing is restarted. Set
@@ -132,7 +138,9 @@ binary that has it) on PATH.
 - The agent cannot be seen yet: `linear-tui agent list` shows that it runs
   and its state, and `linear-tui agent stop <issue>` ends it. An agent that
   stops to ask (a trust or permission prompt) waits there unseen, with the
-  issue already picked up, so configure the agent to run without prompts.
+  issue already picked up. linear-tui adds no flag to skip those prompts, so
+  settle them before a hand-off: open the agent once in the repository to
+  trust it, or set the agent's own option in its own configuration.
 - The agent is chosen as with `cmux.sh`: `LINEAR_TUI_AGENT_COMMAND` when the
   `harness` setting is set, else `LINEAR_TUI_AGENT` (default `claude`). A
   profile folder, or `CLAUDE_CONFIG_DIR` when set, reaches the agent, because

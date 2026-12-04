@@ -19,8 +19,10 @@
 #     `linear-tui agent stop <issue>` ends it. Showing it inside linear-tui
 #     comes in a later release. Until then you cannot reply to the agent: one
 #     that stops to ask (a trust or permission prompt, as `claude` does by
-#     default) waits there unseen, with the issue already picked up. Configure
-#     the agent to run without prompts before you use this recipe.
+#     default) waits there unseen, with the issue already picked up.
+#     linear-tui adds no flag to skip those prompts, so settle them before a
+#     hand-off: open the agent once in the repository to trust it, or set the
+#     agent's own option in its own configuration.
 #   - The prompt reaches the agent as its first argument, read from
 #     LINEAR_TUI_PROMPT_FILE before this script returns, so the file is not
 #     copied.
