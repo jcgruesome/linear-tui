@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.14.0] - 2026-12-04
+
+### Bug Fixes
+
+- **agent**: Keep the hand-off prompt's last line to one sentence ([#2](https://github.com/jcgruesome/linear-tui/pull/2))
+- **tui**: End a status at the next key press ([#8](https://github.com/jcgruesome/linear-tui/pull/8))
+- **agent**: Stop a hung agents command with what it started ([#11](https://github.com/jcgruesome/linear-tui/pull/11))
+- **agent**: Tell an agent's exit only after its last output ([#13](https://github.com/jcgruesome/linear-tui/pull/13))
+
+### Features
+
+- **agent**: Hand an issue off to a coding agent ([#1](https://github.com/jcgruesome/linear-tui/pull/1))
+- **team**: List sub-teams under their parent ([#3](https://github.com/jcgruesome/linear-tui/pull/3))
+- **agent**: See and reach agents outside herdr ([#4](https://github.com/jcgruesome/linear-tui/pull/4))
+- **tui**: Draw each frame as one synchronized update ([#6](https://github.com/jcgruesome/linear-tui/pull/6))
+- **tui**: Tell the terminal when a hand-off starts and ends ([#5](https://github.com/jcgruesome/linear-tui/pull/5))
+- **issue**: Follow a link in an issue with a click ([#7](https://github.com/jcgruesome/linear-tui/pull/7))
+- **settings**: A settings screen and config commands ([#9](https://github.com/jcgruesome/linear-tui/pull/9))
+- **agent**: Host coding agents in processes of linear-tui's own ([#10](https://github.com/jcgruesome/linear-tui/pull/10))
+
+### Miscellaneous
+
+- **deps**: Update crates with security advisories ([#12](https://github.com/jcgruesome/linear-tui/pull/12))
+
+
+
 ## [0.13.1] - 2026-10-13
 
 ### Miscellaneous
