@@ -80,6 +80,9 @@ pub fn handle(app: &mut App, event: Event) -> bool {
         }
         // Only the terminal pastes: the control channel has no paste.
         Event::Paste(text) => {
+            // The person acting, as with a key press.
+            app.cancel_restore();
+            app.clear_status();
             app.paste(text);
             true
         }
@@ -110,6 +113,16 @@ mod tests {
         let mut app = App::new(&Config::default());
         handle(&mut app, Event::Paste("q".into()));
         assert!(!app.should_quit);
+    }
+
+    /// A paste is the person acting: it ends the status, as a key press
+    /// does.
+    #[test]
+    fn a_paste_ends_the_status_as_a_key_press_does() {
+        let mut app = App::new(&Config::default());
+        app.set_status("Copied ENG-42");
+        handle(&mut app, Event::Paste("q".into()));
+        assert_eq!(app.view.status_message, None);
     }
 
     /// A paste into a text field is typed into it.

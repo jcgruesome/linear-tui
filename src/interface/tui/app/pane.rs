@@ -270,6 +270,24 @@ impl App {
     }
 }
 
+/// What a paste goes to when the pane does not have the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteFront {
+    Nothing,
+    Palette,
+    Picker,
+    TextField,
+}
+
+/// `code` as a terminal sends it typed: an upper-case letter with Shift.
+fn typed(code: KeyCode) -> KeyEvent {
+    let modifiers = match code {
+        KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
+        _ => KeyModifiers::NONE,
+    };
+    KeyEvent::new(code, modifiers)
+}
+
 /// What the keyboard and the mouse do with a pane.
 impl App {
     /// Whether the control channel is acting; if so, note that it was refused.
@@ -349,21 +367,32 @@ impl App {
         }
     }
 
-    /// Text the person pasted, which reaches one of three places:
-    /// the agent, a text field of linear-tui, or nowhere. It only ever comes
-    /// from the terminal, so the control channel is not asked about.
+    /// Text the person pasted, which reaches one of four places: the agent,
+    /// a text field of linear-tui, the filter of the palette or a picker, or
+    /// nowhere. It only ever comes from the terminal, so the control channel
+    /// is not asked about.
     ///
     /// In the moments after the agent ends (the key guard), it is dropped:
     /// it was meant for the agent. While the pane has the keys, it is sent
     /// to the agent whole, as one paste, once the pane is open, and dropped
-    /// while it is opening. With the board holding the keys and a text field
-    /// in front (one being typed in, with nothing over it), it is typed into
-    /// that field: each printable character as its key press, a line break
-    /// (`\r\n`, `\r` or `\n`) as Enter, as a terminal without bracketed paste
-    /// delivered it, a tab as Tab, and any other control character dropped.
-    /// Typing stops as soon as no text field is in front, so what follows a
-    /// line break that ends the field runs no binding. With no text field in
-    /// front, nothing happens: the board never runs a paste as bindings.
+    /// while it is opening. Otherwise it goes to what is in front:
+    ///
+    /// - an error or the help: nothing, and neither is dismissed;
+    /// - the palette or a picker: its printable characters go into the
+    ///   filter, in order, as typing them would, so the list narrows; line
+    ///   breaks and every control character, tab included, are dropped, so
+    ///   a paste never runs a command, picks, moves the selection or closes
+    ///   the overlay;
+    /// - a text field being typed in: it is typed into the field, each
+    ///   printable character as its key press, a line break (`\r\n`, `\r`
+    ///   or `\n`) as Enter, as a terminal without bracketed paste delivered
+    ///   it, a tab as Tab, and any other control character dropped;
+    /// - nothing of these: nothing happens, as the board never runs a paste
+    ///   as bindings.
+    ///
+    /// What is in front is asked again before every character, so typing
+    /// stops where a line break ends a text field: what follows runs no
+    /// binding.
     pub fn paste(&mut self, text: String) {
         let guarded = self.pane_guard.is_some_and(|until| Instant::now() < until);
         if guarded {
@@ -381,33 +410,44 @@ impl App {
         }
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
-            if !self.text_field_in_front() {
-                return;
-            }
-            let code = match c {
-                '\r' => {
-                    chars.next_if_eq(&'\n');
-                    KeyCode::Enter
+            match self.paste_front() {
+                PasteFront::Nothing => return,
+                PasteFront::Palette if !c.is_control() => handle_key(self, typed(KeyCode::Char(c))),
+                // The path a typed character takes once a query is begun:
+                // before one, `q`, `j`, `k`, `g` and digits would act.
+                PasteFront::Picker if !c.is_control() => self.popup_type(c),
+                PasteFront::Palette | PasteFront::Picker => {}
+                PasteFront::TextField => {
+                    let code = match c {
+                        '\r' => {
+                            chars.next_if_eq(&'\n');
+                            KeyCode::Enter
+                        }
+                        '\n' => KeyCode::Enter,
+                        '\t' => KeyCode::Tab,
+                        c if c.is_control() => continue,
+                        c => KeyCode::Char(c),
+                    };
+                    handle_key(self, typed(code));
                 }
-                '\n' => KeyCode::Enter,
-                '\t' => KeyCode::Tab,
-                c if c.is_control() => continue,
-                c => KeyCode::Char(c),
-            };
-            let modifiers = match code {
-                KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
-                _ => KeyModifiers::NONE,
-            };
-            handle_key(self, KeyEvent::new(code, modifiers));
+            }
         }
     }
 
-    /// Whether a text field is being typed in with nothing over it.
-    fn text_field_in_front(&self) -> bool {
-        self.view.input_mode != InputMode::Normal
-            && self.view.error_popup.is_none()
-            && !self.view.show_help
-            && self.view.popup == Popup::None
+    /// What a paste would go to, the pane aside: in the order a key press
+    /// meets them in `handle_key`.
+    fn paste_front(&self) -> PasteFront {
+        if self.view.error_popup.is_some() || self.view.show_help {
+            PasteFront::Nothing
+        } else if self.view.popup == Popup::Palette {
+            PasteFront::Palette
+        } else if self.view.popup != Popup::None {
+            PasteFront::Picker
+        } else if self.view.input_mode != InputMode::Normal {
+            PasteFront::TextField
+        } else {
+            PasteFront::Nothing
+        }
     }
 
     /// The leave key, pressed with the board holding the keys: it closes a
@@ -1187,6 +1227,50 @@ mod tests {
         assert_eq!(app.view.input_mode, InputMode::Normal);
         assert_eq!(app.list().search.value, "ab");
         assert!(!app.should_quit);
+    }
+
+    /// A paste into the palette goes into its filter, and its line break
+    /// runs no command.
+    #[test]
+    fn a_paste_into_the_palette_filters_and_never_runs_a_command() {
+        let mut app = app();
+        app.open_palette();
+        app.paste("quit\n".into());
+        assert_eq!(app.view.popup, Popup::Palette);
+        assert_eq!(app.view.palette.query.value, "quit");
+        assert!(!app.should_quit);
+    }
+
+    /// A paste into a picker narrows it by its filter, and picks nothing:
+    /// a `q` that would close it before a query is begun goes into the
+    /// filter, and a line break does not pick.
+    #[test]
+    fn a_paste_into_a_picker_filters_and_never_picks() {
+        let mut app = app();
+        let grouped = app.view.group_by;
+        app.open_group_by();
+        app.paste("q".into());
+        assert_eq!(app.view.popup, Popup::GroupBy);
+        assert_eq!(app.view.popup_query.value, "q");
+        app.view.popup_query.clear();
+        app.paste("proj\n\t".into());
+        assert_eq!(app.view.popup, Popup::GroupBy);
+        assert_eq!(app.view.popup_query.value, "proj");
+        assert_eq!(app.popup_rows(), [3]);
+        assert_eq!(app.view.group_by, grouped);
+    }
+
+    /// An error or the help takes nothing from a paste and stays.
+    #[test]
+    fn a_paste_does_not_dismiss_an_error_or_the_help() {
+        let mut app = app();
+        app.set_error("boom");
+        app.paste("x\n".into());
+        assert_eq!(app.view.error_popup.as_deref(), Some("boom"));
+        app.dismiss_error();
+        app.open_help();
+        app.paste("x\n".into());
+        assert!(app.view.show_help);
     }
 
     /// While the pane covers the board, the wheel scrolls no list or detail.
