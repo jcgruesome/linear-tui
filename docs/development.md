@@ -137,6 +137,22 @@ Around the use cases:
   Linear or herdr, and `agent_host` starts, lists, and stops the agents
   linear-tui hosts itself.
 
+**An agent's pane crosses all three layers, and each owns one part of it.**
+What the layers hand each other is plain data in `core/entity/pane.rs`: the
+screen to draw (`PaneScreen`), a key press (`PaneKey`), and what the pane's
+owner and its engine say to each other (`PaneCommand`, `PaneEvent`). The rules
+for opening and closing a pane are in `core/usecase/agent.rs` (`jump`). The
+engine is `infra/agent_host/pane.rs`: one thread per open pane that attaches
+to the agent's host, mirrors its terminal, and encodes keys
+(`infra/agent_host/keys.rs`). Painting is `interface/tui/ui/pane.rs`, and
+`interface/tui/layout.rs` says how the content area is shared between the pane
+and the board, so that `app` and `ui` both read it without `app` naming `ui`.
+`app/pane.rs` holds the pane's state and who has the keys. `runtime.rs` joins
+them: it carries out the pane's requests, sends the app's `PaneCommand`s to
+the engine, and hands the engine's `PaneEvent`s to the app. No ghostty-vt
+handle leaves the engine's thread, because every one is `!Send`: only plain
+data crosses.
+
 ## Tests
 
 `cargo test` runs everything offline:
@@ -148,6 +164,9 @@ Around the use cases:
 | interface | intents and state transitions, rendering against ratatui's `TestBackend`, key and palette dispatch, the screen an agent reads, the CLI's output | `src/interface/` |
 | infra | API decoding against `tests/fixtures/`, requests against a `wiremock` server, snapshot files | `src/infra/` |
 | hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
+| agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane.rs`, `src/interface/tui/ui/render_tests.rs` |
+| agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys, and sending a paste (`--features agent-terminal`) | `src/infra/agent_host/pane.rs`, `keys.rs`, `watch.rs` |
+| agent's pane, end to end | the runtime against a stub host on a real PTY, and what `tui screen` shows of the pane (`--features agent-terminal`) | `src/runtime.rs` |
 | architecture | the layers depend inwards | `tests/architecture.rs` |
 | specification | the use case layer's shape, that every use case can be done from the command line, and that every use case has an end-to-end scenario | `tests/usecase_spec.rs` |
 | end to end | the real binary against real Linear workspaces, one scenario per use case at least | `tests/e2e/`, see below |
