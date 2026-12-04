@@ -6,12 +6,12 @@
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Refusal, issue};
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStatus, HostStart, Hosted, IssueId, Launch, Notes, Show,
-    StateType, WorkflowState, is_identifier,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, HostStart, Hosted, IssueId, Launch,
+    Notes, Show, StateType, WorkflowState, harness, is_identifier, plain_words,
 };
 use crate::core::store::Store;
 
@@ -85,6 +85,17 @@ pub fn jump(
     })
 }
 
+/// The settings that choose the agent, as the config gives them.
+#[derive(Debug, Default)]
+pub struct Chosen<'a> {
+    /// `agent.harness`.
+    pub harness: Option<&'a str>,
+    /// `agent.harness_command`.
+    pub command: Option<&'a str>,
+    /// `agent.harness_profile`, with the home folder already expanded.
+    pub profile: Option<&'a Path>,
+}
+
 /// **Hand an issue off to a coding agent** (`g h`, or `linear-tui issue
 /// handoff`).
 ///
@@ -105,12 +116,24 @@ pub fn jump(
 /// ([`handed_off`]), so a hand-off that fails to start leaves everything as
 /// it was. A hosted agent that has exited does not count as working on the
 /// issue, so the issue can be handed off again.
+///
+/// When the settings choose a coding agent, the launch names how to start
+/// it; with none chosen, the launch
+/// names none. An agent in the table starts with its program and its words.
+/// `custom` starts with the words of `harness_command`; that command is
+/// ignored for any other agent. A `custom` agent with no command, or a blank
+/// one, is refused, and the user is told which setting to add. A profile
+/// folder goes in the variable that names it for the chosen agent. A profile
+/// folder with no agent chosen is refused, and so is one for an agent that
+/// has no such variable, `custom` included. These come after the refusals
+/// above, in that order.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
     command: Option<&str>,
+    chosen: &Chosen,
 ) -> Result<Request, Refusal> {
     let command = command.ok_or(Refusal::NoHandoffCommand)?;
     if store.viewer_id.is_none() {
@@ -125,6 +148,7 @@ pub fn hand_off(
     if agent_for(&working, &issue.identifier).is_some() {
         return Err(Refusal::AgentAlreadyOn(issue.identifier.clone()));
     }
+    let agent = start_of(chosen)?;
     let url = issue.url.clone().unwrap_or_default();
     let about: Vec<String> = notes
         .about(&issue.identifier)
@@ -151,7 +175,44 @@ pub fn hand_off(
         branch: issue.branch_name.clone().unwrap_or_default(),
         prompt,
         notes: about.len(),
+        agent,
     }))
+}
+
+/// How the chosen agent starts, or `None` when the settings chose none.
+fn start_of(chosen: &Chosen) -> Result<Option<AgentStart>, Refusal> {
+    let Some(id) = chosen.harness else {
+        return match chosen.profile {
+            Some(_) => Err(Refusal::ProfileNeedsHarness),
+            None => Ok(None),
+        };
+    };
+    if id == CUSTOM {
+        let text = chosen.command.ok_or(Refusal::NoHarnessCommand)?;
+        // A custom command passed `plain_words` when it was loaded and when it
+        // was set, so no character is refused here.
+        let words = plain_words(text).expect("the config holds only plain custom commands");
+        if words.is_empty() {
+            return Err(Refusal::NoHarnessCommand);
+        }
+        if chosen.profile.is_some() {
+            return Err(Refusal::NoProfileFor("A custom agent".into()));
+        }
+        return Ok(Some(AgentStart {
+            command: words.into_iter().map(str::to_string).collect(),
+            profile: None,
+        }));
+    }
+    // The config load and `config set` refuse any other id.
+    let harness = harness(id).expect("the config holds only known agents");
+    let profile = match (chosen.profile, harness.profile_var) {
+        (None, _) => None,
+        (Some(folder), Some(var)) => Some((var, PathBuf::from(folder))),
+        (Some(_), None) => return Err(Refusal::NoProfileFor(harness.name.to_string())),
+    };
+    let mut command = vec![harness.command.to_string()];
+    command.extend(harness.words.iter().map(|w| w.to_string()));
+    Ok(Some(AgentStart { command, profile }))
 }
 
 /// **Start a hosted agent** (`linear-tui agent start`).
@@ -494,7 +555,14 @@ mod tests {
 
     /// The `Launch` handing ENG-42 off with the command `run` asks for.
     fn launch(store: &Store, notes: &Notes) -> Launch {
-        match hand_off(store, &[], notes, &eng_42(), Some("run")) {
+        match hand_off(
+            store,
+            &[],
+            notes,
+            &eng_42(),
+            Some("run"),
+            &Chosen::default(),
+        ) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
         }
@@ -518,7 +586,180 @@ mod tests {
     fn handing_off_without_a_command_says_which_setting_to_add() {
         let store = store_with_eng_42();
         assert_eq!(
-            hand_off(&store, &[], &Notes::default(), &eng_42(), None),
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                None,
+                &Chosen::default()
+            ),
+            Err(Refusal::NoHandoffCommand)
+        );
+    }
+
+    /// A hand-off with `chosen`, of ENG-42 with the command `run`.
+    fn hand_off_with(chosen: &Chosen) -> Result<Request, Refusal> {
+        hand_off(
+            &store_with_eng_42(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            Some("run"),
+            chosen,
+        )
+    }
+
+    /// The agent a hand-off with `chosen` starts.
+    fn started_by(chosen: &Chosen) -> Option<AgentStart> {
+        match hand_off_with(chosen) {
+            Ok(Request::Launch(launch)) => launch.agent,
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// With no agent chosen, the launch names none, and the user's command
+    /// is all there is.
+    #[test]
+    fn with_no_agent_chosen_the_launch_names_none() {
+        assert_eq!(started_by(&Chosen::default()), None);
+    }
+
+    /// A chosen agent starts with its program and its words.
+    #[test]
+    fn a_chosen_agent_starts_with_its_words() {
+        let chosen = Chosen {
+            harness: Some("goose"),
+            ..Chosen::default()
+        };
+        assert_eq!(
+            started_by(&chosen),
+            Some(AgentStart {
+                command: words(&["goose", "run", "-s", "-t"]),
+                profile: None,
+            })
+        );
+    }
+
+    /// A custom agent starts with the words of its command.
+    #[test]
+    fn a_custom_agent_starts_with_its_command() {
+        let chosen = Chosen {
+            harness: Some("custom"),
+            command: Some("mytool --chat"),
+            ..Chosen::default()
+        };
+        assert_eq!(
+            started_by(&chosen),
+            Some(AgentStart {
+                command: words(&["mytool", "--chat"]),
+                profile: None,
+            })
+        );
+    }
+
+    /// A custom agent with no command, or a blank one, is refused.
+    #[test]
+    fn a_custom_agent_without_a_command_is_refused() {
+        for command in [None, Some(""), Some("   ")] {
+            let chosen = Chosen {
+                harness: Some("custom"),
+                command,
+                ..Chosen::default()
+            };
+            assert_eq!(
+                hand_off_with(&chosen),
+                Err(Refusal::NoHarnessCommand),
+                "{command:?}"
+            );
+        }
+    }
+
+    /// The custom command is for `custom` alone.
+    #[test]
+    fn a_custom_command_is_ignored_for_another_agent() {
+        let chosen = Chosen {
+            harness: Some("pi"),
+            command: Some("mytool"),
+            ..Chosen::default()
+        };
+        assert_eq!(
+            started_by(&chosen),
+            Some(AgentStart {
+                command: words(&["pi"]),
+                profile: None,
+            })
+        );
+    }
+
+    /// A profile folder goes in the variable the agent reads it from.
+    #[test]
+    fn a_profile_goes_in_the_agents_own_variable() {
+        for (id, var) in [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")] {
+            let chosen = Chosen {
+                harness: Some(id),
+                profile: Some(Path::new("/p")),
+                ..Chosen::default()
+            };
+            let start = started_by(&chosen).unwrap();
+            assert_eq!(start.profile, Some((var, PathBuf::from("/p"))), "{id}");
+        }
+    }
+
+    /// A profile folder says nothing without an agent to read it.
+    #[test]
+    fn a_profile_without_an_agent_is_refused() {
+        let chosen = Chosen {
+            profile: Some(Path::new("/p")),
+            ..Chosen::default()
+        };
+        assert_eq!(hand_off_with(&chosen), Err(Refusal::ProfileNeedsHarness));
+    }
+
+    /// An agent with no profile variable cannot be given a profile folder.
+    #[test]
+    fn a_profile_for_an_agent_with_no_variable_is_refused() {
+        let droid = Chosen {
+            harness: Some("droid"),
+            profile: Some(Path::new("/p")),
+            ..Chosen::default()
+        };
+        assert_eq!(
+            hand_off_with(&droid),
+            Err(Refusal::NoProfileFor("Droid".into()))
+        );
+        let custom = Chosen {
+            harness: Some("custom"),
+            command: Some("mytool"),
+            profile: Some(Path::new("/p")),
+        };
+        assert_eq!(
+            hand_off_with(&custom),
+            Err(Refusal::NoProfileFor("A custom agent".into()))
+        );
+    }
+
+    /// The refusals about the agent come after the others: with no hand-off
+    /// command, that is what the user is told.
+    #[test]
+    fn the_agent_is_judged_after_the_hand_off_command() {
+        let chosen = Chosen {
+            harness: Some("custom"),
+            ..Chosen::default()
+        };
+        assert_eq!(
+            hand_off(
+                &store_with_eng_42(),
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                None,
+                &chosen
+            ),
             Err(Refusal::NoHandoffCommand)
         );
     }
@@ -533,7 +774,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hand_off(&store, &agents, &Notes::default(), &eng_42(), Some("run")),
+            hand_off(
+                &store,
+                &agents,
+                &Notes::default(),
+                &eng_42(),
+                Some("run"),
+                &Chosen::default()
+            ),
             Err(Refusal::AgentAlreadyOn("ENG-42".into()))
         );
     }
@@ -544,7 +792,14 @@ mod tests {
         let mut store = store_with_eng_42();
         store.viewer_id = None;
         assert_eq!(
-            hand_off(&store, &[], &Notes::default(), &eng_42(), Some("run")),
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                Some("run"),
+                &Chosen::default()
+            ),
             Err(Refusal::ViewerNotLoaded)
         );
     }
@@ -842,7 +1097,8 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &IssueId::from("elsewhere"),
-                Some("run")
+                Some("run"),
+                &Chosen::default()
             ),
             Err(Refusal::IssueNotLoaded)
         );
@@ -1041,6 +1297,7 @@ mod tests {
                 &Notes::default(),
                 &eng_42(),
                 Some("run"),
+                &Chosen::default(),
             )
             .is_ok()
         );

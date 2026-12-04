@@ -55,6 +55,7 @@ impl App {
             &self.notes,
             &id,
             self.handoff.as_deref(),
+            &usecase::agent::Chosen::default(),
         );
         let launch = match outcome {
             Ok(launch) => launch,
@@ -191,6 +192,7 @@ mod tests {
             branch: String::new(),
             prompt: String::new(),
             notes: 0,
+            agent: None,
         }
     }
 

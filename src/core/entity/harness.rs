@@ -5,8 +5,6 @@
 //! or permission prompt, and none may.
 
 /// One coding agent linear-tui knows how to start.
-// Nothing outside this file reads the table yet; the hand-off will.
-#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Harness {
     /// The value of the `harness` setting, such as `gemini`.
@@ -97,8 +95,6 @@ pub const HARNESS_CHOICES: &[&str] = &[
 ];
 
 /// The agent with this id. `custom` is not in the table, so it has none.
-// Nothing reads it yet; the hand-off will.
-#[allow(dead_code)]
 pub fn harness(id: &str) -> Option<&'static Harness> {
     HARNESSES.iter().find(|h| h.id == id)
 }

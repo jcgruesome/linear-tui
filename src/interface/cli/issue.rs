@@ -767,7 +767,14 @@ async fn handoff(
         };
         usecase::notes::add(&mut notes, Some(about), &note);
     }
-    let request = usecase::agent::hand_off(&store, &agents, &notes, &issue.id, Some(&command))?;
+    let request = usecase::agent::hand_off(
+        &store,
+        &agents,
+        &notes,
+        &issue.id,
+        Some(&command),
+        &usecase::agent::Chosen::default(),
+    )?;
     let answer = linear
         .run(request)
         .await

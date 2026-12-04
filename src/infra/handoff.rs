@@ -222,6 +222,7 @@ mod tests {
             branch: "me/eng-42-checkout".into(),
             prompt: "Work on ENG-42: Checkout fails\n".into(),
             notes: 0,
+            agent: None,
         }
     }
 

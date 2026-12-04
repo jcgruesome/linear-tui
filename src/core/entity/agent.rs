@@ -178,6 +178,18 @@ pub struct Launch {
     pub prompt: String,
     /// How many of the user's notes went into the prompt.
     pub notes: usize,
+    /// The agent the settings chose, when they chose one.
+    pub agent: Option<AgentStart>,
+}
+
+/// The agent a hand-off starts, when the settings choose one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentStart {
+    /// The program and the words before the prompt, such as `goose run -s
+    /// -t`. Never empty.
+    pub command: Vec<String>,
+    /// The variable that names the agent's profile folder, and the folder.
+    pub profile: Option<(&'static str, PathBuf)>,
 }
 
 #[cfg(test)]

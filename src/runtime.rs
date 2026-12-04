@@ -476,6 +476,7 @@ mod tests {
             branch: String::new(),
             prompt: String::new(),
             notes: 0,
+            agent: None,
         }));
         assert_eq!(
             external(&launch),
@@ -505,6 +506,7 @@ mod tests {
                 branch: String::new(),
                 prompt: String::new(),
                 notes: 0,
+                agent: None,
             },
         )));
         let origin = Origin {
