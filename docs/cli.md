@@ -94,7 +94,7 @@ and leaves the screen as it was.
 
 Only a person at the keyboard reaches an agent's terminal. A command that
 would open an agent's pane, close it, give it the keys, type into it while it
-has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the leave key
+has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the [leave key](keybindings.md#in-an-agents-pane)
 included), or send the notes (`Ctrl+S`) while a pane is open fails with
 `A person does this at the keyboard: the control channel does not reach an
 agent's terminal`, exits non-zero, and leaves the pane as it was. A batch of

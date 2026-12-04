@@ -125,18 +125,23 @@ every key goes to the agent.
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+\` | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
+| `Ctrl+\`, the leave key | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
 | every other key | Goes to the agent, `Ctrl+C` included |
 | `Shift+PageUp`, `Shift+PageDown` | Kept by linear-tui for scrolling the pane, which is not built yet: they do nothing |
 | paste | Goes to the agent as one paste |
-| click | In the pane: gives it the keys. Anywhere else: gives them to the board |
+| click | In the pane: gives it the keys, while its agent runs. Anywhere else: gives them to the board |
 
-- The status bar says who has the keys: `agent has the keys · Ctrl+\ back to
-  linear-tui`, with your key in place of `Ctrl+\`. While the board has them,
-  its hints end with that key and `agent`.
+- The status bar says who has the keys, with your leave key in place of
+  `Ctrl+\`: `agent has the keys · Ctrl+\ back to linear-tui` beside the
+  board, `agent has the keys · Ctrl+\ closes the pane` when the pane covers
+  it. While the pane opens it reads `opening the agent's terminal` in their
+  place. When the board has the keys beside a live pane, its hints end with
+  the leave key and `agent`.
 - Under 120 columns of content area (the width right of the sidebar), the pane
   covers the board. The board never has the keys then: a live pane has them,
-  and the leave key closes it.
+  and the leave key closes it. An ended pane gives no key to any binding: the
+  leave key closes it, `Ctrl+C` still quits, and any other key only shows a
+  status.
 - While the pane is opening, keys are dropped, not run as bindings, but the
   leave key works. An error, the help, or a picker open over the pane takes the
   keys until it closes.
@@ -147,15 +152,17 @@ every key goes to the agent.
 - The pane stays open with the agent's last screen. Its title says `exited`,
   or `gone` when only the connection went and the agent may still run. Over
   the board, the status bar says `agent has exited` or `agent is gone`, and
-  the pane then answers only the leave key, which closes it. Beside the
-  board, `g` `w` on its issue closes it.
+  the leave key closes the pane, `Ctrl+C` still quits, and any other key
+  only shows a status; an error, the help or a picker open over it takes the
+  keys first. Beside the board, `g` `w` on its issue closes it.
 - `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
-  sends `Ctrl+\` as `Ctrl+4`, so linear-tui reads `Ctrl+4` as `Ctrl+\`. The
-  same holds for `Ctrl+]`, `Ctrl+^` and `Ctrl+_`, which arrive as `Ctrl+5`,
-  `Ctrl+6` and `Ctrl+7`.
+  sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
+  also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a
+  leave key of `Ctrl+]`, `Ctrl+^` and `Ctrl+_`. It works one way only: a leave
+  key of `Ctrl+4` is not read from `Ctrl+\`.
 - Only a person at the keyboard reaches the pane. `linear-tui tui` neither
   opens it, closes it, nor types into it ([cli.md](cli.md#linear-tui-tui-command---json---workspace-path)).
 
@@ -178,7 +185,7 @@ every key goes to the agent.
 | Click a sidebar entry | Go there; a folder folds, the team row opens the team switcher |
 | Click a preset chip, tab, or group header | Switch preset or tab / fold the group |
 | Click a popup or palette entry | Choose it; click outside to close |
-| Click in an agent's pane | Give it the keys; a click anywhere else gives them to the board ([above](#in-an-agents-pane)) |
+| Click in an agent's pane | Give it the keys, while its agent runs; a click anywhere else gives them to the board ([above](#in-an-agents-pane)) |
 | Click a link in an issue | Follow it: a link to another Linear issue opens that issue here, any other opens in the browser. Links are underlined; a URL written out is one too |
 | Wheel | Scroll whatever is under the pointer |
 
