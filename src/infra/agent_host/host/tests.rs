@@ -1021,14 +1021,15 @@ fn the_exit_waits_for_the_output_to_end() {
         output_ended: true,
         ..ExitGate::default()
     };
-    assert!(!gate.due(t), "an output that ended is not an exit");
+    assert!(!gate.due(t, false), "an output that ended is not an exit");
     let mut gate = ExitGate {
         exited_at: Some(t),
         ..ExitGate::default()
     };
-    assert!(!gate.due(t));
+    assert!(!gate.due(t, false));
     gate.output_ended = true;
-    assert!(gate.due(t));
+    assert!(gate.due(t, false));
+    assert!(gate.due(t, true), "an output that ended has nothing queued");
     assert_eq!(gate.wake(), None);
 }
 
@@ -1040,10 +1041,64 @@ fn an_exit_whose_output_never_ends_is_told_after_the_drain() {
     let gate = ExitGate {
         exited_at: Some(t),
         output_ended: false,
+        last_output: None,
     };
     assert_eq!(gate.wake(), Some(t + EXIT_DRAIN));
-    assert!(!gate.due(t + EXIT_DRAIN - Duration::from_millis(1)));
-    assert!(gate.due(t + EXIT_DRAIN));
+    assert!(!gate.due(t + EXIT_DRAIN - Duration::from_millis(1), false));
+    assert!(gate.due(t + EXIT_DRAIN, false));
+}
+
+/// Output handled after the exit restarts the drain: the exit is told
+/// `EXIT_DRAIN` after the last output, not after the exit.
+#[test]
+fn output_after_the_exit_restarts_the_drain() {
+    let exit = Instant::now();
+    let last_output = exit + Duration::from_millis(300);
+    let gate = ExitGate {
+        exited_at: Some(exit),
+        output_ended: false,
+        // Output handled before the exit does not count.
+        last_output: Some(last_output),
+    };
+    assert!(!gate.due(exit + EXIT_DRAIN, false));
+    assert!(!gate.due(last_output + EXIT_DRAIN - Duration::from_millis(1), false));
+    assert!(gate.due(last_output + EXIT_DRAIN, false));
+    assert_eq!(gate.wake(), Some(last_output + EXIT_DRAIN));
+    let before = ExitGate {
+        last_output: Some(exit - Duration::from_millis(300)),
+        ..gate
+    };
+    assert!(before.due(exit + EXIT_DRAIN, false));
+    assert_eq!(before.wake(), Some(exit + EXIT_DRAIN));
+}
+
+/// While anything from the agent is queued, the drain does not tell the
+/// exit: a loop that fell behind handles what is queued first.
+#[test]
+fn the_drain_waits_for_what_is_queued() {
+    let exit = Instant::now();
+    let gate = ExitGate {
+        exited_at: Some(exit),
+        ..ExitGate::default()
+    };
+    assert!(!gate.due(exit + EXIT_DRAIN, true));
+    assert!(gate.due(exit + EXIT_DRAIN, false));
+}
+
+/// However long output goes on after the exit, queued or not, the exit is
+/// told `EXIT_DRAIN_MAX` after it.
+#[test]
+fn an_exit_is_declared_at_the_cap_however_long_output_goes_on() {
+    let exit = Instant::now();
+    let cap = exit + EXIT_DRAIN_MAX;
+    let gate = ExitGate {
+        exited_at: Some(exit),
+        output_ended: false,
+        last_output: Some(cap - Duration::from_millis(1)),
+    };
+    assert!(!gate.due(cap - Duration::from_millis(1), true));
+    assert!(gate.due(cap, true));
+    assert_eq!(gate.wake(), Some(cap));
 }
 
 /// The exit never overtakes the agent's last output.
