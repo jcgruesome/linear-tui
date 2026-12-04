@@ -17,14 +17,14 @@ use ghostty_vt::render::{CellIteration, CellIterator, RowIterator};
 use ghostty_vt::screen::{CellContentTag, CellWide};
 use ghostty_vt::style::{StyleColor, Underline};
 use ghostty_vt::terminal::Mode;
-use ghostty_vt::{RenderState, Terminal, snapshot};
+use ghostty_vt::{RenderState, Terminal, paste, snapshot};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::client::{self, Attached};
 use super::files::Agents;
 use super::host::{MAX_COLS, MAX_ROWS};
 use super::keys::KeyEncoder;
-use super::protocol::{Frame, Rgb};
+use super::protocol::{Frame, MAX_FRAME, Rgb};
 use crate::core::entity::{PaneCell, PaneColor, PaneCommand, PaneEvent, PaneScreen, PaneWide};
 
 /// Given to `client::attach`: over the host's 2 seconds (`ATTACH_WAIT`), so
@@ -152,6 +152,45 @@ fn color(color: StyleColor) -> PaneColor {
 /// A ghostty call that failed, as the pane is told it.
 fn unreadable(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("the agent's screen could not be read: {error}")
+}
+
+/// The most bytes one `Input` frame carries: the protocol's limit on a
+/// frame, less its tag.
+const INPUT_MAX: usize = MAX_FRAME - 1;
+
+/// The bracketed paste markers' length, start and end together.
+const PASTE_MARKERS: usize = 12;
+
+/// `text` as a terminal sends a paste: between the bracketed paste markers
+/// when the agent asked for them, its line breaks as Enter when it did not,
+/// and its unsafe control bytes as spaces either way.
+fn encode_paste(text: String, bracketed: bool) -> Result<Vec<u8>> {
+    let pasted = text.into_bytes();
+    // `paste::encode` rewrites the data it is given, so every try gets its
+    // own copy of what was pasted.
+    let mut buf = vec![0; pasted.len() + PASTE_MARKERS];
+    let mut data = pasted.clone();
+    let len = match paste::encode(&mut data, bracketed, &mut buf) {
+        Ok(len) => len,
+        Err(ghostty_vt::Error::OutOfSpace { required }) => {
+            buf.resize(required, 0);
+            let mut data = pasted;
+            paste::encode(&mut data, bracketed, &mut buf).map_err(unpastable)?
+        }
+        Err(error) => return Err(unpastable(error)),
+    };
+    buf.truncate(len);
+    Ok(buf)
+}
+
+/// A paste that could not be encoded, as the pane is told it.
+fn unpastable(error: ghostty_vt::Error) -> anyhow::Error {
+    anyhow!("a paste for the agent could not be encoded: {error}")
+}
+
+/// `bytes` as `Input` frames, in order, none carrying more than `max`.
+fn input_frames(bytes: &[u8], max: usize) -> impl Iterator<Item = Frame> + '_ {
+    bytes.chunks(max).map(|piece| Frame::Input(piece.to_vec()))
 }
 
 /// A size a host takes: `1..=MAX_COLS` by `1..=MAX_ROWS`.
@@ -348,7 +387,7 @@ async fn closed(commands: &mut UnboundedReceiver<PaneCommand>) {
     loop {
         match commands.recv().await {
             None | Some(PaneCommand::Close) => return,
-            Some(PaneCommand::Key(_) | PaneCommand::Resize { .. }) => {}
+            Some(PaneCommand::Key(_) | PaneCommand::Paste(_) | PaneCommand::Resize { .. }) => {}
         }
     }
 }
@@ -436,6 +475,18 @@ impl<'e> Mirror<'e> {
                             && let Err(error) = self.attached.send(&Frame::Input(bytes)).await
                         {
                             return self.end(error);
+                        }
+                    }
+                    Some(PaneCommand::Paste(text)) => {
+                        if self.exited {
+                            continue;
+                        }
+                        let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
+                        let bytes = encode_paste(text, bracketed)?;
+                        for frame in input_frames(&bytes, INPUT_MAX) {
+                            if let Err(error) = self.attached.send(&frame).await {
+                                return self.end(error);
+                            }
                         }
                     }
                     Some(PaneCommand::Resize { cols, rows }) => {
@@ -1170,6 +1221,94 @@ mod tests {
         })
         .await;
         pane.pane.send(typed('x'));
+        tokio::time::sleep(ms(200)).await;
+        assert_eq!(lost(&pane.pane.poll()), None);
+    }
+
+    /// An agent that asked for bracketed paste gets a paste between the
+    /// markers. The stub says `ready` once it has asked, so the mirror knows
+    /// the mode before the paste is sent.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_is_wrapped_for_an_agent_that_takes_bracketed_paste() {
+        let host = start("pane-v", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        pane.pane.send(PaneCommand::Paste("a\nb".into()));
+        until(&mut pane, "the wrapped paste", |_, text| {
+            text.contains("^[[200~a") && text.contains("b^[[201~")
+        })
+        .await;
+    }
+
+    /// An agent that did not ask for bracketed paste gets the lines as
+    /// typed, the line break as Enter. The terminal echoes `a`, the line
+    /// break and `b` as it takes them; `cat` then prints the line `a` it
+    /// read, which may land after the echoed `b`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_is_typed_for_an_agent_that_does_not() {
+        let host = start("pane-w", "printf 'ready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        pane.pane.send(PaneCommand::Paste("a\nb".into()));
+        until(&mut pane, "a and b on two lines", |_, text| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines.contains(&"a") && lines.iter().any(|line| line.starts_with('b'))
+        })
+        .await;
+        assert!(!pane.newest.contains("200~"), "{}", pane.newest);
+    }
+
+    /// A paste of 200,000 characters arrives whole. Its lines are short, as
+    /// a terminal's line discipline takes only so much of one line.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_larger_than_one_frame_arrives_whole() {
+        let host = start("pane-x", "printf 'ready\\n'; wc -c");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        let line = format!("{}\n", "x".repeat(99));
+        pane.pane.send(PaneCommand::Paste(line.repeat(2000)));
+        pane.pane.send(PaneCommand::Key(PaneKey {
+            code: PaneKeyCode::Char('d'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+            text: None,
+        }));
+        // The terminal's echo of the paste can still be drawing when `wc`
+        // prints, so the count may follow a run of echoed `x`.
+        until(&mut pane, "the count", |_, text| {
+            text.lines()
+                .any(|line| line.trim_start_matches('x').trim() == "200000")
+        })
+        .await;
+    }
+
+    /// A paste in pieces each no larger than one input frame carries, in
+    /// order, with nothing lost.
+    #[test]
+    fn a_paste_is_cut_into_pieces_no_larger_than_a_frame_carries() {
+        let pieces: Vec<Frame> = input_frames(b"abcdefg", 3).collect();
+        assert_eq!(
+            pieces,
+            [
+                Frame::Input(b"abc".to_vec()),
+                Frame::Input(b"def".to_vec()),
+                Frame::Input(b"g".to_vec()),
+            ]
+        );
+        assert_eq!(INPUT_MAX, crate::infra::agent_host::protocol::MAX_FRAME - 1);
+    }
+
+    /// A paste after the exit is dropped, and the pane stays.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_after_the_exit_is_dropped() {
+        let host = start("pane-y", "printf bye");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, _| {
+            events.contains(&PaneEvent::Exited)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Paste("x".into()));
         tokio::time::sleep(ms(200)).await;
         assert_eq!(lost(&pane.pane.poll()), None);
     }

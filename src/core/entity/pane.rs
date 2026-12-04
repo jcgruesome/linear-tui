@@ -302,7 +302,12 @@ fn ctrl_alias(key: &str) -> Option<&'static str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneCommand {
     Key(PaneKey),
-    Resize { cols: u16, rows: u16 },
+    /// Text the person pasted, whole: the engine sends it as one paste.
+    Paste(String),
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     Close,
 }
 

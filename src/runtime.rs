@@ -2025,6 +2025,24 @@ mod tests {
             .await;
         }
 
+        /// A block pasted with the pane holding the keys reaches an agent
+        /// that asked for bracketed paste as one paste, between the markers.
+        #[tokio::test]
+        async fn a_pasted_block_comes_back_on_screen_as_one_paste() {
+            let (_running, mut runtime, mut terminal) =
+                shown("rt-paste", "printf '\\033[?2004hready'; cat -v").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            event::handle(&mut runtime.app, Event::Paste("a\nb".into()));
+            runtime.touch();
+            until(
+                &mut runtime,
+                &mut terminal,
+                "the wrapped paste",
+                |_, text| text.contains("^[[200~a") && text.contains("b^[[201~"),
+            )
+            .await;
+        }
+
         /// The agent is attached at the size the pane is drawn at. The stub
         /// reads its size once a key comes, which is after the attach.
         #[tokio::test]

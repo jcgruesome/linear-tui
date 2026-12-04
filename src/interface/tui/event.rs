@@ -1,5 +1,5 @@
 //! Terminal events, routed: keys to the binding table, clicks and the wheel
-//! to what the last frame drew.
+//! to what the last frame drew, a paste to the app.
 
 use std::time::Duration;
 
@@ -78,6 +78,11 @@ pub fn handle(app: &mut App, event: Event) -> bool {
             }
             true
         }
+        // Only the terminal pastes: the control channel has no paste.
+        Event::Paste(text) => {
+            app.paste(text);
+            true
+        }
         Event::Resize(_, _) => true,
         _ => false,
     }
@@ -96,5 +101,26 @@ mod tests {
         assert_eq!(poll_interval(&app), Duration::from_millis(50));
         app.pane_opening("ENG-42".into(), (80, 24));
         assert_eq!(poll_interval(&app), Duration::from_millis(5));
+    }
+
+    /// A paste on the board with no text field open runs none of its
+    /// letters as bindings.
+    #[test]
+    fn a_paste_on_the_board_runs_no_binding() {
+        let mut app = App::new(&Config::default());
+        handle(&mut app, Event::Paste("q".into()));
+        assert!(!app.should_quit);
+    }
+
+    /// A paste into a text field is typed into it.
+    #[test]
+    fn a_paste_into_a_text_field_is_typed_into_it() {
+        let mut app = App::new(&Config::default());
+        app.store.teams =
+            vec![serde_json::from_str(r#"{"id":"t","name":"Engineering","key":"ENG"}"#).unwrap()];
+        app.start_new_issue();
+        handle(&mut app, Event::Paste("Fix the login".into()));
+        let form = app.view.new_issue.as_ref().expect("the new-issue form");
+        assert_eq!(form.title.value, "Fix the login");
     }
 }

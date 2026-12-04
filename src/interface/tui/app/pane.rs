@@ -3,12 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use super::{App, InputMode, Popup};
 use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
 use crate::core::usecase::agent;
+use crate::interface::tui::keys::handle_key;
 use crate::interface::tui::layout::{inner, split};
 use crate::interface::tui::pane_key::pane_key;
 
@@ -346,6 +347,67 @@ impl App {
         {
             self.outbox.pane.push(PaneCommand::Key(pressed));
         }
+    }
+
+    /// Text the person pasted, which reaches one of three places:
+    /// the agent, a text field of linear-tui, or nowhere. It only ever comes
+    /// from the terminal, so the control channel is not asked about.
+    ///
+    /// In the moments after the agent ends (the key guard), it is dropped:
+    /// it was meant for the agent. While the pane has the keys, it is sent
+    /// to the agent whole, as one paste, once the pane is open, and dropped
+    /// while it is opening. With the board holding the keys and a text field
+    /// in front (one being typed in, with nothing over it), it is typed into
+    /// that field: each printable character as its key press, a line break
+    /// (`\r\n`, `\r` or `\n`) as Enter, as a terminal without bracketed paste
+    /// delivered it, a tab as Tab, and any other control character dropped.
+    /// Typing stops as soon as no text field is in front, so what follows a
+    /// line break that ends the field runs no binding. With no text field in
+    /// front, nothing happens: the board never runs a paste as bindings.
+    pub fn paste(&mut self, text: String) {
+        let guarded = self.pane_guard.is_some_and(|until| Instant::now() < until);
+        if guarded {
+            return;
+        }
+        if self.pane_has_keys() {
+            if self
+                .pane
+                .as_ref()
+                .is_some_and(|pane| pane.phase == PanePhase::Open)
+            {
+                self.outbox.pane.push(PaneCommand::Paste(text));
+            }
+            return;
+        }
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if !self.text_field_in_front() {
+                return;
+            }
+            let code = match c {
+                '\r' => {
+                    chars.next_if_eq(&'\n');
+                    KeyCode::Enter
+                }
+                '\n' => KeyCode::Enter,
+                '\t' => KeyCode::Tab,
+                c if c.is_control() => continue,
+                c => KeyCode::Char(c),
+            };
+            let modifiers = match code {
+                KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
+                _ => KeyModifiers::NONE,
+            };
+            handle_key(self, KeyEvent::new(code, modifiers));
+        }
+    }
+
+    /// Whether a text field is being typed in with nothing over it.
+    fn text_field_in_front(&self) -> bool {
+        self.view.input_mode != InputMode::Normal
+            && self.view.error_popup.is_none()
+            && !self.view.show_help
+            && self.view.popup == Popup::None
     }
 
     /// The leave key, pressed with the board holding the keys: it closes a
@@ -1042,6 +1104,89 @@ mod tests {
             app.view.status_message.as_deref(),
             Some("ENG-42's agent is gone: g w closes its pane")
         );
+    }
+
+    /// A paste while the pane has the keys goes to the agent whole, as one
+    /// paste.
+    #[test]
+    fn a_paste_goes_to_the_agent_when_the_pane_has_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        app.paste("a\nb".into());
+        assert_eq!(sent(&app), [PaneCommand::Paste("a\nb".into())]);
+    }
+
+    /// A paste before the attach answers is neither sent nor run as
+    /// bindings.
+    #[test]
+    fn a_paste_while_opening_is_dropped() {
+        let mut app = app();
+        opening(&mut app);
+        app.paste("q".into());
+        assert!(sent(&app).is_empty());
+        assert!(!app.should_quit);
+    }
+
+    /// A paste in the moments after the agent ends is dropped, even with a
+    /// text field open: it was meant for the agent.
+    #[test]
+    fn a_paste_right_after_the_exit_is_dropped() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        app.start_search();
+        app.paste("ab".into());
+        assert!(app.list().search.is_empty());
+        assert!(sent(&app).is_empty());
+    }
+
+    /// An ended pane covering the board takes no paste, and the board under
+    /// it runs nothing.
+    #[test]
+    fn a_paste_does_nothing_while_an_ended_pane_covers_the_board() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        covering(&mut app);
+        guard_passed(&mut app);
+        app.paste("jq".into());
+        assert!(sent(&app).is_empty());
+        assert!(!app.should_quit);
+        assert_eq!(app.selected_index(), 0);
+        assert!(app.outbox.requests.is_empty());
+    }
+
+    /// A text field open over the pane takes the paste, not the agent.
+    #[test]
+    fn a_paste_goes_to_a_text_field_open_over_the_pane() {
+        let mut app = app();
+        opened(&mut app);
+        app.start_comment();
+        app.paste("a\nb".into());
+        assert_eq!(app.view.comment.value, "a\nb");
+        assert!(sent(&app).is_empty());
+    }
+
+    /// Into a text field, a line break (`\n`, `\r` or `\r\n`) is typed as
+    /// Enter, a tab as Tab, and any other control character is dropped.
+    #[test]
+    fn a_pasted_line_break_is_enter_and_other_control_characters_are_dropped() {
+        let mut app = app();
+        app.start_comment();
+        app.paste("a\r\nb\rc\nd\u{1b}[2De\u{7f}\u{0}f\tg".into());
+        assert_eq!(app.view.comment.value, "a\nb\nc\nd[2Defg");
+    }
+
+    /// Typing stops where the field closes: what follows a line break that
+    /// ends the field runs no binding.
+    #[test]
+    fn a_paste_stops_where_its_field_closes() {
+        let mut app = app();
+        app.start_search();
+        app.paste("ab\nqj".into());
+        assert_eq!(app.view.input_mode, InputMode::Normal);
+        assert_eq!(app.list().search.value, "ab");
+        assert!(!app.should_quit);
     }
 
     /// While the pane covers the board, the wheel scrolls no list or detail.
