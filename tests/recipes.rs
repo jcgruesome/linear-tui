@@ -355,3 +355,233 @@ fn cmux_a_profile_variable_with_a_bad_name_is_refused() {
     assert!(!ran.success);
     assert!(!lab.worktree().exists(), "a worktree was left");
 }
+
+const AGENTS_SH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/handoff/cmux-agents.sh"
+);
+/// What linear-tui always gives `cmux-agents.sh`.
+const ALL_COMMANDS: &str = "claude codex gemini pi opencode copilot goose qwen droid mytool";
+
+/// `cmux-agents.sh` against a stub `cmux`, `ps` and `lsof` that answer from
+/// tables in the scratch directory. Only the two forms of `ps` and the one form
+/// of `lsof` the script uses are answered; anything else fails.
+mod cmux_agents {
+    use super::*;
+
+    /// A terminal: the `ps -o args=` of its one process, and the branch of the
+    /// git checkout that process runs in.
+    struct Term(&'static str, &'static str);
+
+    impl Lab {
+        /// The real `jq`, linked into the scratch `bin/` so its own directory
+        /// (which also holds the real `claude` and `cmux` here) stays off PATH.
+        fn link_jq(&self) {
+            let host_path = std::env::var_os("PATH").expect("PATH is set");
+            let jq = std::env::split_paths(&host_path)
+                .map(|d| d.join("jq"))
+                .find(|p| p.is_file())
+                .expect("jq must be installed and on PATH to run these tests");
+            std::os::unix::fs::symlink(jq, self.dir.join("bin/jq")).unwrap();
+        }
+
+        /// Run the script with the terminals given; the agents it reports as
+        /// (issue, agent), in the order of the terminals.
+        fn agents(&self, terms: &[Term], env: &[(&str, &str)]) -> Vec<(String, String)> {
+            self.link_jq();
+            let table = self.dir.join("table");
+            fs::create_dir_all(&table).unwrap();
+            let mut surfaces = Vec::new();
+            for (i, Term(args, branch)) in terms.iter().enumerate() {
+                let (pid, tty) = (100 + i, format!("ttys{i:03}"));
+                let repo = self.dir.join(format!("term-{i}"));
+                fs::create_dir_all(&repo).unwrap();
+                for git in [
+                    vec!["init", "-q"],
+                    vec!["commit", "-q", "--allow-empty", "-m", "init"],
+                    vec!["checkout", "-q", "-b", branch],
+                ] {
+                    let status = self
+                        .command("git")
+                        .arg("-C")
+                        .arg(&repo)
+                        .args(&git)
+                        .status()
+                        .unwrap();
+                    assert!(status.success(), "git {git:?} failed");
+                }
+                fs::write(table.join(format!("tty-{tty}")), format!("  {pid}\n")).unwrap();
+                fs::write(table.join(format!("args-{pid}")), format!("{args}\n")).unwrap();
+                fs::write(
+                    table.join(format!("cwd-{pid}")),
+                    format!("n{}\n", repo.display()),
+                )
+                .unwrap();
+                surfaces.push(format!(
+                    r#"{{"ref":"surface:{i}","type":"terminal","tty":"/dev/{tty}"}}"#
+                ));
+            }
+            let tree = format!(
+                r#"{{"windows":[{{"workspaces":[{{"ref":"workspace:1","title":"w","panes":[{{"surfaces":[{}]}}]}}]}}]}}"#,
+                surfaces.join(",")
+            );
+            fs::write(self.dir.join("tree.json"), tree).unwrap();
+            let t = table.display();
+            self.stub(
+                "cmux",
+                &format!("cat '{}'\n", self.dir.join("tree.json").display()),
+            );
+            self.stub(
+                "ps",
+                &format!(
+                    "[ $# -eq 4 ] && [ \"$3\" = -o ] || exit 2\n\
+                     case \"$1 $4\" in\n\
+                     '-t pid=') cat \"{t}/tty-${{2##*/}}\" ;;\n\
+                     '-p args=') cat \"{t}/args-$2\" ;;\n\
+                     *) exit 2 ;;\nesac\n"
+                ),
+            );
+            self.stub(
+                "lsof",
+                &format!(
+                    "[ $# -eq 6 ] && [ \"$*\" = \"-a -d cwd -p $5 -Fn\" ] || exit 2\ncat \"{t}/cwd-$5\"\n"
+                ),
+            );
+            for name in ["ps", "lsof", "cmux", "jq"] {
+                let found = Command::new("sh")
+                    .args(["-c", &format!("command -v {name}")])
+                    .env_clear()
+                    .env("PATH", &self.path)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8(found.stdout).unwrap().trim(),
+                    self.dir.join("bin").join(name).to_str().unwrap(),
+                    "{name} must resolve to the scratch bin"
+                );
+            }
+            let output = self
+                .command("sh")
+                .arg(AGENTS_SH)
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stderr}");
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            json["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    (
+                        a["issue"].as_str().unwrap().to_string(),
+                        a["agent"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        }
+    }
+
+    fn found(issue: &str, agent: &str) -> (String, String) {
+        (issue.to_string(), agent.to_string())
+    }
+
+    const ALL: &[(&str, &str)] = &[("LINEAR_TUI_AGENT_COMMANDS", ALL_COMMANDS)];
+
+    #[test]
+    fn a_native_agent_is_found() {
+        let lab = Lab::new("agents-native");
+        let got = lab.agents(&[Term("claude Work on ENG-1", "feat/eng-1-x")], ALL);
+        assert_eq!(got, [found("ENG-1", "claude")]);
+    }
+
+    #[test]
+    fn an_agent_run_by_node_is_found() {
+        let lab = Lab::new("agents-node");
+        let args = "node /opt/lib/node_modules/x/bin/gemini -i Work on ENG-2";
+        let got = lab.agents(&[Term(args, "feat/eng-2-x")], ALL);
+        assert_eq!(got, [found("ENG-2", "gemini")]);
+    }
+
+    #[test]
+    fn a_prompt_that_names_an_agent_marks_nothing() {
+        let lab = Lab::new("agents-prompt");
+        let got = lab.agents(&[Term("vim notes.md codex pi claude", "feat/eng-3-x")], ALL);
+        assert!(got.is_empty(), "{got:?}");
+        let lab = Lab::new("agents-prompt-claude");
+        let got = lab.agents(&[Term("claude try codex", "feat/eng-4-x")], ALL);
+        assert_eq!(got, [found("ENG-4", "claude")]);
+    }
+
+    #[test]
+    fn two_different_agents_are_both_found() {
+        let lab = Lab::new("agents-two");
+        let got = lab.agents(
+            &[
+                Term("claude Work on ENG-5", "feat/eng-5-x"),
+                Term("pi Work on ENG-6", "feat/eng-6-x"),
+            ],
+            ALL,
+        );
+        assert_eq!(got, [found("ENG-5", "claude"), found("ENG-6", "pi")]);
+    }
+
+    #[test]
+    fn a_custom_agent_is_found() {
+        let lab = Lab::new("agents-custom");
+        let got = lab.agents(&[Term("mytool --chat x", "feat/eng-7-x")], ALL);
+        assert_eq!(got, [found("ENG-7", "mytool")]);
+    }
+
+    #[test]
+    fn without_the_list_it_looks_for_one_agent_as_before() {
+        let lab = Lab::new("agents-unset");
+        let terms = [
+            Term("claude Work on ENG-8", "feat/eng-8-x"),
+            Term("pi Work on ENG-9", "feat/eng-9-x"),
+        ];
+        let got = lab.agents(&terms, &[("LINEAR_TUI_AGENT", "pi")]);
+        assert_eq!(got, [found("ENG-9", "pi")]);
+    }
+
+    #[test]
+    fn an_empty_list_is_as_if_unset() {
+        let lab = Lab::new("agents-empty");
+        let terms = [
+            Term("claude Work on ENG-8", "feat/eng-8-x"),
+            Term("pi Work on ENG-9", "feat/eng-9-x"),
+        ];
+        let got = lab.agents(&terms, &[("LINEAR_TUI_AGENT_COMMANDS", "")]);
+        assert_eq!(got, [found("ENG-8", "claude")]);
+    }
+
+    #[test]
+    fn a_full_path_is_matched_by_its_base_name() {
+        let lab = Lab::new("agents-path");
+        let got = lab.agents(&[Term("/usr/local/bin/codex x", "feat/eng-10-x")], ALL);
+        assert_eq!(got, [found("ENG-10", "codex")]);
+    }
+
+    #[test]
+    fn a_name_is_matched_whole_and_a_wrapper_is_not() {
+        let lab = Lab::new("agents-whole");
+        let terms = [
+            Term("claudex x", "feat/eng-11-x"),
+            Term("env FOO=1 claude x", "feat/eng-12-x"),
+            Term("python3 -m pi x", "feat/eng-13-x"),
+        ];
+        let got = lab.agents(&terms, ALL);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_dash_or_is_a_pattern_breaks_nothing() {
+        let lab = Lab::new("agents-odd");
+        let got = lab.agents(
+            &[Term("claude x", "feat/eng-14-x")],
+            &[("LINEAR_TUI_AGENT_COMMANDS", "-x * claude")],
+        );
+        assert_eq!(got, [found("ENG-14", "claude")]);
+    }
+}
