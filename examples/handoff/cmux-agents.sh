@@ -18,8 +18,9 @@
 # Reads (yours):
 #   LINEAR_TUI_AGENT_COMMANDS   the agent commands to look for, separated by
 #                               spaces (linear-tui sets it; empty is unset)
-#   LINEAR_TUI_AGENT            without that list, the one command to look
-#                               for (default: claude)
+#   LINEAR_TUI_AGENT            one more command to look for, beside the list
+#                               (an agent outside the built-in ones); alone,
+#                               when there is no list (default: claude)
 #
 #   [agent]
 #   agents = "/path/to/cmux-agents.sh"
@@ -28,7 +29,12 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-names="${LINEAR_TUI_AGENT_COMMANDS:-${LINEAR_TUI_AGENT:-claude}}"
+if [ -n "${LINEAR_TUI_AGENT_COMMANDS:-}" ]; then
+  # linear-tui always sets the list; an agent exported by hand is not in it.
+  names="$LINEAR_TUI_AGENT_COMMANDS ${LINEAR_TUI_AGENT:-}"
+else
+  names="${LINEAR_TUI_AGENT:-claude}"
+fi
 command -v cmux >/dev/null 2>&1 || { echo "cmux is not on PATH" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is not on PATH" >&2; exit 1; }
 
