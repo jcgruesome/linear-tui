@@ -159,6 +159,7 @@ fn row_json(row: &Row) -> Json {
         Kind::Number { .. } => ("number", None),
         Kind::Switch => ("switch", None),
         Kind::Choice(choices) => ("choice", Some(choices)),
+        Kind::KeyPress => ("key", None),
     };
     json!({
         "key": row.key.to_string(),

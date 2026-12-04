@@ -1,3 +1,4 @@
+use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{HARNESS_CHOICES, plain_words};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -32,6 +33,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
         "agent",
         &[
             "control",
+            "leave_key",
             "handoff",
             "agents",
             "show",
@@ -124,6 +126,15 @@ pub struct AgentConfig {
     /// The folder the agent keeps its account in.
     #[serde(default)]
     pub harness_profile: Option<String>,
+    /// The key that moves the keyboard between an agent's terminal and
+    /// linear-tui, spelled as `PaneKey::leave_key` reads it. A value that
+    /// does not read as a key fails the load ([`Config::parse`]).
+    #[serde(default = "default_leave_key")]
+    pub leave_key: String,
+}
+
+fn default_leave_key() -> String {
+    DEFAULT_LEAVE_KEY.to_string()
 }
 
 impl Default for AgentConfig {
@@ -136,6 +147,7 @@ impl Default for AgentConfig {
             harness: None,
             harness_command: None,
             harness_profile: None,
+            leave_key: default_leave_key(),
         }
     }
 }
@@ -390,6 +402,13 @@ impl Config {
         let mut config: Self = toml::from_str(contents).context("Failed to parse config")?;
         let table: toml::Table = toml::from_str(contents).context("Failed to parse config")?;
         config.warnings = unknown_keys(&table);
+        // Fail the load: no default stands in for a key that is not one.
+        PaneKey::leave_key(&config.agent.leave_key).map_err(|reason| {
+            anyhow::anyhow!(
+                "Failed to parse config: agent.leave_key = \"{}\": {reason}",
+                config.agent.leave_key
+            )
+        })?;
         config.validate();
         config.check_harness()?;
         for warning in &config.warnings {
@@ -1226,6 +1245,7 @@ mod tests {
         config.agent.harness = Some("custom".into());
         config.agent.harness_command = Some("my-agent --flag".into());
         config.agent.harness_profile = Some("~/profiles/agent".into());
+        config.agent.leave_key = "alt+x".into();
         let written = toml::to_string(&config).unwrap();
         assert!(Config::parse(&written).unwrap().warnings.is_empty());
         let table: toml::Table = toml::from_str(&written).unwrap();
@@ -1549,6 +1569,23 @@ mod tests {
         assert_eq!(error.to_string(), "`ui` in config.toml is not a table");
     }
 
+    /// A leave key that does not read as a key stops the load. No default
+    /// stands in for it and no warning is raised.
+    #[test]
+    fn a_leave_key_that_is_not_a_key_fails_the_load_naming_it() {
+        let error = Config::parse("[agent]\nleave_key = \"x\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent.leave_key"), "{text}");
+        assert!(text.contains("\"x\""), "{text}");
+        assert!(text.contains("Ctrl or Alt"), "{text}");
+    }
+
+    /// A leave key of the wrong type fails the load, as any value of the wrong type does.
+    #[test]
+    fn a_leave_key_of_the_wrong_type_fails_the_load() {
+        assert!(Config::parse("[agent]\nleave_key = 4\n").is_err());
+    }
+
     #[test]
     fn every_definition_round_trips_through_the_writer_and_the_reader() {
         use crate::core::entity::{DEFINITIONS, Kind};
@@ -1566,6 +1603,7 @@ mod tests {
                 Kind::Number { min, .. } => min.into(),
                 Kind::Switch => false.into(),
                 Kind::Choice(choices) => choices[choices.len() - 1].into(),
+                Kind::KeyPress => "alt+x".into(),
             };
             let written = edit("", &path, Some(value)).unwrap();
             let config = Config::parse(&written)

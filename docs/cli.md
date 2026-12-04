@@ -67,11 +67,18 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 
 - `- Focus:` is where keys go: a screen (`issue_list`, `issue_detail`,
   `project_list`, …, `settings`), the `sidebar`, a text field (`comment field`,
-  `new issue: title`, `setting field`, …), or `go_to` while a `g` chord waits
-  for its key.
+  `new issue: title`, `setting field`, …), `go_to` while a `g` chord waits
+  for its key, or `agent_pane` while an agent's pane has the keys (no key is
+  offered then).
 - `- Open:` names what is open over the screen: a picker (`status picker`),
   the command palette, the help, or an error — which any key dismisses.
 - `- Issue:` is the issue under the cursor, or open.
+- `- Pane:` is the issue whose agent's pane is open, even while it opens or
+  after its agent has ended. What the agent drew is never reported: in the
+  frame, every reply shows the pane's area, title included, as one line,
+  `ENG-42: an agent's terminal, shown only to the person at the keyboard`
+  on its first row, and the rest blank. Anything linear-tui draws over the
+  pane (an error, the help, a picker) reads as drawn.
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
   the desktop: a page it would have opened in a browser, text it would have
@@ -80,10 +87,26 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
   that run them too.
 
 With `--json`: `{ showing, lines, width, height, focus, overlay, issue,
-status, error, loading, notes, keys: [{ keys, does }], commands: [{ title,
+pane, status, error, loading, notes, keys: [{ keys, does }], commands: [{ title,
 keys }], held }`; fields are only ever added. A command that cannot be carried
 out — an unknown key, a title that names no single entry — fails on stderr
 and leaves the screen as it was.
+
+Only a person at the keyboard reaches an agent's terminal. A command that
+would open an agent's pane, close it, give it the keys, type into it while it
+has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the [leave key](keybindings.md#in-an-agents-pane)
+included), or send the notes (`Ctrl+S`) while a pane is open fails with
+`A person does this at the keyboard: the control channel does not reach an
+agent's terminal`, exits non-zero, and leaves the pane as it was. A batch of
+keys stops at the first such key, and the keys before it stay pressed.
+Should anything else put a key in front of the agent, ask to open or close a
+pane, or give it the keys, that is undone and refused the same way.
+
+While the pane has the keys, every key `tui press` or `tui type` sends is
+refused, board keys included, and only a person gives the keys back. `tui run`
+with a board command still runs then, and `tui quit` quits; `tui run` of *Go to
+the agent working on this issue* is refused like `g` `w`. A workspace switch is
+not refused, and it closes the pane: the agent runs on.
 
 The instance listens on a loopback port, and writes where with a token to
 `<pid>.control` beside its view snapshot, readable only by you. Set
@@ -98,6 +121,8 @@ size (120×40 by default) that only `tui screen` shows, records its view as a
 running instance does (so `linear-tui context` reads it), opens nothing in a
 browser and copies nothing (see `- Held:`), and runs until `tui quit` or an
 interrupt. It needs credentials already set up, and its control channel on.
+It shows no agent's pane: `g` `w` on an issue with a hosted agent is refused
+like any other key that would open a pane, before anything is held.
 
 ## `linear-tui paths [--json]`
 
@@ -125,8 +150,8 @@ settings of that directory (`workspaces."<path>".team` and the like).
 
 With `--json`, `value` is `null` when there is none, a string, a number, or a
 boolean (a switch), `origin` is `file` or `default`, `kind` is `text`,
-`number`, `switch`, or `choice`, and `choices` lists a choice's values (else
-`null`):
+`number`, `switch`, `choice`, or `key` (a key a person presses, such as
+`agent.leave_key`), and `choices` lists a choice's values (else `null`):
 
 ```json
 { "settings": [
@@ -140,7 +165,9 @@ and nothing, with exit status 0, when the setting has none. `set` prints
 `<key> = <value>` and `unset` prints `<key> unset`; with `--json` they print
 `{ "key": "…", "value": … }`. A key that is not a setting, or a value that does
 not fit (a number out of range, a choice not among its choices), is an error
-and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A change
+and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A key takes
+Ctrl or Alt and a key, or a function key (`ctrl+]`, `alt+x`, `f12`), kept in
+lower case, and the refusal says what a key looks like ([configuration.md](configuration.md#agent)). A change
 is refused if `config.toml` was edited since the command read it.
 
 A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is

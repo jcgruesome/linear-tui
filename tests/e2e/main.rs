@@ -20,7 +20,7 @@
 //!
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
-//! - `agent::start`, `agent::stop`, `agent::list`: no Linear involved; `tests/agent_host.rs` runs them
+//! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `settings::list`, `settings::change`: change the config file of the person
 //!   running the tests

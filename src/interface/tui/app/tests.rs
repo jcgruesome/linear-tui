@@ -2292,3 +2292,14 @@ fn an_issue_opened_over_the_settings_goes_back_to_the_page_under_them() {
     press(&mut app, &[KeyCode::Esc]);
     assert_eq!(app.nav.screen, page);
 }
+
+/// The leave key follows the config.
+#[test]
+fn the_leave_key_follows_the_config() {
+    let mut app = app_with(Vec::new());
+    assert_eq!(app.leave_key.label(), "Ctrl+\\");
+
+    app.apply_config(&Config::parse("[agent]\nleave_key = \"alt+x\"\n").unwrap());
+
+    assert_eq!(app.leave_key.label(), "Alt+x");
+}

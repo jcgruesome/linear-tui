@@ -121,6 +121,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.view.palette.selected = selected;
     app.frame.popup_offset = offset;
     app.frame.popup_area = list;
+    // Recorded here, not as it is cleared, as its rows borrow the app.
+    app.frame.overlay_areas.push(area);
 }
 
 /// One entry: the title with the matched letters picked out, then its

@@ -19,6 +19,7 @@ mod navigation;
 mod notes;
 mod outbox;
 mod palette;
+mod pane;
 mod popups;
 mod restore;
 mod settings;
@@ -34,6 +35,7 @@ pub use input::*;
 pub use lists::*;
 pub use navigation::*;
 pub use outbox::*;
+pub use pane::*;
 pub use settings::SettingsAsk;
 pub use sidebar::*;
 pub use view::*;
@@ -203,8 +205,28 @@ pub struct App {
     /// Whether there is a terminal to lend `$EDITOR`. A headless instance
     /// has none, and edits a description in a field instead.
     pub external_editor: bool,
-    /// herdr's agents and the issues they work on, from the plugin.
+    /// The agents shown on rows and details: the running hosted agents of
+    /// the organisation, then `watched`. Composed by `compose_agents`.
     pub agents: Vec<crate::core::entity::AgentLink>,
+    /// What herdr or the `agents` command last said.
+    watched: Vec<crate::core::entity::AgentLink>,
+    /// Every host the watcher found, of any organisation.
+    hosted: Vec<crate::core::entity::Hosted>,
+    /// The hosts of the organisation on screen, exited ones too.
+    hosted_here: Vec<crate::core::entity::Hosted>,
+    /// Whether this build can show an agent's terminal in a pane.
+    pub panes: bool,
+    /// The agent's terminal on screen beside the board, if one is open.
+    pub pane: Option<PaneView>,
+    /// Key presses are swallowed until then: those typed for an agent that
+    /// has just ended must not run as the board's bindings.
+    pub pane_guard: Option<std::time::Instant>,
+    /// Whose hands are on linear-tui: the control channel's only while the
+    /// runtime carries out one of its commands.
+    pub hands: Hands,
+    /// Whether the control channel was refused during the command it is
+    /// carrying out; the runtime takes it after each key.
+    pub control_refused: bool,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -255,6 +277,8 @@ pub struct App {
     // Taken from the config by `apply_config`.
     pub theme: Theme,
     pub items_per_page: u32,
+    /// The key that moves the keyboard between an agent's pane and linear-tui.
+    pub leave_key: PaneKey,
     default_team: Option<String>,
     /// What the config said when last applied, so a saved setting changes
     /// only what changed in the file. `None` before the first time.
@@ -276,6 +300,7 @@ struct Applied {
     harness_profile: Option<std::path::PathBuf>,
     agents_command: Option<String>,
     show: Option<String>,
+    leave_key: PaneKey,
 }
 
 impl Applied {
@@ -309,6 +334,8 @@ impl Applied {
             harness_profile,
             agents_command,
             show,
+            leave_key: PaneKey::leave_key(&config.agent.leave_key)
+                .expect("checked when config.toml was read"),
         }
     }
 }
@@ -334,6 +361,14 @@ impl App {
             herdr: false,
             external_editor: false,
             agents: Vec::new(),
+            watched: Vec::new(),
+            hosted: Vec::new(),
+            hosted_here: Vec::new(),
+            panes: false,
+            pane: None,
+            pane_guard: None,
+            hands: Hands::Keyboard,
+            control_refused: false,
             notes: Default::default(),
             handoff: None,
             harness: None,
@@ -354,6 +389,7 @@ impl App {
             // Set by `apply_config` below.
             theme: Theme::from_name(Default::default()),
             items_per_page: 0,
+            leave_key: PaneKey::leave_key(DEFAULT_LEAVE_KEY).expect("the default is a key"),
             default_team: None,
             applied: None,
         };
@@ -432,6 +468,9 @@ impl App {
         }
         if take(|a, b| a.show == b.show) {
             self.show = next.show.clone();
+        }
+        if take(|a, b| a.leave_key == b.leave_key) {
+            self.leave_key = next.leave_key.clone();
         }
     }
 

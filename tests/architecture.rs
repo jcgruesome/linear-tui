@@ -200,6 +200,32 @@ fn every_layer_depends_only_inwards() {
     );
 }
 
+/// Whether a line names the tui's renderer, `ui`, outside comments: as
+/// `crate::interface::tui::ui`, `tui::ui` or `super::ui`.
+fn names_ui(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or_default();
+    ["tui::ui", "super::ui"].iter().any(|path| {
+        code.match_indices(path).any(|(at, _)| {
+            code[at + path.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+        })
+    })
+}
+
+/// The app holds the session and the renderer draws it, so `app` never
+/// names `ui`: what both need, such as the layout, lives beside them.
+#[test]
+fn the_app_does_not_name_the_renderer() {
+    let named: Vec<String> = lines_under("interface/tui/app")
+        .into_iter()
+        .filter(|(_, line)| names_ui(line))
+        .map(|(at, line)| format!("{at}: {}", line.trim()))
+        .collect();
+    assert!(named.is_empty(), "app names ui:\n{}", named.join("\n"));
+}
+
 /// The core is always `crate::core`: a bare `core::` is Rust's own crate,
 /// and reads as if it were ours.
 #[test]
@@ -271,4 +297,8 @@ fn the_checker_reads_paths_and_skips_comments() {
     assert!(OUTER_CRATES.contains(&"ghostty_vt"));
     assert!(OUTER_CRATES.contains(&"portable_pty"));
     assert!(OUTER_CRATES.contains(&"rustix"));
+    assert!(names_ui("use crate::interface::tui::ui::layout;"));
+    assert!(names_ui("use super::ui;"));
+    assert!(!names_ui("// see crate::interface::tui::ui"));
+    assert!(!names_ui("use crate::interface::tui::uikit;"));
 }

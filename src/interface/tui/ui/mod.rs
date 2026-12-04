@@ -6,6 +6,7 @@ pub mod markdown;
 pub mod new_issue;
 pub mod note;
 pub mod palette;
+pub mod pane;
 pub mod popup;
 pub mod project_detail;
 pub mod project_list;
@@ -24,8 +25,11 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Theme;
-use crate::interface::tui::app::{App, Input, InputMode, Nav, Popup, Screen, TeamSection};
+use crate::interface::tui::app::{
+    App, Input, InputMode, Nav, PanePhase, Popup, Screen, Side, TeamSection,
+};
 use crate::interface::tui::keys;
+use crate::interface::tui::layout;
 
 /// Narrowest terminal that still gets the sidebar; below it the content pane
 /// needs every column, and `Tab` has nothing to focus.
@@ -152,6 +156,7 @@ const MIN_WIDTH: u16 = 20;
 const MIN_HEIGHT: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
+    app.frame.overlay_areas.clear();
     let area = f.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         draw_too_small(f, app);
@@ -176,23 +181,16 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
         sidebar::draw(f, app, cols[0]);
     }
 
-    let rows = Layout::vertical([
-        Constraint::Length(1), // breadcrumb
-        Constraint::Length(1), // rule
-        Constraint::Min(0),    // content
+    let column = Layout::vertical([
+        Constraint::Min(0),    // main
         Constraint::Length(1), // status bar
     ])
     .split(cols[1]);
-
-    draw_breadcrumb(f, app, rows[0]);
-    let th = app.theme;
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            "\u{2500}".repeat(rows[1].width as usize),
-            Style::default().fg(th.border),
-        )),
-        rows[1],
-    );
+    let main = column[0];
+    app.frame.content_area = main;
+    let split = layout::split(main, app.pane.is_some());
+    app.frame.pane_area = Rect::ZERO;
+    app.frame.pane_inner = Rect::ZERO;
 
     // Each screen resets these as it draws; clear them so a screen without
     // clickable rows does not leave stale targets from the last one behind.
@@ -201,19 +199,46 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
     app.frame.chip_areas.clear();
     app.frame.list_area = Rect::ZERO;
 
-    let content = rows[2];
-    match app.nav.screen {
-        Screen::IssueList => issue_list::draw(f, app, content),
-        Screen::ProjectList => project_list::draw(f, app, content),
-        Screen::CycleList => cycle_list::draw(f, app, content),
-        Screen::ViewList => view_list::draw(f, app, content),
-        Screen::IssueDetail => issue_detail::draw(f, app, &mut cache.detail_markdown, content),
-        Screen::ProjectDetail => project_detail::draw(f, app, content),
-        Screen::CycleDetail => cycle_detail::draw(f, app, content),
-        Screen::Settings => settings::draw(f, app, content),
+    if split.board.width > 0 {
+        let rows = Layout::vertical([
+            Constraint::Length(1), // breadcrumb
+            Constraint::Length(1), // rule
+            Constraint::Min(0),    // content
+        ])
+        .split(split.board);
+
+        draw_breadcrumb(f, app, rows[0]);
+        let th = app.theme;
+        // The board has no border of its own, so beside a pane its rule says
+        // whether it has the keys.
+        let board_has_keys =
+            split.pane.width > 0 && app.pane.as_ref().is_some_and(|p| p.keys == Side::Board);
+        let rule = if board_has_keys { th.accent } else { th.border };
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "\u{2500}".repeat(rows[1].width as usize),
+                Style::default().fg(rule),
+            )),
+            rows[1],
+        );
+
+        let content = rows[2];
+        match app.nav.screen {
+            Screen::IssueList => issue_list::draw(f, app, content),
+            Screen::ProjectList => project_list::draw(f, app, content),
+            Screen::CycleList => cycle_list::draw(f, app, content),
+            Screen::ViewList => view_list::draw(f, app, content),
+            Screen::IssueDetail => issue_detail::draw(f, app, &mut cache.detail_markdown, content),
+            Screen::ProjectDetail => project_detail::draw(f, app, content),
+            Screen::CycleDetail => cycle_detail::draw(f, app, content),
+            Screen::Settings => settings::draw(f, app, content),
+        }
+    }
+    if split.pane.width > 0 {
+        pane::draw(f, app, split.pane, split.board.width > 0);
     }
 
-    draw_status_bar(f, app, rows[3]);
+    draw_status_bar(f, app, column[1]);
 
     app.frame.popup_area = Rect::ZERO;
     if app.view.popup != Popup::None {
@@ -423,6 +448,20 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
+    // The pane holding the keys, or covering the board, says what the keys
+    // do, unless a status says how the last action went.
+    if app.view.status_message.is_none()
+        && let Some(line) = pane_status(app)
+    {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {line}"),
+                Style::default().fg(th.accent),
+            )),
+            area,
+        );
+        return;
+    }
     // A half-typed chord shows what can follow it, even over a status.
     if let Some(chord) = app.view.pending_chord {
         let mut spans = vec![Span::styled(
@@ -469,7 +508,46 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .into_iter()
             .flat_map(|h| hint(h.keys, h.what, th)),
     );
+    // Beside a live pane, the key that gives it the keys.
+    if app
+        .pane
+        .as_ref()
+        .is_some_and(|pane| !pane.has_ended() && pane.keys == Side::Board)
+        && !app.pane_covers_board()
+    {
+        spans.extend(hint(&app.leave_key.label(), "agent", th));
+    }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The status bar's words while the pane holds the keys, or while an ended
+/// pane covers the board; `None` when the board's own hints apply.
+fn pane_status(app: &App) -> Option<String> {
+    let pane = app.pane.as_ref()?;
+    let leave = app.leave_key.label();
+    let covers = app.pane_covers_board();
+    if app.pane_has_keys() {
+        return Some(if pane.phase == PanePhase::Opening && covers {
+            format!("opening the agent's terminal \u{b7} {leave} closes the pane")
+        } else if pane.phase == PanePhase::Opening {
+            format!("opening the agent's terminal \u{b7} {leave} back to linear-tui")
+        } else if covers {
+            format!("agent has the keys \u{b7} {leave} closes the pane")
+        } else {
+            format!("agent has the keys \u{b7} {leave} back to linear-tui")
+        });
+    }
+    (pane.has_ended() && covers)
+        .then(|| format!("agent {} \u{b7} {leave} closes the pane", pane.ended_as()))
+}
+
+/// Clear `area` for an overlay, and record it: `tui screen` reads an overlay
+/// whole where it covers the agent's pane, as it is linear-tui's own. Every
+/// overlay clears exactly the area it draws in, through here; the palette,
+/// whose rows borrow the app, records its area itself.
+pub fn clear_overlay(f: &mut Frame, app: &mut App, area: Rect) {
+    f.render_widget(Clear, area);
+    app.frame.overlay_areas.push(area);
 }
 
 fn draw_too_small(f: &mut Frame, app: &mut App) {
@@ -480,6 +558,9 @@ fn draw_too_small(f: &mut Frame, app: &mut App) {
     app.frame.list_area = Rect::ZERO;
     app.frame.sidebar_area = Rect::ZERO;
     app.frame.popup_area = Rect::ZERO;
+    app.frame.content_area = Rect::ZERO;
+    app.frame.pane_area = Rect::ZERO;
+    app.frame.pane_inner = Rect::ZERO;
     let area = f.area();
     f.render_widget(
         Paragraph::new("Terminal too small")
@@ -489,14 +570,14 @@ fn draw_too_small(f: &mut Frame, app: &mut App) {
     );
 }
 
-fn draw_error_popup(f: &mut Frame, message: &str, app: &App) {
-    let th = &app.theme;
+fn draw_error_popup(f: &mut Frame, message: &str, app: &mut App) {
     let lines: Vec<Line> = message.lines().map(|l| Line::from(l.to_string())).collect();
     let height = (lines.len() as u16 + 4).min(15);
     let width = 50.min(f.area().width.saturating_sub(4));
     let area = widgets::centered_rect(width, height, f.area());
 
-    f.render_widget(Clear, area);
+    clear_overlay(f, app, area);
+    let th = &app.theme;
     let popup = Paragraph::new(lines)
         .block(
             Block::default()
@@ -565,7 +646,8 @@ fn draw_help(f: &mut Frame, app: &mut App) {
     // runs past what the overlay can show.
     app.view.help_scroll = scroll;
 
-    f.render_widget(Clear, area);
+    clear_overlay(f, app, area);
+    let th = &app.theme;
     let help = Paragraph::new(help_text).scroll((scroll, 0)).block(
         Block::default()
             .borders(Borders::ALL)

@@ -89,9 +89,10 @@ fn collect(
 /// The value `item` holds for the setting `key`, of kind `kind`.
 fn from_toml(key: &Key, kind: Kind, item: &toml::Value) -> Result<Value> {
     match (kind, item) {
-        (Kind::Text | Kind::Words | Kind::Choice(_), toml::Value::String(text)) => {
-            Ok(Value::Text(text.clone()))
-        }
+        (
+            Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress,
+            toml::Value::String(text),
+        ) => Ok(Value::Text(text.clone())),
         (Kind::Number { .. }, toml::Value::Integer(number)) => Ok(Value::Number(*number)),
         (Kind::Switch, toml::Value::Boolean(on)) => Ok(Value::Switch(*on)),
         (kind, _) => anyhow::bail!("{key} in config.toml must be {}", expected(kind)),
@@ -102,7 +103,9 @@ fn from_toml(key: &Key, kind: Kind, item: &toml::Value) -> Result<Value> {
 /// boolean, a number as an integer, text and choices as strings.
 fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
     match (kind, value) {
-        (Kind::Text | Kind::Words | Kind::Choice(_), Value::Text(text)) => Ok(text.as_str().into()),
+        (Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress, Value::Text(text)) => {
+            Ok(text.as_str().into())
+        }
         (Kind::Number { .. }, Value::Number(number)) => Ok((*number).into()),
         (Kind::Switch, Value::Switch(on)) => Ok((*on).into()),
         (kind, _) => anyhow::bail!("{key} must be {}", expected(kind)),
@@ -111,7 +114,7 @@ fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
 
 fn expected(kind: Kind) -> &'static str {
     match kind {
-        Kind::Text | Kind::Words | Kind::Choice(_) => "a string",
+        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => "a string",
         Kind::Number { .. } => "a whole number",
         Kind::Switch => "true or false",
     }
@@ -356,6 +359,7 @@ mod tests {
                 Kind::Number { max, .. } => Value::Number(max),
                 Kind::Switch => Value::Switch(false),
                 Kind::Choice(choices) => Value::Text(choices[1].into()),
+                Kind::KeyPress => Value::Text("ctrl+]".into()),
             };
             let settings = write(
                 &path,

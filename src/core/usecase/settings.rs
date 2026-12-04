@@ -7,7 +7,7 @@
 use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
-    DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition, plain_words,
+    DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition, plain_words,
 };
 
 /// What the settings use cases ask of the disk.
@@ -82,7 +82,9 @@ fn default_value(definition: &Definition) -> Option<Value> {
     let default = definition.default?;
     let name = definition.path.join(".");
     Some(match definition.kind {
-        Kind::Text | Kind::Words | Kind::Choice(_) => Value::Text(default.to_string()),
+        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => {
+            Value::Text(default.to_string())
+        }
         Kind::Number { .. } => Value::Number(
             default
                 .parse()
@@ -108,7 +110,9 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// spaces: a quote, an escape, or any shell syntax is refused, and the
 /// refusal points to a wrapper script. A switch takes
 /// `on`, `off`, `true`, or `false`. A choice must be one of its choices, in
-/// lower case, and the refusal lists them. No value unsets the setting,
+/// lower case, and the refusal lists them. A key takes a key with Ctrl or Alt,
+/// or a function key, and is kept in one spelling (`Ctrl+]` is kept as
+/// `ctrl+]`); a value that does not read as one is refused. No value unsets the setting,
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
@@ -163,6 +167,7 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         },
         Kind::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_string())),
         Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
+        Kind::KeyPress => PaneKey::leave_key(text).map(|key| Value::Text(key.spelling())),
     }
 }
 
@@ -261,7 +266,7 @@ mod tests {
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
         );
-        assert_eq!(rows.len(), 13);
+        assert_eq!(rows.len(), 14);
     }
 
     /// Credentials are never listed, even when the file holds some.
@@ -470,5 +475,25 @@ mod tests {
                 revision: 7
             }
         );
+    }
+
+    /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.
+    #[test]
+    fn a_key_setting_is_kept_in_one_spelling() {
+        let change = change(&Settings::default(), "agent.leave_key", Some("Ctrl+]")).unwrap();
+        assert_eq!(change.value, Some(Value::Text("ctrl+]".into())));
+    }
+
+    /// A value that does not read as a key is refused as typed, and says what a key looks like.
+    #[test]
+    fn a_value_that_is_not_a_key_is_refused() {
+        let refusal = change(&Settings::default(), "agent.leave_key", Some("banana")).unwrap_err();
+        match refusal {
+            Refusal::BadValue { key, reason } => {
+                assert_eq!(key, "agent.leave_key");
+                assert!(reason.contains("Ctrl or Alt"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

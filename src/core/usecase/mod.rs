@@ -206,8 +206,21 @@ pub enum Refusal {
     NothingToOpen,
     /// Nothing can reach an agent: herdr is not running and no `show`
     /// command is configured.
-    #[error("Reaching an agent needs herdr, or `show` under `[agent]` in config.toml")]
+    #[error(
+        "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+    )]
     NoShowCommand,
+    /// A hosted agent was started by another version of linear-tui, which
+    /// this one cannot show.
+    #[error(
+        "{0}'s agent runs on, but was started by another version of linear-tui: stop it and start it again to show it here"
+    )]
+    NotShowable(String),
+    /// This build has no embedded terminal to show a hosted agent in.
+    #[error(
+        "this build has no embedded terminal (install a release binary, or build with `--features agent-terminal`)"
+    )]
+    NoEmbeddedTerminal,
     /// No hand-off command is configured.
     #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
     NoHandoffCommand,

@@ -8,12 +8,16 @@
 //!   cursor, then calling the use case.
 //! - Presenters draw: [`ui`] renders a frame from `app`, with [`look`]
 //!   (glyphs and colours) and [`grouping`] (how a list is grouped).
+//! - [`layout`] shares the content area between the board and an agent's
+//!   pane; `app` and `ui` both read it.
 
 pub mod app;
 pub mod event;
 pub mod fuzzy;
 pub mod grouping;
 pub mod keys;
+pub mod layout;
 pub mod look;
 pub mod palette;
+pub mod pane_key;
 pub mod ui;
