@@ -1,13 +1,16 @@
 # A setting for which coding agent a hand-off starts
 
-Status: draft, awaiting approval. Issue: UPR-178 (under UPR-169).
+Status: approved 2026-12-04, then amended after a review against the code.
+The amendments are listed at the end and await confirmation. Issue: UPR-178
+(under UPR-169).
 
 ## Intent
 
 A hand-off (`g` `h`, or `linear-tui issue handoff`) starts a coding agent on an
 issue. Today the recipe scripts decide which agent, from an environment
 variable that defaults to `claude`. A person who uses another agent, or
-switches between two, edits a shell command in `config.toml`.
+switches between two, exports that variable in their shell or edits a shell
+command in `config.toml`.
 
 The agent should be a setting: one a person flips in the Settings screen or
 with `linear-tui config set`, with the common terminal coding agents built in.
@@ -21,7 +24,8 @@ This is for everyone who installs linear-tui, not for one setup.
   session.
 - The three shipped recipes follow the setting with no edit by the person.
 - An agent that is not built in can still be used.
-- A setup that sets nothing behaves exactly as it does today (Claude Code).
+- A setup that sets nothing behaves exactly as it does today: Claude Code, or
+  whatever `LINEAR_TUI_AGENT` the person already exports.
 
 ## Non-goals
 
@@ -89,18 +93,44 @@ later.
 
 `[agent] harness`, a choice. Label in the Settings screen: "Coding agent".
 
-Values: `claude` (default), `codex`, `gemini`, `pi`, `opencode`, `copilot`,
-`goose`, `qwen`, `droid`, `custom`.
+Values: `claude`, `codex`, `gemini`, `pi`, `opencode`, `copilot`, `goose`,
+`qwen`, `droid`, `custom`.
+
+**It has no default.** Unset, linear-tui passes nothing new and the recipes do
+what they do today. This is deliberate: linear-tui's variables override the
+ones a person exports, so a default of `claude` would silently switch a person
+who exports `LINEAR_TUI_AGENT=pi` back to Claude Code. The Settings screen
+shows the unset state as "not set (the recipe decides, Claude Code unless you
+changed it)".
+
+**Once set, the setting wins** over an exported `LINEAR_TUI_AGENT` and over
+one written into the `handoff` line. One rule, no mixing. To go back to the
+variable, unset the setting.
 
 `[workspaces."<path>"] harness` sets it for one repository and wins there, as
 `handoff` does.
 
 `[agent] harness_command`, text, used only when `harness = "custom"`: the
 command that starts the agent, such as `mytool --chat`. The prompt is added as
-its last argument. With `harness = "custom"` and no `harness_command`, a
-hand-off is refused and says which setting is missing. A value of `harness`
-that is not on the list fails the load of `config.toml`, naming the key, as
-every other choice does.
+its last argument.
+
+- It is **words separated by spaces, with no quoting.** A value holding a
+  quote, a backslash, or any of `` ; & | < > $ ` ( ) * ? [ ] { } ~ # ! `` is
+  refused when it is set and when `config.toml` is loaded, with a message
+  that says an argument with a space in it needs a wrapper script. Both
+  recipes can then run it the same way, and nothing in it is ever read as
+  shell.
+- With `harness = "custom"` and no `harness_command`, a hand-off is refused
+  and says which setting is missing.
+- With `harness_command` set and another `harness`, it is ignored. The
+  Settings screen's help for the row says so. (The settings machinery has no
+  way to hide a row by another row's value.)
+- It is set for all repositories only. A repository can choose `custom`, but
+  there is one custom command. (My call: one fewer setting until someone
+  needs two.)
+
+A value of `harness` that is not on the list fails the load of `config.toml`,
+the way every other choice does today.
 
 (The name `harness` is my call: `agent` is already the section, and "agent"
 alone could mean the running process. Say if you prefer another.)
@@ -125,27 +155,54 @@ the prompt.
 
 ### What a recipe is given
 
-The hand-off command gains two environment variables:
+When `harness` is set, the hand-off command gains two environment variables.
+When it is unset, it gains none.
 
-- `LINEAR_TUI_AGENT`: the command on PATH, such as `gemini`. The recipes
-  already read this name, so an old recipe keeps working for the agents whose
-  prompt is a bare argument.
 - `LINEAR_TUI_AGENT_COMMAND`: the command and the words before the prompt,
-  such as `gemini -i` or `goose run -s -t`. A recipe runs it with the prompt
-  as one more argument.
+  such as `gemini -i` or `goose run -s -t`; for `custom`, the
+  `harness_command`. A recipe runs it with the prompt as one more argument.
+- `LINEAR_TUI_AGENT`: the first word of the above, such as `gemini`. The
+  recipes already read this name.
 
-A `LINEAR_TUI_AGENT=...` written into a person's own `handoff` line still
-wins, as a shell assignment does today.
+A recipe uses `LINEAR_TUI_AGENT_COMMAND` when it is present and ignores
+`LINEAR_TUI_AGENT` then. Without it, the recipe does what it does today.
+
+**An older copy of a recipe** (people copy them; they are not built in) reads
+only `LINEAR_TUI_AGENT` and passes the prompt bare. That is right for
+`claude`, `codex`, `pi` and `droid`. For `gemini`, `opencode`, `copilot`,
+`goose`, `qwen` and most custom commands it starts the agent the wrong way,
+and linear-tui cannot detect it. The docs say: take the new recipes before
+choosing one of those.
+
+The `agents` command (the one that lists running agents for the row marks)
+gains one variable, always, whatever the setting:
+
+- `LINEAR_TUI_AGENT_COMMANDS`: the command of every built-in agent, and the
+  first word of `harness_command` when one is set, separated by spaces.
 
 ### The recipes
 
-`cmux.sh` and `host.sh` run `LINEAR_TUI_AGENT_COMMAND` followed by the prompt,
-and keep their check that the command is on PATH. With neither variable set
-(an older linear-tui) they do what they do today.
+`cmux.sh` and `host.sh` run `LINEAR_TUI_AGENT_COMMAND` followed by the prompt.
+Both split it on spaces with filename expansion off; `cmux.sh`, which builds a
+line of shell for the new terminal, quotes each word as it quotes the prompt.
+Their check that the command is on PATH tests the first word. With the
+variable absent (the setting unset, or an older linear-tui) they do what they
+do today.
 
-`cmux-agents.sh` marks rows by finding the agent's process. Several of these
-tools run under `node`, so a match on the process name alone misses them. It
-matches the agent's command in the process's arguments instead.
+`cmux-agents.sh` marks rows by finding an agent's process. It changes in two
+ways:
+
+- **It looks for every agent, not one.** It matches any command in
+  `LINEAR_TUI_AGENT_COMMANDS`. Otherwise flipping the setting would drop the
+  marks of agents already running, and with them the "this issue already has
+  an agent" check and the jump to an agent's terminal; and two repositories
+  set to different agents could never both be marked. Without the variable
+  (an older linear-tui) it looks for `LINEAR_TUI_AGENT` or `claude`, as today.
+- **It matches the base name of the process's first or second argument
+  only**, exactly. The first covers a native program, the second a script run
+  by `node` or `bun`. It never searches the whole argument list: the prompt
+  is in it, so an issue titled "try codex" would mark a Claude Code row, and
+  `pi` is inside half the words in English.
 
 Agents hosted by linear-tui itself (`host.sh`) need none of that: the host
 knows what it started, so rows are marked for every agent.
@@ -160,15 +217,23 @@ use an agent that is not built in.
 
 ## Testing
 
-- One test per rule of the changed use case (hand an issue off): the default,
-  a workspace's own value, `custom` with and without its command.
+- One test per rule of the changed use case (hand an issue off): unset, set, a
+  workspace's own value, `custom` with and without its command.
+- `harness_command`: each refused character is refused, at set and at load.
 - The table: every id on the setting's list has an entry and the reverse;
   every entry's words are plain words with no quoting needed.
 - The environment a hand-off is given, for an agent with words before the
   prompt and for one without.
+- The environment the `agents` command is given, with and without a custom
+  command.
 - The recipes, with a stub agent that records its arguments: the prompt
-  arrives as one argument after the right words, for `claude`, `gemini` and
-  `goose`.
+  arrives as one argument after the right words, for `claude`, `gemini`,
+  `goose` and a custom command; with no variable set and
+  `LINEAR_TUI_AGENT=pi` exported, `pi` is run (today's behaviour); with both,
+  the setting's command is run.
+- `cmux-agents.sh`'s matching, against recorded process listings: a native
+  agent, one under `node`, a prompt that names another agent (no match), and
+  two different agents at once.
 
 **Not tested by anything automated: the nine real agents.** The command forms
 come from documentation. Before release, each built-in agent should be handed
@@ -183,9 +248,38 @@ rows above are the least certain.
   until a release fixes the table.
 - **An agent that stops to ask for trust** waits unseen when it is hosted with
   no pane open. The pane (UPR-173) is what makes that workable.
+- **An older recipe with a newer setting** starts five of the nine agents the
+  wrong way, with no warning (see "What a recipe is given").
+- **Taking an agent off the list later** fails the load of `config.toml` for
+  whoever chose it. An entry, once shipped, is removed only with a release
+  note.
+- **A wrapper program with the agent's name as its second argument** (for
+  example `env claude`) is not matched by `cmux-agents.sh`. Hosted agents are
+  not affected.
 
 ## Left to the builder
 
 - Where the table sits among the core's modules, and its type.
 - How `cmux-agents.sh` reads a process's arguments on macOS and Linux.
 - The wording of the refusal and of the Settings screen's help.
+
+## Amended after review (2026-12-04)
+
+A review against the code found four defects in the approved draft. What
+changed:
+
+1. **No default, and the setting wins once set.** The draft defaulted to
+   `claude` and said a variable in the `handoff` line "still wins". Both were
+   wrong: linear-tui's variables override an exported one, so the default
+   would have switched people who export `LINEAR_TUI_AGENT`; and a recipe
+   running the new variable would have ignored the old one.
+2. **The row script looks for every agent.** The draft passed the setting to
+   the hand-off only. The `agents` command never saw it.
+3. **Rows match the first or second argument, not the whole list.** The
+   prompt is in the argument list.
+4. **`harness_command` is plain words.** The two recipes start a command in
+   different ways, and a quoted argument would have behaved differently in
+   each.
+
+Also stated: older recipe copies, `harness_command` with another `harness`,
+one custom command for all repositories.
