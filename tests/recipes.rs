@@ -257,6 +257,7 @@ for_each_recipe!(
     the_command_wins_over_the_name,
     a_command_is_never_read_as_shell,
     a_missing_agent_is_named,
+    an_agent_that_starts_with_a_dash_is_refused,
 );
 
 fn with_nothing_set_claude_is_run_with_the_prompt(recipe: Recipe, name: &str) {
@@ -318,6 +319,29 @@ fn a_missing_agent_is_named(recipe: Recipe, name: &str) {
     assert!(!lab.worktree().exists(), "a worktree was left");
 }
 
+fn an_agent_that_starts_with_a_dash_is_refused(recipe: Recipe, name: &str) {
+    // `command -v -v` succeeds, so the word must be refused before the PATH
+    // check, whichever variable it comes from.
+    for (i, extra) in [
+        ("LINEAR_TUI_AGENT_COMMAND", "-v x"),
+        ("LINEAR_TUI_AGENT", "-v"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lab = Lab::new(&format!("{name}-{i}"));
+        let ran = lab.run(recipe, &[extra]);
+        assert!(!ran.success, "{extra:?} was accepted");
+        assert!(
+            ran.stderr.contains("not an agent: -v"),
+            "{extra:?}: {}",
+            ran.stderr
+        );
+        assert!(!lab.worktree().exists(), "a worktree was left");
+        assert!(ran.argv.is_empty(), "the agent ran: {:?}", ran.argv);
+    }
+}
+
 #[test]
 fn cmux_the_named_profile_variable_reaches_the_new_terminal() {
     let lab = Lab::new("cmux-named-profile");
@@ -353,6 +377,7 @@ fn cmux_a_profile_variable_with_a_bad_name_is_refused() {
     let lab = Lab::new("cmux-bad-profile");
     let ran = lab.run(Recipe::Cmux, &[("LINEAR_TUI_AGENT_PROFILE_VAR", "X;rm")]);
     assert!(!ran.success);
+    assert!(ran.stderr.contains("not a variable name"), "{}", ran.stderr);
     assert!(!lab.worktree().exists(), "a worktree was left");
 }
 
@@ -562,6 +587,25 @@ mod cmux_agents {
         ];
         let got = lab.agents(&terms, ALL);
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn an_exported_agent_outside_the_list_is_found_with_the_built_ins() {
+        // linear-tui always sets the list, so an agent only exported as
+        // LINEAR_TUI_AGENT must be looked for as well.
+        let lab = Lab::new("agents-exported");
+        let terms = [
+            Term("aider x", "feat/eng-26-x"),
+            Term("claude y", "feat/eng-27-x"),
+        ];
+        let got = lab.agents(
+            &terms,
+            &[
+                ("LINEAR_TUI_AGENT_COMMANDS", ALL_COMMANDS),
+                ("LINEAR_TUI_AGENT", "aider"),
+            ],
+        );
+        assert_eq!(got, [found("ENG-26", "aider"), found("ENG-27", "claude")]);
     }
 
     #[test]
