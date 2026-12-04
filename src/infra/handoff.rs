@@ -528,7 +528,10 @@ mod tests {
         if make {
             fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))));
+        let agent = start(
+            &["claude"],
+            Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))),
+        );
         let launch = Launch {
             command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
             ..agent_launch(Some(agent))
@@ -551,7 +554,10 @@ mod tests {
         // working directory, so the agent would not find the same folder.
         let (dir, text) = refused_folder("profile-relative", "profile", true).await;
         assert!(text.contains("profile"), "{text}");
-        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
         nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -560,7 +566,10 @@ mod tests {
     async fn a_relative_profile_folder_that_exists_here_is_refused() {
         // `src` exists beside Cargo.toml, where tests run.
         let (dir, text) = refused_folder("profile-relative-here", "src", false).await;
-        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
         nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -569,7 +578,10 @@ mod tests {
     async fn a_bare_tilde_profile_folder_is_refused() {
         let (dir, text) = refused_folder("profile-tilde", "~", false).await;
         assert!(text.contains('~'), "{text}");
-        assert!(text.contains("must be a full path or start with ~/"), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
         nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);
     }

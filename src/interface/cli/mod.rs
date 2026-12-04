@@ -102,8 +102,9 @@ pub trait Host {
     fn handoff_command(&self, cwd: &Path) -> Option<String>;
 
     /// The coding agent chosen for `cwd`, as the hand-off takes it: the
-    /// agent, the words of a custom one, and the profile folder.
-    fn chosen_agent(&self, cwd: &Path) -> ChosenAgent;
+    /// agent, the words of a custom one, and the profile folder. A config
+    /// file that cannot be read is an error.
+    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent>;
 
     /// The coding agents known to work on issues: herdr's, inside herdr,
     /// and the running agents hosted by linear-tui in the acting workspace.

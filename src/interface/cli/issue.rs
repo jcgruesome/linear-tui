@@ -34,7 +34,7 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         "handoff" => {
             let cwd = std::env::current_dir()?;
             let command = host.handoff_command(&cwd);
-            let chosen = host.chosen_agent(&cwd);
+            let chosen = host.chosen_agent(&cwd)?;
             handoff(&linear, rest, command, chosen, host.agents().await?).await?
         }
         other => bail!("unknown command: issue {other}"),

@@ -93,14 +93,15 @@ impl Host for Infra {
             .map(String::from)
     }
 
-    fn chosen_agent(&self, cwd: &Path) -> ChosenAgent {
-        let config = Config::load().expect("a config file that cannot be read failed `linear()`");
+    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent> {
+        // The file can be broken between this load and the one in `linear()`.
+        let config = Config::load()?;
         let workspace = snapshot::workspace_of(cwd);
-        (
+        Ok((
             config.harness(&workspace, cwd).map(String::from),
             config.harness_command().map(String::from),
             config.harness_profile(&workspace, cwd),
-        )
+        ))
     }
 
     fn settings(&self) -> Result<Settings> {
