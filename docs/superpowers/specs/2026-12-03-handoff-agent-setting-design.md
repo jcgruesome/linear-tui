@@ -24,6 +24,9 @@ This is for everyone who installs linear-tui, not for one setup.
   session.
 - The three shipped recipes follow the setting with no edit by the person.
 - An agent that is not built in can still be used.
+- A repository can start its agent under its own profile folder, so a person
+  with one account per client gets the right account from the repository they
+  are in, with no wrapper script and no shell alias.
 - A setup that sets nothing behaves exactly as it does today: Claude Code, or
   whatever `LINEAR_TUI_AGENT` the person already exports.
 
@@ -32,8 +35,9 @@ This is for everyone who installs linear-tui, not for one setup.
 - Choosing the agent at each hand-off. (Decided: a setting to flip.)
 - linear-tui starting the agent itself, with no recipe. That is the built-in
   hand-off of UPR-169; this design gives it the table it will need.
-- Per-agent profile directories (`CLAUDE_CONFIG_DIR` and its like). The
-  variables are listed in the docs; the recipes keep what they do today.
+- Named profiles (a list of accounts to pick from). A profile is a folder,
+  chosen per repository.
+- Creating a profile folder, or signing in to it.
 - Installing an agent, or checking that a person is signed in to it.
 
 ## Anti-goals
@@ -135,23 +139,55 @@ the way every other choice does today.
 (The name `harness` is my call: `agent` is already the section, and "agent"
 alone could mean the running process. Say if you prefer another.)
 
+### The profile folder
+
+Some people keep one agent account per client, each in its own folder, and
+start the agent through an alias such as
+`CLAUDE_CONFIG_DIR=~/.claude-acme claude`. An alias cannot be a
+`harness_command`: it exists only in an interactive shell. And the agent is
+still Claude Code; only the folder differs. So the folder is its own setting.
+
+`harness_profile`, text, a folder. Label: "Profile folder". It may start with
+`~/`. It can be set under `[agent]` for all repositories and under
+`[workspaces."<path>"]` for one, which wins there. The usual use is one line
+per client repository.
+
+linear-tui gives the folder to the chosen agent in that agent's own variable
+(the table below). Rules:
+
+- **It needs `harness` to be set.** Unset, the recipe chooses the agent and
+  linear-tui cannot know which variable to use. A hand-off is refused and
+  names the setting.
+- **The folder must exist.** If it does not, a hand-off is refused, naming
+  the path. A misspelt path would otherwise start the agent in a new, empty
+  profile, signed in to nothing, which looks like a broken agent.
+- **An agent with no profile variable refuses.** Droid has none that the
+  research found, and a custom command's is unknown. A hand-off with a
+  profile set for one of those is refused and says so. (For a custom command
+  the way through is a wrapper script that sets the variable itself.)
+- **Once set, it wins** over the same variable exported in the shell. Unset,
+  an exported variable reaches the agent as it does today.
+- The value is passed as written, after `~/` is expanded. What the agent
+  puts in the folder is the agent's business: Gemini CLI, for one, makes a
+  `.gemini` folder inside it. The docs say so per agent.
+
 ### The table
 
 In the core, one entry per built-in agent: its id, its name as its maker
-writes it, the command on PATH, and the words that go between the command and
-the prompt.
+writes it, the command on PATH, the words that go between the command and the
+prompt, and the variable that names its profile folder.
 
-| id | name | command | words before the prompt |
-|---|---|---|---|
-| `claude` | Claude Code | `claude` | |
-| `codex` | Codex | `codex` | |
-| `gemini` | Gemini CLI | `gemini` | `-i` |
-| `pi` | pi | `pi` | |
-| `opencode` | OpenCode | `opencode` | `--prompt` |
-| `copilot` | GitHub Copilot CLI | `copilot` | `-i` |
-| `goose` | Goose | `goose` | `run -s -t` |
-| `qwen` | Qwen Code | `qwen` | `-i` |
-| `droid` | Droid | `droid` | |
+| id | name | command | words before the prompt | profile variable |
+|---|---|---|---|---|
+| `claude` | Claude Code | `claude` | | `CLAUDE_CONFIG_DIR` |
+| `codex` | Codex | `codex` | | `CODEX_HOME` (medium: used in the docs, not defined there) |
+| `gemini` | Gemini CLI | `gemini` | `-i` | `GEMINI_CLI_HOME` |
+| `pi` | pi | `pi` | | `PI_CODING_AGENT_DIR` |
+| `opencode` | OpenCode | `opencode` | `--prompt` | `OPENCODE_CONFIG_DIR` (medium: v1 docs only) |
+| `copilot` | GitHub Copilot CLI | `copilot` | `-i` | `COPILOT_HOME` |
+| `goose` | Goose | `goose` | `run -s -t` | `GOOSE_PATH_ROOT` |
+| `qwen` | Qwen Code | `qwen` | `-i` | `QWEN_HOME` (medium: source only) |
+| `droid` | Droid | `droid` | | none found |
 
 ### What a recipe is given
 
@@ -163,6 +199,14 @@ When it is unset, it gains none.
   `harness_command`. A recipe runs it with the prompt as one more argument.
 - `LINEAR_TUI_AGENT`: the first word of the above, such as `gemini`. The
   recipes already read this name.
+
+When `harness_profile` applies, two more:
+
+- the agent's own variable, such as `CLAUDE_CONFIG_DIR`, holding the folder's
+  full path;
+- `LINEAR_TUI_AGENT_PROFILE_VAR`: that variable's name. A recipe that opens a
+  new terminal needs it, because a new terminal does not inherit the
+  hand-off's environment and the recipe must carry the variable across.
 
 A recipe uses `LINEAR_TUI_AGENT_COMMAND` when it is present and ignores
 `LINEAR_TUI_AGENT` then. Without it, the recipe does what it does today.
@@ -185,7 +229,13 @@ gains one variable, always, whatever the setting:
 `cmux.sh` and `host.sh` run `LINEAR_TUI_AGENT_COMMAND` followed by the prompt.
 Both split it on spaces with filename expansion off; `cmux.sh`, which builds a
 line of shell for the new terminal, quotes each word as it quotes the prompt.
-Their check that the command is on PATH tests the first word. With the
+Their check that the command is on PATH tests the first word.
+
+`cmux.sh` today carries `CLAUDE_CONFIG_DIR` into the new terminal when it is
+set. It now carries the variable named by `LINEAR_TUI_AGENT_PROFILE_VAR`
+instead, and still carries `CLAUDE_CONFIG_DIR` when that name is absent.
+`host.sh` needs no change for this: the host and the agent inherit the
+hand-off's environment. With the
 variable absent (the setting unset, or an older linear-tui) they do what they
 do today.
 
@@ -219,6 +269,12 @@ use an agent that is not built in.
 
 - One test per rule of the changed use case (hand an issue off): unset, set, a
   workspace's own value, `custom` with and without its command.
+- The profile folder, one test per rule: the variable and its name are given
+  for an agent that has one; a repository's folder wins; refused with no
+  `harness`, with a folder that does not exist, with Droid, with `custom`;
+  `~/` is expanded.
+- `cmux.sh` with a stub agent that records its environment: the named
+  variable reaches the agent in the new terminal, for `claude` and `codex`.
 - `harness_command`: each refused character is refused, at set and at load.
 - The table: every id on the setting's list has an entry and the reverse;
   every entry's words are plain words with no quoting needed.
@@ -248,6 +304,13 @@ rows above are the least certain.
   until a release fixes the table.
 - **An agent that stops to ask for trust** waits unseen when it is hosted with
   no pane open. The pane (UPR-173) is what makes that workable.
+- **A wrong profile variable** starts the agent under the person's default
+  account, in a client's repository, with nothing on screen to say so. That
+  is the costly mistake here. Codex, OpenCode and Qwen Code are the uncertain
+  rows; each needs a person to check it before release, and the docs mark
+  them until then.
+- **An older copy of `cmux.sh`** carries only `CLAUDE_CONFIG_DIR`, so a
+  profile for any other agent is dropped silently in a cmux terminal.
 - **An older recipe with a newer setting** starts five of the nine agents the
   wrong way, with no warning (see "What a recipe is given").
 - **Taking an agent off the list later** fails the load of `config.toml` for
@@ -283,3 +346,10 @@ changed:
 
 Also stated: older recipe copies, `harness_command` with another `harness`,
 one custom command for all repositories.
+
+## Added 2026-12-04: the profile folder
+
+The person keeps one Claude Code folder per client, each started by its own
+shell alias, and needs a hand-off to use the right one. Added
+`harness_profile`, per repository, mapped to each agent's own variable. The
+draft had this as a non-goal.
