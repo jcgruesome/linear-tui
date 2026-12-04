@@ -24,17 +24,25 @@
 #   - The prompt reaches the agent as its first argument, read from
 #     LINEAR_TUI_PROMPT_FILE before this script returns, so the file is not
 #     copied.
-#   - CLAUDE_CONFIG_DIR needs no handling here: the host and the agent
-#     inherit this script's environment, so it reaches the agent when set.
+#   - A profile folder variable (CLAUDE_CONFIG_DIR or the one named by
+#     LINEAR_TUI_AGENT_PROFILE_VAR) needs no handling here: the host and the
+#     agent inherit this script's environment, so it reaches the agent.
 #
 # Reads (set by linear-tui):
 #   LINEAR_TUI_ISSUE        issue identifier, e.g. ENG-42
 #   LINEAR_TUI_BRANCH       branch to create (required)
 #   LINEAR_TUI_PROMPT_FILE  the prompt
 #   LINEAR_TUI_WORKSPACE    the repository's path
+#   LINEAR_TUI_AGENT_COMMAND  the agent's command and the words before the
+#                           prompt, e.g. `goose run -s -t`; set when the
+#                           `harness` setting is; the prompt is added last
+#   LINEAR_TUI_AGENT        the first word of that, e.g. goose
 # Reads (yours):
-#   LINEAR_TUI_AGENT        agent command on PATH (default: claude)
-#   CLAUDE_CONFIG_DIR       reaches the agent when set
+#   LINEAR_TUI_AGENT        agent on PATH, when the command is not given
+#                           (default: claude)
+#   CLAUDE_CONFIG_DIR       reaches the agent when set; so does the folder
+#                           of a `harness_profile`, whose variable the host
+#                           and the agent inherit
 #
 # Point `handoff` at it in linear-tui's config.toml:
 #
@@ -54,7 +62,18 @@ fail() {
   exit 1
 }
 
-agent="${LINEAR_TUI_AGENT:-claude}"
+# The agent is the words of LINEAR_TUI_AGENT_COMMAND when linear-tui gives it
+# (split on blanks, never read as shell), else the one word LINEAR_TUI_AGENT.
+if [ -n "${LINEAR_TUI_AGENT_COMMAND:-}" ]; then
+  set -f
+  # shellcheck disable=SC2086 # splitting on blanks is the point
+  set -- $LINEAR_TUI_AGENT_COMMAND
+  set +f
+  [ $# -gt 0 ] || fail "LINEAR_TUI_AGENT_COMMAND has no words"
+else
+  set -- "${LINEAR_TUI_AGENT:-claude}"
+fi
+agent="$1"
 command -v linear-tui >/dev/null 2>&1 || fail "linear-tui is not on PATH"
 command -v "$agent" >/dev/null 2>&1 || fail "$agent is not on PATH"
 [ -n "${LINEAR_TUI_BRANCH:-}" ] || fail "LINEAR_TUI_BRANCH is empty"
@@ -100,7 +119,7 @@ prompt="$(cat "$LINEAR_TUI_PROMPT_FILE")" || {
 # (a shell runs a trap only after the foreground command returns). Ignore
 # signals here and decide from its exit status alone.
 trap '' INT TERM HUP
-out="$(linear-tui agent start "$LINEAR_TUI_ISSUE" --cwd "$path" -- "$agent" "$prompt" 2>&1)" || {
+out="$(linear-tui agent start "$LINEAR_TUI_ISSUE" --cwd "$path" -- "$@" "$prompt" 2>&1)" || {
   undo
   trap - INT TERM HUP
   fail "linear-tui could not start the agent: $out"
