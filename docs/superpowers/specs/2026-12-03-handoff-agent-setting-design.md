@@ -121,7 +121,9 @@ its last argument.
 - It is **words separated by spaces, with no quoting.** A value holding a
   quote, a backslash, or any of `` ; & | < > $ ` ( ) * ? [ ] { } ~ # ! `` is
   refused when it is set and when `config.toml` is loaded, with a message
-  that says an argument with a space in it needs a wrapper script. Both
+  that says an argument with a space in it needs a wrapper script. So is a
+  command whose first word starts with `-`, which a recipe's `command -v`
+  would read as an option; both recipes refuse such an agent word as well. Both
   recipes can then run it the same way, and nothing in it is ever read as
   shell.
 - With `harness = "custom"` and no `harness_command`, a hand-off is refused
@@ -158,6 +160,9 @@ linear-tui gives the folder to the chosen agent in that agent's own variable
 - **It needs `harness` to be set.** Unset, the recipe chooses the agent and
   linear-tui cannot know which variable to use. A hand-off is refused and
   names the setting.
+- **The folder must be a full path or start with `~/`.** A relative one is
+  refused, naming it, because the recipe runs in the checkout and not where
+  linear-tui does, so it could name another folder there.
 - **The folder must exist.** If it does not, a hand-off is refused, naming
   the path. A misspelt path would otherwise start the agent in a new, empty
   profile, signed in to nothing, which looks like a broken agent.
@@ -288,7 +293,9 @@ use an agent that is not built in.
   arrives as one argument after the right words, for `claude`, `gemini`,
   `goose` and a custom command; with no variable set and
   `LINEAR_TUI_AGENT=pi` exported, `pi` is run (today's behaviour); with both,
-  the setting's command is run.
+  the setting's command is run. The row script also looks for an exported
+  `LINEAR_TUI_AGENT` beside the list, since the list is always set and an
+  agent outside the nine would otherwise lose its mark.
 - `cmux-agents.sh`'s matching, against recorded process listings: a native
   agent, one under `node`, a prompt that names another agent (no match), and
   two different agents at once.
