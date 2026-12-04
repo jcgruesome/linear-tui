@@ -1080,8 +1080,11 @@ mod tests {
     /// The agent's terminal takes the pane's size.
     #[tokio::test(flavor = "current_thread")]
     async fn the_agent_takes_the_panes_size() {
-        let host = start("pane-e", "sleep 0.3; stty size; cat");
+        // The stub waits for a line, so it asks for its size only after the
+        // attach, however slow the machine.
+        let host = start("pane-e", "read x; stty size; cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
+        pane.pane.send(enter());
         until(&mut pane, "the size", |_, text| text.contains("24 80")).await;
     }
 
@@ -1158,11 +1161,14 @@ mod tests {
     /// A frame drawn inside a hold is shown only when the hold ends.
     #[tokio::test(flavor = "current_thread")]
     async fn a_held_frame_is_not_shown_until_it_ends() {
+        // The stub waits for a line, so the hold starts only once the pane
+        // is attached, however slow the machine.
         let host = start(
             "pane-k",
-            "sleep 0.3; printf '\\033[?2026hfirst'; sleep 0.05; printf 'second\\033[?2026l'; cat",
+            "read x; printf '\\033[?2026hfirst'; sleep 0.05; printf 'second\\033[?2026l'; cat",
         );
         let mut pane = opened(&host.state_dir(), 80, 24).await;
+        pane.pane.send(enter());
         until(&mut pane, "second", |_, text| text.contains("second")).await;
         for screen in screens(&pane.events) {
             let text = text(screen);

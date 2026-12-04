@@ -414,8 +414,10 @@ impl Host {
     async fn run(mut self) -> Result<()> {
         loop {
             let wake = self.next_wake(Instant::now());
-            // The only await in the loop. Every handler below is a plain
-            // function, so each event is handled whole in one turn: a chunk
+            // The loop awaits in two places only: here, for the next event,
+            // and at the `yield_now` below, once that event is handled.
+            // Every handler between them is a plain function, so each event
+            // is handled whole, with no await inside it: a chunk
             // of output reaches the terminal and every client's queue
             // together, and an attach, deferred or not, takes its snapshot
             // and registers its queue with no chunk falling between them.

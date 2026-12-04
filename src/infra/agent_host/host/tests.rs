@@ -280,8 +280,20 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         .await
         .unwrap();
     stalled.send(&Frame::Input(b"\n".to_vec())).await.unwrap();
-    // Not read until the agent has printed it all: the host's queue for this
-    // client fills and it is dropped. Meanwhile the host still answers.
+    // Read only until the agent's output has begun, then no more until it
+    // has printed it all: the host's queue for this client fills and it is
+    // dropped. Meanwhile the host still answers.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let frame = tokio::time::timeout(left, stalled.next())
+            .await
+            .unwrap_or_else(|_| panic!("the agent's output did not begin within {PATIENCE:?}"))
+            .unwrap();
+        if matches!(&frame, Frame::Output(bytes) if bytes.contains(&b'y')) {
+            break;
+        }
+    }
     client::ask(&host.socket, PATIENCE).await.unwrap();
     appears(&host.scratch, "printed").await;
     // The stalled client's stream ends once it reads what was already sent.
@@ -311,7 +323,14 @@ async fn a_client_that_keeps_reading_is_not_dropped_by_a_fast_agent() {
     let started = Instant::now();
     let mut frames = 0;
     while started.elapsed() < Duration::from_secs(1) {
-        if let Err(error) = reading.next().await {
+        let read = tokio::time::timeout(PATIENCE, reading.next())
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "no frame of the agent's output came within {PATIENCE:?}, after {frames} frames"
+                )
+            });
+        if let Err(error) = read {
             panic!(
                 "the client was dropped after {frames} frames, at {:?}: {error:#}",
                 started.elapsed()
@@ -516,7 +535,10 @@ async fn stopping_ends_the_agents_children_too() {
 async fn a_stop_ends_children_that_ignore_the_hang_up() {
     let host = start(
         "host-stubborn",
-        "(trap '' HUP; sleep 300) & echo $! > pidfile; wait",
+        // HUP is ignored before the fork, so the child holds it from its
+        // first instant; the agent takes the default back after it, and
+        // still dies on the hang-up.
+        "trap '' HUP; sleep 300 & trap - HUP; echo $! > pidfile; wait",
     );
     let pid = written_pid(&host.scratch).await;
     client::stop(&host.socket, PATIENCE).await.unwrap();
@@ -528,7 +550,9 @@ async fn a_stop_ends_children_that_ignore_the_hang_up() {
 async fn a_stop_after_the_exit_ends_what_the_agent_left() {
     let host = start(
         "host-leftover",
-        "(trap '' HUP; sleep 300) & echo $! > pidfile",
+        // HUP is ignored before the fork, so the child holds it from its
+        // first instant: the agent's exit hangs up its group at once.
+        "trap '' HUP; sleep 300 & echo $! > pidfile",
     );
     let pid = written_pid(&host.scratch).await;
     ask_until(&host.socket, "the exit", |h| h.status == AgentStatus::Done).await;
