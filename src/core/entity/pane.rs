@@ -167,9 +167,9 @@ impl PaneKey {
                 "`{text}` quits linear-tui, so it would quit on the press meant to go back to the agent"
             ));
         }
-        if ctrl && matches!(code, PaneKeyCode::Char('m' | 'i' | '[')) {
+        if key.is_lost_in_a_plain_terminal() {
             return Err(format!(
-                "`{text}` cannot leave: a terminal without the Kitty keyboard protocol sends ctrl+m, ctrl+i and ctrl+[ as Enter, Tab and Esc, which the agent could then never be sent"
+                "`{text}` cannot leave: a terminal without the Kitty keyboard protocol cannot send this key, so it could never leave the pane"
             ));
         }
         if !ctrl && !alt && !matches!(code, PaneKeyCode::F(_)) {
@@ -178,6 +178,34 @@ impl PaneKey {
             ));
         }
         Ok(key)
+    }
+
+    /// Whether a terminal without the Kitty keyboard protocol cannot send this
+    /// key as itself, so a leave key of it would never match.
+    ///
+    /// crossterm 0.29 reads one byte per key there: 0x00 is `Ctrl+Space`, 0x09
+    /// `Tab`, 0x0D `Enter`, 0x1B `Esc`, 0x7F `Backspace`, 0x1C to 0x1F
+    /// `Ctrl+4` to `Ctrl+7`, and the rest of 0x01 to 0x1A `Ctrl+A` to `Ctrl+Z`.
+    /// So the keys that share a byte with another are the other key. With Alt
+    /// the terminal sends ESC and then the byte, which crossterm reads as that
+    /// key with Alt, except that ESC ESC is `Esc` without Alt and ESC `[`
+    /// opens an escape sequence. Shift is not seen on these.
+    fn is_lost_in_a_plain_terminal(&self) -> bool {
+        let shares_a_byte = match self.code {
+            PaneKeyCode::Enter
+            | PaneKeyCode::Tab
+            | PaneKeyCode::Escape
+            | PaneKeyCode::Backspace => true,
+            // m, i, [ are 0x0D, 0x09, 0x1B; 2 and @ are 0x00; 3 is 0x1B; 8
+            // and ? are 0x7F; / is 0x1F, read as Ctrl+7, which only `ctrl+_`
+            // is aliased to.
+            PaneKeyCode::Char(c) => {
+                matches!(c, 'm' | 'i' | '[' | '2' | '@' | '3' | '8' | '?' | '/')
+            }
+            _ => false,
+        };
+        (self.ctrl && shares_a_byte)
+            || (self.alt && matches!(self.code, PaneKeyCode::Escape | PaneKeyCode::Char('[')))
     }
 
     /// The key a name stands for: a listed name, `f1` to `f12`, or one
@@ -423,16 +451,67 @@ mod tests {
         assert!(PaneKey::leave_key("alt+c").is_ok());
     }
 
-    /// A terminal without the Kitty keyboard protocol sends Ctrl+M, Ctrl+I
-    /// and Ctrl+[ as Enter, Tab and Esc, so as leave keys those three could
-    /// never again be sent to the agent.
+    /// A terminal without the Kitty keyboard protocol sends one byte for these
+    /// keys, and crossterm reports it as another key (`Ctrl+M` is 0x0D, which is
+    /// `Enter`), so the leave key would never match. Alt adds an ESC before the
+    /// byte, which crossterm folds into the same other key with Alt.
     #[test]
-    fn keys_a_plain_terminal_sends_as_enter_tab_and_esc_cannot_leave() {
-        for text in ["ctrl+m", "ctrl+i", "ctrl+[", "ctrl+alt+m", "ctrl+shift+i"] {
+    fn a_key_a_plain_terminal_cannot_send_cannot_leave() {
+        for text in [
+            "ctrl+m",
+            "ctrl+i",
+            "ctrl+[",
+            "ctrl+enter",
+            "ctrl+tab",
+            "ctrl+esc",
+            "ctrl+backspace",
+            "ctrl+2",
+            "ctrl+@",
+            "ctrl+3",
+            "ctrl+8",
+            "ctrl+?",
+            "ctrl+/",
+            "Ctrl+M",
+            "ctrl+alt+m",
+            "ctrl+shift+i",
+            "ctrl+alt+[",
+            "ctrl+alt+enter",
+            "ctrl+alt+2",
+            "alt+esc",
+            "alt+[",
+        ] {
             let refusal = PaneKey::leave_key(text).unwrap_err();
-            assert!(refusal.contains("Enter, Tab and Esc"), "{text}: {refusal}");
+            assert!(
+                refusal.contains("Kitty keyboard protocol"),
+                "{text}: {refusal}"
+            );
         }
-        for text in ["alt+m", "alt+i", "alt+["] {
+    }
+
+    /// These reach linear-tui as themselves from a terminal without the Kitty
+    /// protocol: 0x1C to 0x1F as Ctrl+4 to Ctrl+7 (and Ctrl+\, Ctrl+], read as
+    /// them), 0x00 as Ctrl+Space, 0x0A as Ctrl+J, and ESC with a byte as Alt.
+    #[test]
+    fn a_key_a_plain_terminal_can_send_still_leaves() {
+        for text in [
+            "ctrl+\\",
+            "ctrl+]",
+            "ctrl+^",
+            "ctrl+_",
+            "ctrl+4",
+            "ctrl+7",
+            "alt+x",
+            "f12",
+            "ctrl+space",
+            "ctrl+j",
+            "ctrl+h",
+            "alt+m",
+            "alt+i",
+            "alt+enter",
+            "alt+tab",
+            "alt+backspace",
+            "ctrl+alt+h",
+        ] {
             assert!(PaneKey::leave_key(text).is_ok(), "{text}");
         }
     }
