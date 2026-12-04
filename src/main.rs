@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use crossterm::{
     event::{
-        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -161,6 +161,10 @@ async fn run(args: Vec<String>) -> Result<()> {
     );
     let workspace = origin.workspace.clone();
     let mut runtime = Runtime::new(app, client, config_path.clone(), origin.clone(), recorder);
+    // The agents linear-tui hosts, for the terminal and for `--headless`,
+    // inside herdr and out.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    runtime.watch_hosts(snapshot::state_dir()?);
 
     // Agents drive this instance through the control channel.
     let endpoint = match control_file {
@@ -275,6 +279,7 @@ fn new_app(
     let mut app = App::new(config);
     // Inside herdr, the actions that hand work to its plugin are offered.
     app.herdr = herdr::available();
+    app.panes = infra::agent_host::PANES;
     // The directory's own team and commands, now that it is known.
     app.directory = Some(app::Directory {
         workspace: origin.workspace.clone(),
@@ -398,7 +403,14 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        // A paste comes as one event, not as key presses: an agent's pane
+        // takes it as one paste, and the board never runs it as bindings.
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
 
         // Linear binds actions to Ctrl+punctuation (copy ID, copy branch name)
         // and to Ctrl+M, none of which a legacy terminal can distinguish. The
@@ -415,19 +427,32 @@ impl TerminalGuard {
         Ok(Self { enhanced_keys })
     }
 
-    /// Hand the terminal back as it was, for a program of the user's.
+    /// Hand the terminal back as it was, for a program of the user's, or
+    /// for the shell on the way out (dropped, on a quit, an error or a
+    /// panic). Bracketed paste is turned off with the mouse: a terminal left
+    /// in it wraps everything pasted into the shell in its markers.
     fn suspend(&self) {
         if self.enhanced_keys {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         }
-        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = disable_raw_mode();
     }
 
     /// Take the terminal again after [`Self::suspend`].
     fn resume(&self) -> Result<()> {
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         if self.enhanced_keys {
             execute!(
                 io::stdout(),

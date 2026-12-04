@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::core::entity::{AgentLink, AgentStatus, Hosted, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase::settings::Change;
 use crate::core::usecase::{Request, agent};
@@ -153,6 +153,8 @@ fn herdr_agents() -> Vec<AgentLink> {
 
 /// The hosted agents still running in `organization`, as any agent is seen.
 /// A build without the feature hosts none.
+///
+/// Covers: agent::hosted_rows
 async fn running_hosted(organization: Option<String>) -> Result<Vec<AgentLink>> {
     #[cfg(all(unix, feature = "agent-terminal"))]
     let hosted = {
@@ -163,17 +165,7 @@ async fn running_hosted(organization: Option<String>) -> Result<Vec<AgentLink>> 
     };
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     let hosted: Vec<Hosted> = Vec::new();
-    Ok(running_links(&hosted, organization.as_deref()))
-}
-
-/// The hosted agents that count as working on an issue in `organization`:
-/// those of that workspace that have not exited.
-fn running_links(hosted: &[Hosted], organization: Option<&str>) -> Vec<AgentLink> {
-    hosted
-        .iter()
-        .filter(|h| h.organization.as_deref() == organization && h.status != AgentStatus::Done)
-        .map(Hosted::link)
-        .collect()
+    Ok(agent::hosted_rows(&hosted, organization.as_deref()).links)
 }
 
 /// Linear, through the client the TUI uses and its request code.
@@ -399,37 +391,5 @@ fn format_duration(seconds: i64) -> String {
         s if s >= 3600 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
         s if s >= 60 => format!("{}m", s / 60),
         s => format!("{s}s"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hosted(identifier: &str, organization: &str, status: AgentStatus) -> Hosted {
-        Hosted {
-            identifier: identifier.into(),
-            organization: Some(organization.into()),
-            command: vec!["claude".into()],
-            cwd: PathBuf::from("/w"),
-            status,
-            title: String::new(),
-            showable: true,
-        }
-    }
-
-    /// A hosted agent counts as working on its issue only in the workspace
-    /// that started it, and only until it exits.
-    #[test]
-    fn only_running_agents_of_this_workspace_count() {
-        let all = [
-            hosted("ENG-1", "org-1", AgentStatus::Working),
-            hosted("ENG-2", "org-1", AgentStatus::Done),
-            hosted("ENG-3", "org-2", AgentStatus::Idle),
-        ];
-        let links = running_links(&all, Some("org-1"));
-        let issues: Vec<_> = links.iter().map(|l| l.issue.as_deref()).collect();
-        assert_eq!(issues, [Some("ENG-1")]);
-        assert_eq!(links[0].source, crate::core::entity::AgentSource::Host);
     }
 }

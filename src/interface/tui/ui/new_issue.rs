@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 
 use crate::config::Theme;
@@ -11,14 +11,14 @@ use crate::interface::tui::app::{App, FormField};
 use crate::interface::tui::look::PriorityLook;
 
 /// Draw the modal issue-creation form.
-pub fn draw(f: &mut Frame, app: &App) {
-    let Some(form) = &app.view.new_issue else {
+pub fn draw(f: &mut Frame, app: &mut App) {
+    if app.view.new_issue.is_none() {
         return;
-    };
-    let th = &app.theme;
-
+    }
     let area = centered(70, 16, f.area());
-    f.render_widget(Clear, area);
+    super::clear_overlay(f, app, area);
+    let form = app.view.new_issue.as_ref().expect("checked above");
+    let th = &app.theme;
 
     let team = app
         .current_team()

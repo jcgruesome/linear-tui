@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use crate::core::entity::PaneCommand;
 use crate::core::usecase::Request;
 
 #[derive(Debug, Default)]
@@ -17,6 +18,9 @@ pub struct Outbox {
     /// An agent was started or moved: the list of agents should be read
     /// again.
     pub agents_changed: bool,
+    /// What the open pane's engine should be told, in order; the runtime
+    /// drains it.
+    pub pane: Vec<PaneCommand>,
 }
 
 impl Outbox {

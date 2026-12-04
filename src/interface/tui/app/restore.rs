@@ -11,8 +11,9 @@
 use super::*;
 use crate::core::entity::snapshot::{self as snap, ViewSnapshot};
 
-/// What is left of a restore.
-#[derive(Debug)]
+/// What is left of a restore. Cloned so the control channel can note it
+/// before an action and put it back when that action is refused.
+#[derive(Debug, Clone)]
 pub struct Restore {
     pub(super) team: Option<TeamId>,
     /// The destination to open, until it has been.
@@ -353,6 +354,18 @@ impl App {
             }
         }
         true
+    }
+
+    /// What is left of the restore, as it is now: noted by the control
+    /// channel before an action, to put back with `put_back_restore` when
+    /// the action is refused.
+    pub fn pending_restore(&self) -> Option<Restore> {
+        self.restore.clone()
+    }
+
+    /// Put back the restore `pending_restore` noted.
+    pub fn put_back_restore(&mut self, restore: Option<Restore>) {
+        self.restore = restore;
     }
 
     /// The user took over: whatever the restore has not reached yet stays

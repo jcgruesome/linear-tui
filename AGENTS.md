@@ -64,7 +64,9 @@ wires the two outer layers together, and what every outer layer is handed.
     `Team`, `User`, `Project`, `Cycle`, `CustomView`, `Favorite`,
     `Instance`) and value objects (`Preset`, `Priority`, `IssueFilter`,
     `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
-    `snapshot.rs`), one file per aggregate, `ids.rs` the typed ids. They
+    `snapshot.rs`, and an agent's pane in `pane.rs`: `PaneScreen`, `PaneKey`
+    with the leave key's spelling, `PaneCommand`, `PaneEvent`), one file per
+    aggregate, `ids.rs` the typed ids. They
     keep serde derives with Linear's field names, so the API decodes
     straight into them (see `docs/api-type-guide.md`)
   - `store/` — `Store`: everything Linear has told us (teams, team
@@ -95,16 +97,22 @@ wires the two outer layers together, and what every outer layer is handed.
       grouping, prefetch margins), `sidebar.rs`, `mouse.rs` (`App::click`),
       `input.rs`, `snapshot.rs` (capture the view) and `restore.rs` (reopen
       it on launch, or open the issue `linear-tui open` names), `notes.rs`,
-      `agents.rs` (herdr agents on issues, `g w`), `settings.rs` (the
+      `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
+      the app holds it: who has the keys, the exit guard, paste),
+      `settings.rs` (the
       settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and
       deleting comments); `tests.rs` the state tests
     - `keys.rs` — keybindings (Controller): the `BINDINGS` table;
       `palette.rs` — the `Ctrl+K` command palette (Controller), with
       `fuzzy.rs` its matcher; `event.rs` — terminal events, routed
+    - `pane_key.rs`: a key press as the plain `PaneKey` the pane's engine
+      encodes; `layout.rs`: how the content area is shared between the board
+      and an agent's pane, read by `app` and by `ui`
     - `ui/` — rendering (View): `sidebar`, `issue_list`, `issue_detail`,
       `view_list`, `project_list`, `project_detail`, `cycle_list`,
-      `cycle_detail`, `popup`, `palette`, `new_issue`, `note`, `settings`, plus
+      `cycle_detail`, `popup`, `palette`, `new_issue`, `note`, `settings`,
+      `pane` (an agent's terminal, painted from a `PaneScreen`), plus
       `markdown` (wrapping Markdown renderer) and `widgets` (chips,
       width-aware truncation); `look.rs` — glyphs and colours;
       `grouping.rs` — grouping of issue lists
@@ -112,7 +120,8 @@ wires the two outer layers together, and what every outer layer is handed.
     loopback port, a token in `<pid>.control`); `screen.rs` — the screen as
     an agent reads it (`linear-tui tui screen`): the frame as text, focus,
     what is open, the keys and commands here; `notation.rs` — the key
-    notation agents press keys in
+    notation agents press keys in. An agent's pane is reported as one line:
+    `runtime.rs` blanks the pane's area in the frame
   - `cli/` — the headless commands for agents (`docs/cli.md`), against
     the `Host` port in `mod.rs` (Linear, the recorded views, the clock) —
     `context.rs` renders the view snapshot, `tui.rs` works the running TUI
@@ -161,7 +170,12 @@ wires the two outer layers together, and what every outer layer is handed.
     `main` runs before any runtime), lists every host and stops one;
     `client.rs` asks, stops, and attaches; `protocol.rs` the frames;
     `files.rs` the sockets and the lock that keeps one host per issue;
-    `state.rs` an agent's state from its output
+    `state.rs` an agent's state from its output; `pane.rs` the pane's engine,
+    one thread per open pane that mirrors a host's terminal into a
+    `PaneScreen` (every ghostty-vt handle lives and dies on that thread) and
+    `keys.rs` the key encoder it uses; `watch.rs` lists the hosts in the
+    background for the main loop; `support.rs` stub hosts on real PTYs for
+    tests
 - `tests/` — `architecture.rs` (the layers depend inwards),
   `usecase_spec.rs` (the use case layer reads as the specification, every
   use case can be done from the command line, and every use case has an
@@ -228,8 +242,9 @@ main.rs, runtime.rs, commands.rs                  wire the ways in to what it ca
 - Use cases are grouped by the aggregate they act on — finding, reading,
   and changing an issue all live in `core/usecase/issue.rs` — never by kind of
   operation.
-- `app` does not import `ui`. A cache only the renderer needs lives in
-  `ui::Cache`, owned by the main loop.
+- `app` does not import `ui`, and `tests/architecture.rs` checks it. What both
+  need, such as `layout.rs`, lives beside them. A cache only the renderer needs
+  lives in `ui::Cache`, owned by the main loop.
 
 Other invariants:
 

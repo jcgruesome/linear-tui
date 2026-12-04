@@ -53,7 +53,7 @@ const REQUEST_BACKLOG: usize = 256;
 /// progress, and its write speed does not change with it (measured: 64 B to
 /// 1 MiB alike), so it costs at most 64 KiB per host and per snapshot. An
 /// attach inside a longer sequence waits for it to end.
-const CONTINUATION_MAX: usize = 64 * 1024;
+pub(super) const CONTINUATION_MAX: usize = 64 * 1024;
 /// How long an attach may wait for a sequence too long to copy to end.
 const ATTACH_WAIT: Duration = Duration::from_secs(2);
 /// How long after the agent's exit its output may still arrive, when a
@@ -79,8 +79,8 @@ const DEFAULT_BG: RgbColor = RgbColor {
 
 /// The largest terminal a client may ask for. Beyond it a client is in
 /// error: its attach is refused, or it is dropped.
-const MAX_COLS: u16 = 1000;
-const MAX_ROWS: u16 = 500;
+pub(super) const MAX_COLS: u16 = 1000;
+pub(super) const MAX_ROWS: u16 = 500;
 
 /// Whether a client may ask for a terminal of `cols` by `rows`.
 fn size_allowed(cols: u16, rows: u16) -> bool {
@@ -435,8 +435,10 @@ impl Host {
     async fn run(mut self) -> Result<()> {
         loop {
             let wake = self.next_wake(Instant::now());
-            // The only await in the loop. Every handler below is a plain
-            // function, so each event is handled whole in one turn: a chunk
+            // The loop awaits in two places only: here, for the next event,
+            // and at the `yield_now` below, once that event is handled.
+            // Every handler between them is a plain function, so each event
+            // is handled whole, with no await inside it: a chunk
             // of output reaches the terminal and every client's queue
             // together, and an attach, deferred or not, takes its snapshot
             // and registers its queue with no chunk falling between them.
@@ -449,6 +451,15 @@ impl Host {
             if self.handle(event, Instant::now())? == Flow::End {
                 return Ok(());
             }
+            // One event per turn of the runtime. Left to tokio's budget, the
+            // loop takes 128 events a turn, and an agent that prints as fast
+            // as it can fills them all: 128 chunks queued to every client,
+            // while each client's writer gets one turn, and one wake from the
+            // socket, to send what an 8 KB socket buffer holds. Its queue
+            // fills in a few turns and the client is dropped for falling
+            // behind. Yielding here lets the writers and the I/O driver run
+            // between chunks; the agent waits on the PTY meanwhile.
+            tokio::task::yield_now().await;
         }
     }
 

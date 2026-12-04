@@ -17,9 +17,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::core::entity::Priority;
 use crate::interface::tui::app::{
-    App, FormField, Input, InputMode, Nav, Popup, Screen, TeamSection,
+    App, FormField, Hands, Input, InputMode, Nav, Popup, Screen, TeamSection,
 };
 use crate::interface::tui::grouping::Preset;
+use crate::interface::tui::pane_key::pane_key;
 
 /// Where a key is pressed. A binding lists the contexts it applies in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +188,24 @@ pub struct Key {
 }
 
 impl Key {
+    /// A press this key answers, as a terminal would send it: for the tests
+    /// that sweep the binding table.
+    #[cfg(test)]
+    pub fn example(&self) -> KeyEvent {
+        let modifiers = match self.mods {
+            Mods::Any | Mods::NoCtrl | Mods::Bare => KeyModifiers::NONE,
+            Mods::Ctrl | Mods::CtrlNoShift | Mods::CtrlOrAlt => KeyModifiers::CONTROL,
+            Mods::CtrlShift => KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        };
+        let modifiers = match self.code {
+            KeyCode::Char(c) if c.is_ascii_uppercase() => modifiers | KeyModifiers::SHIFT,
+            _ => modifiers,
+        };
+        let key = KeyEvent::new(self.code, modifiers);
+        assert!(self.matches(&key), "{self:?} does not answer {key:?}");
+        key
+    }
+
     fn matches(&self, key: &KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -1007,6 +1026,28 @@ pub fn context(app: &App) -> Ctx {
     }
 }
 
+/// What a text field does with a line break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextField {
+    /// Enter submits it or moves on.
+    SingleLine,
+    /// Enter makes a new line.
+    MultiLine,
+}
+
+/// The text field a key press lands in, if it lands in one: read from the
+/// same contexts, [`TEXT`] and [`MULTILINE`], that the bindings use.
+pub fn text_field(app: &App) -> Option<TextField> {
+    let ctx = context(app);
+    if MULTILINE.contains(&ctx) {
+        Some(TextField::MultiLine)
+    } else if TEXT.contains(&ctx) {
+        Some(TextField::SingleLine)
+    } else {
+        None
+    }
+}
+
 /// The palette's commands for a context: by section, what acts on the issue
 /// at hand first, then in table order.
 pub fn commands(ctx: Ctx, herdr: bool) -> Vec<&'static Binding> {
@@ -1105,6 +1146,23 @@ pub fn help_rows(section: Section, herdr: bool) -> impl Iterator<Item = &'static
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+    // Presses typed for an agent that has just ended are swallowed, not run
+    // as the board's bindings. Only the person's: a press from the control
+    // channel was never typed for the agent.
+    let guarded = app.hands == Hands::Keyboard
+        && app
+            .pane_guard
+            .is_some_and(|until| std::time::Instant::now() < until);
+    if guarded {
+        return;
+    }
+
+    // The agent's pane holding the keys gets every press, Ctrl+C too.
+    if app.pane_has_keys() {
+        app.key_to_pane(key);
+        return;
+    }
+
     if ctrl && key.code == KeyCode::Char('c') {
         app.quit();
         return;
@@ -1141,6 +1199,29 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.view.popup != Popup::None {
         handle_popup_keys(app, key);
         return;
+    }
+
+    if let Some(pane) = &app.pane
+        && app.view.input_mode == InputMode::Normal
+    {
+        if pane_key(&key).is_some_and(|pressed| app.leave_key.is_pressed_as(&pressed)) {
+            app.leave_key_pressed();
+            return;
+        }
+        // The board is never driven blind: under a pane that covers it, a
+        // press reaches no binding.
+        if app.pane_covers_board() {
+            if pane.has_ended() {
+                let status = format!(
+                    "{}'s agent {}: {} closes its pane",
+                    pane.identifier,
+                    pane.ended_as(),
+                    app.leave_key.label()
+                );
+                app.set_status(status);
+            }
+            return;
+        }
     }
 
     let ctx = context(app);

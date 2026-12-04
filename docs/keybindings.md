@@ -109,11 +109,62 @@ agent in the same workspace, anywhere else to the clipboard. See
 | `n` | Note on the issue under the cursor (`Ctrl+Enter` to add) |
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent |
-| `g` `w` | Go to the agent working on the issue: inside herdr its pane comes to the front; elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#7-agents-beside-linear-tui-outside-herdr)) |
+| `g` `w` | Go to the agent working on the issue. On an issue with an agent linear-tui hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#7-agents-beside-linear-tui-outside-herdr)) |
 | `g` `h` | Hand the issue off to a coding agent, with the command set as `handoff` ([agents.md](agents.md#6-you-hand-an-issue-to-an-agent)) |
 
 Inside herdr, an issue row also shows the state of the agent working on it:
-`▲` waiting for you, `●` working, `○` idle, `✓` done.
+`▲` waiting for you, `●` working, `○` idle, `✓` done. An agent linear-tui hosts
+marks its row the same way in any terminal, until it exits.
+
+## In an agent's pane
+
+`g` `w` on an issue with a hosted agent opens its terminal in a pane on the
+right half of the content area, the part right of the sidebar. The pane has the
+keys at once. While it has them, none of linear-tui's own bindings run, and
+every key goes to the agent.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+\`, the leave key | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
+| every other key | Goes to the agent, `Ctrl+C` included |
+| `Shift+PageUp`, `Shift+PageDown` | Kept by linear-tui for scrolling the pane, which is not built yet: they do nothing |
+| paste | Goes to the agent as one paste |
+| click | In the pane: gives it the keys, while its agent runs. Anywhere else: gives them to the board |
+
+- The status bar says who has the keys, with your leave key in place of
+  `Ctrl+\`: `agent has the keys · Ctrl+\ back to linear-tui` beside the
+  board, `agent has the keys · Ctrl+\ closes the pane` when the pane covers
+  it. While the pane opens it reads `opening the agent's terminal` in their
+  place. When the board has the keys beside a live pane, its hints end with
+  the leave key and `agent`.
+- Under 120 columns of content area (the width right of the sidebar), the pane
+  covers the board. The board never has the keys then: a live pane has them,
+  and the leave key closes it. An ended pane gives no key to any binding: the
+  leave key closes it, `Ctrl+C` still quits, and any other key only shows a
+  status.
+- While the pane is opening, keys are dropped, not run as bindings, but the
+  leave key works. An error, the help, or a picker open over the pane takes the
+  keys until it closes.
+- When the agent exits, or the connection to it is lost, the board gets the
+  keys back. If the pane had them, key presses and pastes are dropped for the
+  next 750 ms, so what was being typed to the agent does not run as
+  bindings.
+- The pane stays open with the agent's last screen. Its title says `exited`,
+  or `gone` when only the connection went and the agent may still run. Over
+  the board, the status bar says `agent has exited` or `agent is gone`, and
+  the leave key closes the pane, `Ctrl+C` still quits, and any other key
+  only shows a status; an error, the help or a picker open over it takes the
+  keys first. Beside the board, `g` `w` on its issue closes it.
+- `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
+  the terminal is too small to show it, the pane open stays as it was, and the
+  status says why.
+- A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+  sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
+  also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a
+  leave key of `Ctrl+]`, `Ctrl+^` and `Ctrl+_`. It works one way only: a leave
+  key of `Ctrl+4` is not read from `Ctrl+\`.
+- Only a person at the keyboard reaches the pane. `linear-tui tui` neither
+  opens it, closes it, nor types into it ([cli.md](cli.md#linear-tui-tui-command---json---workspace-path)).
 
 ## Other
 
@@ -124,7 +175,7 @@ Inside herdr, an issue row also shows the state of the agent working on it:
 | `Ctrl+r`, `F5` | Refresh the current view |
 | `?` | Show all shortcuts |
 | `q` | Quit (on a nested page: go back) |
-| `Ctrl+c` | Quit from anywhere |
+| `Ctrl+c` | Quit from anywhere, except in an agent's pane, where it goes to the agent |
 
 ## Mouse
 
@@ -134,6 +185,7 @@ Inside herdr, an issue row also shows the state of the agent working on it:
 | Click a sidebar entry | Go there; a folder folds, the team row opens the team switcher |
 | Click a preset chip, tab, or group header | Switch preset or tab / fold the group |
 | Click a popup or palette entry | Choose it; click outside to close |
+| Click in an agent's pane | Give it the keys, while its agent runs; a click anywhere else gives them to the board ([above](#in-an-agents-pane)) |
 | Click a link in an issue | Follow it: a link to another Linear issue opens that issue here, any other opens in the browser. Links are underlined; a URL written out is one too |
 | Wheel | Scroll whatever is under the pointer |
 
@@ -144,6 +196,15 @@ Search, comments, notes, renaming, and the new-issue form accept readline-style 
 `Ctrl+a` / `Ctrl+e` (jump to the start / end), and the arrow keys. In multi-line
 fields `Enter` breaks the line and `Ctrl+Enter` (or `Alt+Enter`) submits; `Esc`
 cancels.
+
+A paste goes to the text field or filter in front, and to nothing when there
+is none: the board never runs a paste as bindings. It never submits a field,
+confirms anything, or moves between the fields of a form. In a single-line
+field, line breaks inside the text become one space; in a multi-line field they
+stay line breaks. Tabs and other control characters are dropped. In the
+palette or a picker, a paste goes into the filter and never picks. With an
+error or the help in front, a paste does nothing, and they stay open. While an
+agent's pane has the keys, a paste goes to the agent instead.
 
 ## Differences from Linear
 

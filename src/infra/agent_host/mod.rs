@@ -16,13 +16,6 @@ pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a re
      or build with `--features agent-terminal`)";
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`decode` serves `client::attach`, which the pane uses"
-    )
-)]
 pub mod protocol;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -35,20 +28,28 @@ pub mod state;
 pub mod host;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`attach` and what it returns are for the pane, from a later plan"
-    )
-)]
 pub mod client;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+mod keys;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
 mod spawn;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
+pub mod pane;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
 pub use spawn::{list, serve_from_args, start, stop};
+
+/// Whether this build can show an agent's terminal in a pane.
+pub const PANES: bool = cfg!(all(unix, feature = "agent-terminal"));
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+mod watch;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
+pub use watch::HostWatch;
 
 /// The agents hosted by linear-tui. This build has none to list.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
@@ -76,6 +77,9 @@ pub fn serve_from_args(_args: &[String]) -> Result<()> {
 
 #[cfg(all(test, unix, feature = "agent-terminal"))]
 mod scratch;
+
+#[cfg(all(test, unix, feature = "agent-terminal"))]
+pub(crate) mod support;
 
 /// The emulator version pinned in `Cargo.toml`.
 #[cfg(all(unix, feature = "agent-terminal"))]

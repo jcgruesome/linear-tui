@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::core::entity::Handoff;
 use crate::core::entity::Page;
@@ -110,6 +110,9 @@ async fn run_request(
         Request::Agent(agent::Request::StopHost { identifier }) => {
             crate::infra::agent_host::stop(identifier).await?;
             Ok(Message::HostStopped(identifier.clone()))
+        }
+        Request::Agent(agent::Request::OpenPane { .. } | agent::Request::ClosePane) => {
+            bail!("the pane is the runtime's to open and close")
         }
         Request::Settings(settings::Request::Read) => {
             Ok(match crate::infra::settings::read(config) {

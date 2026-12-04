@@ -2,21 +2,21 @@ use ratatui::{
     Frame,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
 
 use super::widgets::{centered_rect, truncate};
 use crate::interface::tui::app::{App, InputMode};
 
 /// Draw the box a note for the agent is typed into.
-pub fn draw(f: &mut Frame, app: &App) {
-    let th = &app.theme;
+pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let width = area.width.saturating_sub(4).min(76);
     let lines = app.view.note.value.split('\n').count() as u16;
     let height = lines.saturating_add(2).clamp(5, 14);
     let area = centered_rect(width, height, area);
-    f.render_widget(Clear, area);
+    super::clear_overlay(f, app, area);
+    let th = &app.theme;
 
     let about = match &app.view.note_about {
         Some(subject) => format!(" Note on {} {} ", subject.identifier, subject.title),
@@ -44,8 +44,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 /// Draw the field an issue is renamed in, or — where there is no `$EDITOR`
 /// — its description rewritten in.
-pub fn draw_edit(f: &mut Frame, app: &App) {
-    let th = &app.theme;
+pub fn draw_edit(f: &mut Frame, app: &mut App) {
     let describing = app.view.input_mode == InputMode::Description;
     let input = if describing {
         &app.view.description
@@ -65,7 +64,13 @@ pub fn draw_edit(f: &mut Frame, app: &App) {
         3
     };
     let area = centered_rect(width, height, area);
-    f.render_widget(Clear, area);
+    super::clear_overlay(f, app, area);
+    let th = &app.theme;
+    let input = if describing {
+        &app.view.description
+    } else {
+        &app.view.title
+    };
 
     let identifier = app
         .view

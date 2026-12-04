@@ -47,8 +47,12 @@ impl App {
         self.view.note_about = None;
     }
 
-    /// `Ctrl+S`: send the notes as one prompt.
+    /// `Ctrl+S`: send the notes as one prompt. Not from the control channel
+    /// while an agent's pane is open, as they would reach its terminal.
     pub fn send_notes(&mut self) {
+        if self.pane.is_some() && self.refuse_control() {
+            return;
+        }
         let view = self.view_label();
         match notes::send(&mut self.notes, view, self.herdr) {
             Ok(Delivery::Herdr(request)) => self.request(request),
