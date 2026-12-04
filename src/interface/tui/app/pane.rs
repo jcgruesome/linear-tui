@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use super::{App, InputMode, Popup};
 use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
 use crate::core::usecase::agent;
-use crate::interface::tui::keys::handle_key;
+use crate::interface::tui::keys::{TextField, handle_key, text_field};
 use crate::interface::tui::layout::{inner, split};
 use crate::interface::tui::pane_key::pane_key;
 
@@ -276,7 +276,7 @@ enum PasteFront {
     Nothing,
     Palette,
     Picker,
-    TextField,
+    Text(TextField),
 }
 
 /// `code` as a terminal sends it typed: an upper-case letter with Shift.
@@ -370,7 +370,8 @@ impl App {
     /// Text the person pasted, which reaches one of four places: the agent,
     /// a text field of linear-tui, the filter of the palette or a picker, or
     /// nowhere. It only ever comes from the terminal, so the control channel
-    /// is not asked about.
+    /// is not asked about. A paste never submits, confirms, picks, or moves
+    /// between fields.
     ///
     /// In the moments after the agent ends (the key guard), it is dropped:
     /// it was meant for the agent. While the pane has the keys, it is sent
@@ -380,19 +381,18 @@ impl App {
     /// - an error or the help: nothing, and neither is dismissed;
     /// - the palette or a picker: its printable characters go into the
     ///   filter, in order, as typing them would, so the list narrows; line
-    ///   breaks and every control character, tab included, are dropped, so
-    ///   a paste never runs a command, picks, moves the selection or closes
-    ///   the overlay;
-    /// - a text field being typed in: it is typed into the field, each
-    ///   printable character as its key press, a line break (`\r\n`, `\r`
-    ///   or `\n`) as Enter, as a terminal without bracketed paste delivered
-    ///   it, a tab as Tab, and any other control character dropped;
-    /// - nothing of these: nothing happens, as the board never runs a paste
-    ///   as bindings.
+    ///   breaks and every control character are dropped;
+    /// - a single-line text field (Enter submits it or moves on): its
+    ///   printable characters, typed; a run of line breaks inside the paste
+    ///   as one space, and line breaks at either end dropped;
+    /// - a multi-line text field (Enter makes a new line): its printable
+    ///   characters, typed, and each line break (`\r\n` counts as one) as
+    ///   a new line;
+    /// - anything else, such as the board or a form field that is not text:
+    ///   nothing, as the board never runs a paste as bindings.
     ///
-    /// What is in front is asked again before every character, so typing
-    /// stops where a line break ends a text field: what follows runs no
-    /// binding.
+    /// Everywhere a tab and every other control character are dropped, so
+    /// a paste never moves the focus between the fields of a form.
     pub fn paste(&mut self, text: String) {
         let guarded = self.pane_guard.is_some_and(|until| Instant::now() < until);
         if guarded {
@@ -408,34 +408,54 @@ impl App {
             }
             return;
         }
+        // Line breaks seen since the last character typed, `\r\n` as one.
+        let mut breaks = 0;
+        let mut typed_any = false;
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
+            if c == '\r' || c == '\n' {
+                if c == '\r' {
+                    chars.next_if_eq(&'\n');
+                }
+                breaks += 1;
+                continue;
+            }
+            if c.is_control() {
+                continue;
+            }
             match self.paste_front() {
                 PasteFront::Nothing => return,
-                PasteFront::Palette if !c.is_control() => handle_key(self, typed(KeyCode::Char(c))),
+                PasteFront::Palette => handle_key(self, typed(KeyCode::Char(c))),
                 // The path a typed character takes once a query is begun:
                 // before one, `q`, `j`, `k`, `g` and digits would act.
-                PasteFront::Picker if !c.is_control() => self.popup_type(c),
-                PasteFront::Palette | PasteFront::Picker => {}
-                PasteFront::TextField => {
-                    let code = match c {
-                        '\r' => {
-                            chars.next_if_eq(&'\n');
-                            KeyCode::Enter
-                        }
-                        '\n' => KeyCode::Enter,
-                        '\t' => KeyCode::Tab,
-                        c if c.is_control() => continue,
-                        c => KeyCode::Char(c),
-                    };
-                    handle_key(self, typed(code));
+                PasteFront::Picker => self.popup_type(c),
+                PasteFront::Text(TextField::SingleLine) => {
+                    if breaks > 0 && typed_any {
+                        handle_key(self, typed(KeyCode::Char(' ')));
+                    }
+                    handle_key(self, typed(KeyCode::Char(c)));
                 }
+                PasteFront::Text(TextField::MultiLine) => {
+                    for _ in 0..breaks {
+                        handle_key(self, typed(KeyCode::Enter));
+                    }
+                    handle_key(self, typed(KeyCode::Char(c)));
+                }
+            }
+            breaks = 0;
+            typed_any = true;
+        }
+        // Line breaks that end the paste: only a multi-line field keeps them.
+        if breaks > 0 && self.paste_front() == PasteFront::Text(TextField::MultiLine) {
+            for _ in 0..breaks {
+                handle_key(self, typed(KeyCode::Enter));
             }
         }
     }
 
     /// What a paste would go to, the pane aside: in the order a key press
-    /// meets them in `handle_key`.
+    /// meets them in `handle_key`, a text field as the key handler's own
+    /// contexts tell it.
     fn paste_front(&self) -> PasteFront {
         if self.view.error_popup.is_some() || self.view.show_help {
             PasteFront::Nothing
@@ -443,10 +463,8 @@ impl App {
             PasteFront::Palette
         } else if self.view.popup != Popup::None {
             PasteFront::Picker
-        } else if self.view.input_mode != InputMode::Normal {
-            PasteFront::TextField
         } else {
-            PasteFront::Nothing
+            text_field(self).map_or(PasteFront::Nothing, PasteFront::Text)
         }
     }
 
@@ -515,7 +533,7 @@ mod tests {
     use crate::config::Config;
     use crate::core::entity::{Hosted, PaneCell, PaneCommand, PaneEvent, PaneKey};
     use crate::core::usecase::{Request, agent};
-    use crate::interface::tui::app::{App, IssueSource, ListRow};
+    use crate::interface::tui::app::{App, FormField, IssueSource, ListRow};
     use crate::interface::tui::pane_key::pane_key;
 
     fn hosted(identifier: &str) -> Hosted {
@@ -1207,8 +1225,9 @@ mod tests {
         assert!(sent(&app).is_empty());
     }
 
-    /// Into a text field, a line break (`\n`, `\r` or `\r\n`) is typed as
-    /// Enter, a tab as Tab, and any other control character is dropped.
+    /// Into a multi-line text field, a line break (`\n`, `\r` or `\r\n`)
+    /// is typed as Enter, and a tab and any other control character are
+    /// dropped.
     #[test]
     fn a_pasted_line_break_is_enter_and_other_control_characters_are_dropped() {
         let mut app = app();
@@ -1217,16 +1236,95 @@ mod tests {
         assert_eq!(app.view.comment.value, "a\nb\nc\nd[2Defg");
     }
 
-    /// Typing stops where the field closes: what follows a line break that
-    /// ends the field runs no binding.
+    /// A paste never submits a single-line field: a line break at its end
+    /// is dropped, and the field stays open with the text in it.
     #[test]
-    fn a_paste_stops_where_its_field_closes() {
+    fn a_paste_never_submits_a_single_line_field() {
+        let mut app = app();
+        app.start_rename();
+        app.view.title.clear();
+        app.paste("new title\n".into());
+        assert_eq!(app.view.input_mode, InputMode::Title);
+        assert_eq!(app.view.title.value, "new title");
+        assert!(app.outbox.requests.is_empty());
+
+        let mut app = self::app();
+        app.start_search();
+        app.paste("ab\n".into());
+        assert_eq!(app.view.input_mode, InputMode::Search);
+        assert_eq!(app.list().search.value, "ab");
+
+        let mut app = self::app();
+        for key in [plain('g'), plain('s')] {
+            press(&mut app, key);
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        for key in [plain('j'), plain('j')] {
+            press(&mut app, key);
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.view.input_mode, InputMode::Setting);
+        app.view.setting.clear();
+        let queued = app.outbox.requests.len();
+        app.paste("30\n".into());
+        assert_eq!(app.view.input_mode, InputMode::Setting);
+        assert_eq!(app.view.setting.value, "30");
+        assert_eq!(app.view.setting_error, None);
+        assert_eq!(app.outbox.requests.len(), queued);
+    }
+
+    /// In a single-line field, a run of line breaks inside the paste is one
+    /// space, and `\r\n` is one line break.
+    #[test]
+    fn line_breaks_inside_a_single_line_paste_become_one_space() {
         let mut app = app();
         app.start_search();
-        app.paste("ab\nqj".into());
-        assert_eq!(app.view.input_mode, InputMode::Normal);
-        assert_eq!(app.list().search.value, "ab");
-        assert!(!app.should_quit);
+        app.paste("\na\r\n\nb\r\n".into());
+        assert_eq!(app.list().search.value, "a b");
+    }
+
+    /// In a multi-line field a line break is a line break, and nothing is
+    /// submitted.
+    #[test]
+    fn a_paste_keeps_its_line_breaks_in_a_multi_line_field() {
+        let mut app = app();
+        app.start_comment();
+        app.paste("a\nb".into());
+        assert_eq!(app.view.input_mode, InputMode::Comment);
+        assert_eq!(app.view.comment.value, "a\nb");
+        assert!(app.outbox.requests.is_empty());
+    }
+
+    /// A tab in a paste is dropped: it never moves between the fields of a
+    /// form, so no letter reaches the Priority field's bindings.
+    #[test]
+    fn a_paste_never_moves_between_the_fields_of_a_form() {
+        let mut app = app();
+        app.start_new_issue();
+        let before = app.view.new_issue.as_ref().unwrap().priority;
+        app.paste("t\td\tjjk".into());
+        let form = app.view.new_issue.as_ref().expect("the new-issue form");
+        assert_eq!(form.field, FormField::Title);
+        assert_eq!(form.title.value, "tdjjk");
+        assert_eq!(form.priority, before);
+    }
+
+    /// A field that is not text, as the new issue's Priority, takes nothing
+    /// from a paste.
+    #[test]
+    fn a_paste_into_a_field_that_is_not_text_does_nothing() {
+        let mut app = app();
+        app.start_new_issue();
+        app.new_issue_cycle_field(true);
+        app.new_issue_cycle_field(true);
+        let form = app.view.new_issue.as_ref().unwrap();
+        assert_eq!(form.field, FormField::Priority);
+        let before = form.priority;
+        app.paste("jjk".into());
+        let form = app.view.new_issue.as_ref().unwrap();
+        assert_eq!(form.priority, before);
+        assert_eq!(form.field, FormField::Priority);
+        assert_eq!(form.description.value, "");
     }
 
     /// A paste into the palette goes into its filter, and its line break

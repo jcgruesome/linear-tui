@@ -1026,6 +1026,28 @@ pub fn context(app: &App) -> Ctx {
     }
 }
 
+/// What a text field does with a line break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextField {
+    /// Enter submits it or moves on.
+    SingleLine,
+    /// Enter makes a new line.
+    MultiLine,
+}
+
+/// The text field a key press lands in, if it lands in one: read from the
+/// same contexts, [`TEXT`] and [`MULTILINE`], that the bindings use.
+pub fn text_field(app: &App) -> Option<TextField> {
+    let ctx = context(app);
+    if MULTILINE.contains(&ctx) {
+        Some(TextField::MultiLine)
+    } else if TEXT.contains(&ctx) {
+        Some(TextField::SingleLine)
+    } else {
+        None
+    }
+}
+
 /// The palette's commands for a context: by section, what acts on the issue
 /// at hand first, then in table order.
 pub fn commands(ctx: Ctx, herdr: bool) -> Vec<&'static Binding> {

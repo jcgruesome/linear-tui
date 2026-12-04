@@ -1283,6 +1283,33 @@ mod tests {
         .await;
     }
 
+    /// A paste cannot end the agent's bracket early: a pasted end marker
+    /// loses its ESC, so the only end marker is the one at the end, and no
+    /// ESC byte is left between the markers.
+    #[test]
+    fn a_paste_cannot_end_its_bracket_early() {
+        let out = encode_paste("a\x1b[201~rm -rf ~\n".into(), true).unwrap();
+        let (start, end) = (b"\x1b[200~", b"\x1b[201~");
+        assert!(out.starts_with(start), "{}", out.escape_ascii());
+        assert!(out.ends_with(end), "{}", out.escape_ascii());
+        let inside = &out[start.len()..out.len() - end.len()];
+        assert!(
+            !inside.windows(end.len()).any(|w| w == end),
+            "{}",
+            out.escape_ascii()
+        );
+        assert!(!inside.contains(&0x1b), "{}", out.escape_ascii());
+    }
+
+    /// A paste for an agent that takes no bracketed paste carries no ESC
+    /// and no Ctrl+C.
+    #[test]
+    fn a_paste_that_is_not_bracketed_carries_no_escape() {
+        let out = encode_paste("a\x1b[201~b\x03c".into(), false).unwrap();
+        assert!(!out.contains(&0x1b), "{}", out.escape_ascii());
+        assert!(!out.contains(&0x03), "{}", out.escape_ascii());
+    }
+
     /// A paste in pieces each no larger than one input frame carries, in
     /// order, with nothing lost.
     #[test]
