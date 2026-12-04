@@ -2151,7 +2151,14 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
     let keys: Vec<String> = rows.iter().map(|r| r.key.to_string()).collect();
     assert_eq!(
         keys,
-        [key("team"), key("handoff"), key("agents"), key("show")]
+        [
+            key("team"),
+            key("handoff"),
+            key("agents"),
+            key("show"),
+            key("harness"),
+            key("harness_profile"),
+        ]
     );
     assert_eq!(rows[0].value, Some(Value::Text("WEB".into())));
 

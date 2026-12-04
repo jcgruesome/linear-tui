@@ -29,8 +29,6 @@ mod view;
 pub use agent::*;
 pub use cycle::*;
 pub use favorite::*;
-// Nothing outside this module reads these yet; Tasks 2 to 4 of the hand-off agent plan do.
-#[allow(unused_imports)]
 pub use harness::*;
 pub use ids::*;
 pub use instance::*;

@@ -155,7 +155,7 @@ fn value_json(value: &Value) -> Json {
 
 fn row_json(row: &Row) -> Json {
     let (kind, choices) = match row.definition.kind {
-        Kind::Text => ("text", None),
+        Kind::Text | Kind::Words => ("text", None),
         Kind::Number { .. } => ("number", None),
         Kind::Switch => ("switch", None),
         Kind::Choice(choices) => ("choice", Some(choices)),

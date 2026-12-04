@@ -7,7 +7,7 @@
 use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
-    DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition,
+    DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition, plain_words,
 };
 
 /// What the settings use cases ask of the disk.
@@ -42,7 +42,7 @@ pub struct Row {
 /// Every setting is listed in the order the settings screen shows them:
 /// General, Appearance, Agents. A setting the file sets shows that value,
 /// from the file; one it does not set shows its default, or no value when
-/// it has none. With a directory, that directory's four settings follow,
+/// it has none. With a directory, that directory's six settings follow,
 /// keyed by its path; without one they are left out. Credentials (`auth`)
 /// are never listed, even when the file holds some.
 pub fn list(settings: &Settings, directory: Option<&str>) -> Vec<Row> {
@@ -82,7 +82,7 @@ fn default_value(definition: &Definition) -> Option<Value> {
     let default = definition.default?;
     let name = definition.path.join(".");
     Some(match definition.kind {
-        Kind::Text | Kind::Choice(_) => Value::Text(default.to_string()),
+        Kind::Text | Kind::Words | Kind::Choice(_) => Value::Text(default.to_string()),
         Kind::Number { .. } => Value::Number(
             default
                 .parse()
@@ -103,7 +103,10 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// path. A key under `auth` is refused too: credentials are changed with
 /// `linear-tui auth`. Text is kept as typed, trimmed, and text that is empty
 /// after trimming is refused: unset it instead. A number must be a whole
-/// number inside its range, and the refusal names the range. A switch takes
+/// number inside its range, and the refusal names the range. A custom
+/// agent command (`Words`) is text too, but only plain words separated by
+/// spaces: a quote, an escape, or any shell syntax is refused, and the
+/// refusal points to a wrapper script. A switch takes
 /// `on`, `off`, `true`, or `false`. A choice must be one of its choices, in
 /// lower case, and the refusal lists them. No value unsets the setting,
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
@@ -142,6 +145,11 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
     match kind {
         Kind::Text if text.is_empty() => Err("is empty: unset it instead".to_string()),
         Kind::Text => Ok(Value::Text(text.to_string())),
+        Kind::Words if text.is_empty() => Err("is empty: unset it instead".to_string()),
+        Kind::Words => match plain_words(text) {
+            Ok(_) => Ok(Value::Text(text.to_string())),
+            Err(_) => Err("may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script".to_string()),
+        },
         Kind::Number { min, max } => text
             .parse::<i64>()
             .ok()
@@ -221,13 +229,13 @@ mod tests {
         assert_eq!(team.origin, Origin::Default);
     }
 
-    /// With a directory, its four settings follow, keyed by its path.
+    /// With a directory, its six settings follow, keyed by its path.
     #[test]
     fn a_directorys_settings_follow_when_one_is_given() {
         let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
         let rows = list(&settings, Some("/r"));
         let general = list(&settings, None).len();
-        assert_eq!(rows.len(), general + 4);
+        assert_eq!(rows.len(), general + 6);
         let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
         assert_eq!(
             keys,
@@ -236,6 +244,8 @@ mod tests {
                 r#"workspaces."/r".handoff"#,
                 r#"workspaces."/r".agents"#,
                 r#"workspaces."/r".show"#,
+                r#"workspaces."/r".harness"#,
+                r#"workspaces."/r".harness_profile"#,
             ]
         );
         assert_eq!(rows[general].value, Some(Value::Text("ENG".into())));
@@ -251,7 +261,7 @@ mod tests {
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
         );
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 13);
     }
 
     /// Credentials are never listed, even when the file holds some.
@@ -261,6 +271,41 @@ mod tests {
         let rows = list(&settings, Some("/r"));
         assert!(rows.iter().all(|r| r.key.0[0] != "auth"));
         assert_eq!(rows.len(), list(&Settings::default(), Some("/r")).len());
+    }
+
+    /// A custom command may hold only plain words: a quote is refused, and the
+    /// refusal points to a wrapper script.
+    #[test]
+    fn a_custom_command_with_a_quote_is_refused() {
+        let refusal = change(
+            &Settings::default(),
+            "agent.harness_command",
+            Some(r#"a "b""#),
+        )
+        .unwrap_err();
+        assert!(refusal.to_string().contains("wrapper script"), "{refusal}");
+    }
+
+    /// Plain words are kept as typed, trimmed.
+    #[test]
+    fn a_custom_command_of_plain_words_is_kept() {
+        let change = change(
+            &Settings::default(),
+            "agent.harness_command",
+            Some("  my-agent --flag  "),
+        )
+        .unwrap();
+        assert_eq!(change.value, Some(Value::Text("my-agent --flag".into())));
+    }
+
+    /// An agent off the list is refused, and the refusal names the ten choices.
+    #[test]
+    fn an_agent_off_the_list_is_refused() {
+        let refusal = change(&Settings::default(), "agent.harness", Some("aider")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "agent.harness: must be one of claude, codex, gemini, pi, opencode, copilot, goose, qwen, droid, custom"
+        );
     }
 
     /// A key that does not parse or has no setting is refused.

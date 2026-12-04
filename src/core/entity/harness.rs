@@ -5,7 +5,7 @@
 //! or permission prompt, and none may.
 
 /// One coding agent linear-tui knows how to start.
-// Read by the hand-off use case (a later task of the hand-off agent plan).
+// Nothing outside this file reads the table yet; the hand-off will.
 #[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Harness {
@@ -89,19 +89,15 @@ pub const HARNESSES: &[Harness] = &[
 ];
 
 /// The `harness` value that means "run the command in `harness_command`".
-// Read by the settings and hand-off tasks of the hand-off agent plan.
-#[allow(dead_code)]
 pub const CUSTOM: &str = "custom";
 
 /// Every value `harness` accepts: the nine ids, then `custom`.
-// Read by the settings task of the hand-off agent plan.
-#[allow(dead_code)]
 pub const HARNESS_CHOICES: &[&str] = &[
     "claude", "codex", "gemini", "pi", "opencode", "copilot", "goose", "qwen", "droid", CUSTOM,
 ];
 
 /// The agent with this id. `custom` is not in the table, so it has none.
-// Read by the hand-off use case (a later task of the hand-off agent plan).
+// Nothing reads it yet; the hand-off will.
 #[allow(dead_code)]
 pub fn harness(id: &str) -> Option<&'static Harness> {
     HARNESSES.iter().find(|h| h.id == id)
@@ -112,8 +108,6 @@ pub fn harness(id: &str) -> Option<&'static Harness> {
 /// Words are split on spaces. Quotes, escapes, shell operators, expansions,
 /// globs, braces, `~`, `#`, `!`, and any whitespace but a space are refused,
 /// so the text reaches the shell as exactly the words it shows.
-// Read by the settings task of the hand-off agent plan.
-#[allow(dead_code)]
 pub fn plain_words(text: &str) -> Result<Vec<&str>, char> {
     const REFUSED: &str = "'\"\\;&|<>$`()*?[]{}~#!";
     if let Some(c) = text

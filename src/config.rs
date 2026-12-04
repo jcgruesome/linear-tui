@@ -1,3 +1,4 @@
+use crate::core::entity::{HARNESS_CHOICES, plain_words};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ratatui::style::Color;
@@ -27,7 +28,18 @@ pub struct Config {
 /// almost always a typo, which serde would otherwise ignore without a word.
 const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("", &["auth", "ui", "agent", "workspaces"]),
-    ("agent", &["control", "handoff", "agents", "show"]),
+    (
+        "agent",
+        &[
+            "control",
+            "handoff",
+            "agents",
+            "show",
+            "harness",
+            "harness_command",
+            "harness_profile",
+        ],
+    ),
     (
         "auth",
         &["api_key", "oauth_client_id", "oauth_client_secret"],
@@ -50,7 +62,14 @@ pub const MAX_ITEMS_PER_PAGE: u32 = 250;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 18..=48;
 
 /// The keys a `[workspaces."<path>"]` table understands.
-const WORKSPACE_KEYS: &[&str] = &["team", "handoff", "agents", "show"];
+const WORKSPACE_KEYS: &[&str] = &[
+    "team",
+    "handoff",
+    "agents",
+    "show",
+    "harness",
+    "harness_profile",
+];
 
 /// How linear-tui opens in one directory. An entry here wins over the view
 /// remembered for the directory.
@@ -67,6 +86,12 @@ pub struct WorkspaceConfig {
     /// The command that shows an agent, in place of `[agent]`'s.
     #[serde(default)]
     pub show: Option<String>,
+    /// The coding agent a hand-off starts here, in place of `[agent]`'s.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The agent's profile folder here, in place of `[agent]`'s.
+    #[serde(default)]
+    pub harness_profile: Option<String>,
 }
 
 /// How coding agents may work with linear-tui.
@@ -89,6 +114,16 @@ pub struct AgentConfig {
     /// it back (`g w` outside herdr).
     #[serde(default)]
     pub show: Option<String>,
+    /// The coding agent a hand-off starts: one of the ids in
+    /// `HARNESS_CHOICES`. Checked when the file is loaded.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The words that start the agent when `harness` is `custom`.
+    #[serde(default)]
+    pub harness_command: Option<String>,
+    /// The folder the agent keeps its account in.
+    #[serde(default)]
+    pub harness_profile: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -98,6 +133,9 @@ impl Default for AgentConfig {
             handoff: None,
             agents: None,
             show: None,
+            harness: None,
+            harness_command: None,
+            harness_profile: None,
         }
     }
 }
@@ -137,6 +175,15 @@ impl Default for UiConfig {
             sidebar_width: default_sidebar_width(),
             group_by: GroupByName::default(),
         }
+    }
+}
+
+/// `path` with a leading `~/` taken as the home directory.
+fn expand_home(path: &str) -> PathBuf {
+    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
     }
 }
 
@@ -344,6 +391,7 @@ impl Config {
         let table: toml::Table = toml::from_str(contents).context("Failed to parse config")?;
         config.warnings = unknown_keys(&table);
         config.validate();
+        config.check_harness()?;
         for warning in &config.warnings {
             tracing::warn!(%warning, "config.toml");
         }
@@ -371,6 +419,34 @@ impl Config {
         }
     }
 
+    /// Refuse an agent off the list and a custom command that is not plain
+    /// words, naming the key. Nothing is guessed: a bad value fails the load.
+    fn check_harness(&self) -> Result<()> {
+        let agents = std::iter::once(("agent.harness".to_string(), &self.agent.harness)).chain(
+            self.workspaces
+                .iter()
+                .map(|(path, entry)| (format!("workspaces.\"{path}\".harness"), &entry.harness)),
+        );
+        for (key, value) in agents {
+            if let Some(value) = set(value)
+                && !HARNESS_CHOICES.contains(&value)
+            {
+                anyhow::bail!(
+                    "{key} = \"{value}\" in config.toml must be one of {}",
+                    HARNESS_CHOICES.join(", ")
+                );
+            }
+        }
+        if let Some(command) = set(&self.agent.harness_command)
+            && plain_words(command).is_err()
+        {
+            anyhow::bail!(
+                "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script"
+            );
+        }
+        Ok(())
+    }
+
     /// The entry for `workspace` — the repository — or for `cwd` itself,
     /// the more specific one first.
     pub fn workspace(&self, workspace: &Path, cwd: &Path) -> Option<&WorkspaceConfig> {
@@ -381,11 +457,7 @@ impl Config {
     /// The path [`Config::workspace`]'s entry is filed under, as the file
     /// spells it (`~/dev/storefront`).
     pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
-        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
-        let expand = |key: &str| match (key.strip_prefix("~/"), &home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => PathBuf::from(key),
-        };
+        let expand = expand_home;
         let matches = |dir: &Path| {
             let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
             self.workspaces.keys().find_map(|key| {
@@ -414,6 +486,37 @@ impl Config {
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.handoff))
             .or_else(|| set(&self.agent.handoff))
+    }
+
+    /// The coding agent a hand-off starts for `workspace` (or `cwd`): the
+    /// directory's own, else the one under `[agent]`. A blank one counts as
+    /// none.
+    // Read by the hand-off, which chooses the agent to start.
+    #[allow(dead_code)]
+    pub fn harness(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+        self.workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.harness))
+            .or_else(|| set(&self.agent.harness))
+    }
+
+    /// The words of the custom agent, from `[agent]` only: a command is not
+    /// set per directory. A blank one counts as none.
+    // Read by the hand-off, which starts the custom agent.
+    #[allow(dead_code)]
+    pub fn harness_command(&self) -> Option<&str> {
+        set(&self.agent.harness_command)
+    }
+
+    /// The agent's profile folder for `workspace` (or `cwd`), chosen as the
+    /// agent is, with a leading `~/` taken as the home directory.
+    // Read by the hand-off, which points the agent at its profile.
+    #[allow(dead_code)]
+    pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<PathBuf> {
+        let profile = self
+            .workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.harness_profile))
+            .or_else(|| set(&self.agent.harness_profile))?;
+        Some(expand_home(profile))
     }
 
     /// The command that lists the agents, chosen as the hand-off command is.
@@ -984,6 +1087,92 @@ mod tests {
         );
     }
 
+    /// A directory's own agent wins over the one under `[agent]`.
+    #[test]
+    fn a_directorys_agent_wins() {
+        let config = Config::parse(
+            "[agent]\nharness = \"claude\"\n[workspaces.\"~/dev/app\"]\nharness = \"pi\"\n",
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .join("dev/app");
+        assert_eq!(config.harness(&home, &home), Some("pi"));
+        let elsewhere = Path::new("/elsewhere");
+        assert_eq!(config.harness(elsewhere, elsewhere), Some("claude"));
+    }
+
+    /// A directory's own profile wins, and a leading `~/` is the home
+    /// directory, as for a directory's key.
+    #[test]
+    fn a_directorys_profile_wins_and_its_home_is_expanded() {
+        let config = Config::parse(
+            "[agent]\nharness_profile = \"/shared\"\n\
+             [workspaces.\"/r\"]\nharness_profile = \"~/profiles/pi\"\n",
+        )
+        .unwrap();
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        let (r, other) = (Path::new("/r"), Path::new("/other"));
+        assert_eq!(config.harness_profile(r, r), Some(home.join("profiles/pi")));
+        assert_eq!(
+            config.harness_profile(other, other),
+            Some(PathBuf::from("/shared"))
+        );
+    }
+
+    /// A blank agent, command, or profile counts as unset.
+    #[test]
+    fn a_blank_agent_counts_as_none() {
+        let config = Config::parse(
+            "[agent]\nharness = \" \"\nharness_command = \" \"\nharness_profile = \" \"\n\
+             [workspaces.\"/r\"]\nharness = \"\"\nharness_profile = \" \"\n",
+        )
+        .unwrap();
+        let r = Path::new("/r");
+        assert_eq!(config.harness(r, r), None);
+        assert_eq!(config.harness_command(), None);
+        assert_eq!(config.harness_profile(r, r), None);
+    }
+
+    /// An agent off the list fails the load, naming the key and the value.
+    #[test]
+    fn an_unknown_agent_fails_the_load() {
+        let error = Config::parse("[agent]\nharness = \"aider\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("agent.harness") && text.contains("aider"),
+            "{text}"
+        );
+        let error = Config::parse("[workspaces.\"/r\"]\nharness = \"aider\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("harness") && text.contains("aider"), "{text}");
+    }
+
+    /// A custom command that is not plain words fails the load.
+    #[test]
+    fn a_custom_command_that_is_not_plain_words_fails_the_load() {
+        let error = Config::parse("[agent]\nharness_command = \"a $(b)\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent.harness_command"), "{text}");
+        assert!(text.contains("wrapper script"), "{text}");
+    }
+
+    /// The five new keys are known: none is flagged as a typo.
+    #[test]
+    fn the_new_keys_are_known() {
+        let config = Config::parse(
+            "[agent]\nharness = \"custom\"\nharness_command = \"my-agent\"\nharness_profile = \"/p\"\n\
+             [workspaces.\"/r\"]\nharness = \"pi\"\nharness_profile = \"/q\"\n",
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+
     /// The commands that list and show agents are chosen as the hand-off
     /// command is: the directory's own wins, and a blank one counts as none.
     #[test]
@@ -1024,11 +1213,16 @@ mod tests {
                 handoff: Some("run-agent".into()),
                 agents: Some("list-agents".into()),
                 show: Some("show-agent".into()),
+                harness: Some("pi".into()),
+                harness_profile: Some("~/profiles/pi".into()),
             },
         );
         config.agent.handoff = Some("run-agent".into());
         config.agent.agents = Some("list-agents".into());
         config.agent.show = Some("show-agent".into());
+        config.agent.harness = Some("custom".into());
+        config.agent.harness_command = Some("my-agent --flag".into());
+        config.agent.harness_profile = Some("~/profiles/agent".into());
         let written = toml::to_string(&config).unwrap();
         assert!(Config::parse(&written).unwrap().warnings.is_empty());
         let table: toml::Table = toml::from_str(&written).unwrap();
@@ -1365,7 +1559,7 @@ mod tests {
                 })
                 .collect();
             let value: toml_edit::Value = match definition.kind {
-                Kind::Text => "some text".into(),
+                Kind::Text | Kind::Words => "some text".into(),
                 Kind::Number { min, .. } => min.into(),
                 Kind::Switch => false.into(),
                 Kind::Choice(choices) => choices[choices.len() - 1].into(),
