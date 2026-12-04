@@ -162,6 +162,16 @@ impl PaneKey {
         if key.scrolls() {
             return Err(format!("`{text}` is kept for scrolling"));
         }
+        if ctrl && code == PaneKeyCode::Char('c') {
+            return Err(format!(
+                "`{text}` quits linear-tui, so it would quit on the press meant to go back to the agent"
+            ));
+        }
+        if ctrl && matches!(code, PaneKeyCode::Char('m' | 'i' | '[')) {
+            return Err(format!(
+                "`{text}` cannot leave: a terminal without the Kitty keyboard protocol sends ctrl+m, ctrl+i and ctrl+[ as Enter, Tab and Esc, which the agent could then never be sent"
+            ));
+        }
         if !ctrl && !alt && !matches!(code, PaneKeyCode::F(_)) {
             return Err(format!(
                 "`{text}` must carry Ctrl or Alt, or be a function key, such as ctrl+\\ or f12"
@@ -399,6 +409,31 @@ mod tests {
         for text in ["shift+pageup", "shift+pagedown"] {
             let refusal = PaneKey::leave_key(text).unwrap_err();
             assert!(refusal.contains("scrolling"), "{refusal}");
+        }
+    }
+
+    /// Ctrl+C quits linear-tui from the board, so as a leave key it would
+    /// quit on the press meant to go back to the agent.
+    #[test]
+    fn ctrl_c_cannot_leave_because_it_quits() {
+        for text in ["ctrl+c", "Ctrl+C", "ctrl+alt+c", "ctrl+shift+c"] {
+            let refusal = PaneKey::leave_key(text).unwrap_err();
+            assert!(refusal.contains("quits linear-tui"), "{text}: {refusal}");
+        }
+        assert!(PaneKey::leave_key("alt+c").is_ok());
+    }
+
+    /// A terminal without the Kitty keyboard protocol sends Ctrl+M, Ctrl+I
+    /// and Ctrl+[ as Enter, Tab and Esc, so as leave keys those three could
+    /// never again be sent to the agent.
+    #[test]
+    fn keys_a_plain_terminal_sends_as_enter_tab_and_esc_cannot_leave() {
+        for text in ["ctrl+m", "ctrl+i", "ctrl+[", "ctrl+alt+m", "ctrl+shift+i"] {
+            let refusal = PaneKey::leave_key(text).unwrap_err();
+            assert!(refusal.contains("Enter, Tab and Esc"), "{text}: {refusal}");
+        }
+        for text in ["alt+m", "alt+i", "alt+["] {
+            assert!(PaneKey::leave_key(text).is_ok(), "{text}");
         }
     }
 

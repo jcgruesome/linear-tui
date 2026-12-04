@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -65,6 +65,16 @@ impl HostWatch {
                 match asked.recv_timeout(every) {
                     Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
+                }
+                // Every ask waiting now is answered by the one listing that
+                // follows: a listing can take seconds when a host is silent,
+                // and asks that queued meanwhile would each cost another.
+                loop {
+                    match asked.try_recv() {
+                        Ok(()) => {}
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
                 }
             }
         });
@@ -157,6 +167,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(watch.poll(), None);
+    }
+
+    /// Wait until at least `count` listings have completed, or fail.
+    fn listed(watch: &HostWatch, count: usize) -> usize {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let done = watch.listings.load(Ordering::SeqCst);
+            if done >= count {
+                return done;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "listing {count} did not complete within {PATIENCE:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Asks that pile up while the watcher lists, or before it wakes, cost
+    /// one listing between them, not one each.
+    #[test]
+    fn asks_that_pile_up_cost_one_listing() {
+        let running = start("watch-e", "cat");
+        let mut watch = HostWatch::start_every(running.state_dir(), Duration::from_secs(3600));
+        next(&mut watch, "the first answer").unwrap();
+        let before = listed(&watch, 1);
+        for _ in 0..20 {
+            watch.ask();
+        }
+        listed(&watch, before + 1);
+        std::thread::sleep(Duration::from_millis(500));
+        let after = watch.listings.load(Ordering::SeqCst);
+        assert!(
+            after - before <= 2,
+            "20 asks cost {} listings",
+            after - before
+        );
     }
 
     /// A state directory that cannot be read is told, with the reason.

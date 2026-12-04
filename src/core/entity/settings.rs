@@ -211,7 +211,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some(DEFAULT_LEAVE_KEY),
         section: Section::Agents,
         label: "Key that leaves the agent's terminal",
-        help: "The key that moves the keys between an agent's terminal and linear-tui, such as ctrl+\\ or f12. Every other key goes to the agent while its terminal has the keys.",
+        help: "The key that moves the keys between an agent's terminal and linear-tui, such as ctrl+\\ or f12, but not ctrl+c, which quits linear-tui, nor ctrl+m, ctrl+i or ctrl+[, which some terminals send as Enter, Tab and Esc. Every other key goes to the agent while its terminal has the keys.",
     },
     Definition {
         path: &["workspaces", "*", "team"],
