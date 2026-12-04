@@ -169,7 +169,7 @@ Rules to add to `hand_off`'s doc comment, one test each:
   - `a_profile_for_an_agent_with_no_variable_is_refused`: `droid` gives `NoProfileFor("Droid")`; `custom` gives `NoProfileFor("A custom agent")`.
   - The existing refusals (no hand-off command, viewer, issue, agent already on) still come first, in today's order: assert `NoHandoffCommand` wins over `NoHarnessCommand`.
 - [ ] **Step 2:** Run `cargo test usecase::agent` and see them fail.
-- [ ] **Step 3:** Implement. An unknown `harness` id cannot reach here (Task 2 fails the load), so treat it as a bug: `unreachable!` with the id in the message is wrong for a use case; return `Refusal::NoHarnessCommand` is wrong too. Add no branch: look the id up with `harness(id).expect("the config holds only known agents")`, and say so in a comment.
+- [ ] **Step 3:** Implement. An unknown `harness` id cannot reach here (Task 2 fails the load of a config that holds one), so it gets no refusal of its own: look the id up with `harness(id).expect("the config holds only known agents")`, and say why in a comment.
 - [ ] **Step 4:** Run `cargo test`. Expected: pass, with `usecase_spec`.
 - [ ] **Step 5:** Commit: `feat(agent): a hand-off resolves the chosen agent and its profile`.
 
@@ -279,7 +279,7 @@ pub fn commands(custom: Option<&str>) -> String;
 
 - [ ] **Step 1:** `docs/configuration.md`: the five keys in the settings tables; a section "Which coding agent a hand-off starts" with: the unset rule and the "once set, it wins" rule; a table of the nine agents (name, value, the command run with `"prompt"` shown, profile variable, whether it stops to ask for trust in a new directory, taken from the spec's research and marked "not checked by hand" for Codex, OpenCode and Qwen Code); the custom command and its plain-words rule with a three-line wrapper script example; the profile folder with a two-repository example using placeholder names (`~/.claude-acme`, `~/.claude-globex`); the agents that are not built in and why (Aider, Amp, Crush, Cursor CLI); the sentence that linear-tui never adds a flag that skips an agent's prompts.
 - [ ] **Step 2:** `examples/handoff/README.md`: the four variables; "take the new recipes before choosing Gemini CLI, OpenCode, GitHub Copilot CLI, Goose, Qwen Code or a custom command", and that an older `cmux.sh` carries only Claude Code's profile; replace the advice to export `LINEAR_TUI_AGENT` with the setting, keeping the variable as what applies when the setting is unset.
-- [ ] **Step 3:** Check: `grep -n "—" docs/configuration.md examples/handoff/README.md` prints nothing; every setting name in the docs exists in `DEFINITIONS`; `cargo test` still passes (some tests read the docs).
+- [ ] **Step 3:** Check: neither file holds an em dash (U+2014); every setting name in the docs exists in `DEFINITIONS`; `cargo test` still passes (some tests read the docs).
 - [ ] **Step 4:** Commit: `docs(agent): choosing the hand-off's coding agent and its profile`.
 
 ---
