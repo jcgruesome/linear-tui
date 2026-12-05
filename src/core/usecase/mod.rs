@@ -224,6 +224,19 @@ pub enum Refusal {
     /// No hand-off command is configured.
     #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
     NoHandoffCommand,
+    /// The coding agent is `custom`, and no command says how to start it.
+    #[error(
+        "The coding agent is set to custom: set agent.harness_command to the command that starts it"
+    )]
+    NoHarnessCommand,
+    /// A profile folder is set, but no coding agent says whose it is.
+    #[error("A profile folder is set: set agent.harness to say which coding agent it is for")]
+    ProfileNeedsHarness,
+    /// The coding agent chosen has no variable that names a profile folder.
+    #[error(
+        "{0} has no profile folder that linear-tui knows of: unset harness_profile, or start it from a wrapper script"
+    )]
+    NoProfileFor(String),
     /// An agent already works on the issue to hand off.
     #[error("An agent is already working on {0}: `g w` goes to it")]
     AgentAlreadyOn(String),

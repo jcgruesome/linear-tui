@@ -33,15 +33,16 @@ pub struct CommandWatch {
 }
 
 impl CommandWatch {
-    /// Start running `command` in `workspace`. It stops when this is dropped.
-    pub fn start(command: String, workspace: PathBuf) -> Self {
+    /// Start running `command` in `workspace`, telling it the agents'
+    /// programs in `LINEAR_TUI_AGENT_COMMANDS`. It stops when this is dropped.
+    pub fn start(command: String, workspace: PathBuf, commands: String) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let (ask, asked) = mpsc::channel();
         let shared = Arc::clone(&latest);
         std::thread::spawn(move || {
             let mut last: Option<Vec<AgentLink>> = None;
             loop {
-                let agents = list(&command, &workspace, LIMIT);
+                let agents = list(&command, &workspace, &commands, LIMIT);
                 if last.as_ref() != Some(&agents) {
                     *shared.lock().expect("agents lock") = Some(agents.clone());
                     last = Some(agents);
@@ -67,14 +68,16 @@ impl CommandWatch {
     }
 }
 
-/// One run of the command. Anything but a clean exit with agents that parse
-/// counts as no agents, with a warning in the log.
-fn list(command: &str, workspace: &Path, limit: Duration) -> Vec<AgentLink> {
+/// One run of the command, with `commands` (the agents' programs, by spaces)
+/// in `LINEAR_TUI_AGENT_COMMANDS`. Anything but a clean exit with agents that
+/// parse counts as no agents, with a warning in the log.
+fn list(command: &str, workspace: &Path, commands: &str, limit: Duration) -> Vec<AgentLink> {
     let mut shell = Command::new("sh");
     shell
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
+        .env("LINEAR_TUI_AGENT_COMMANDS", commands)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -161,6 +164,9 @@ mod tests {
 
     const ONE: &str = r#"{"version":1,"agents":[{"pane":"p1","agent":"claude","status":"working","issue":"ENG-42"}]}"#;
 
+    /// What the tests tell the command its agents are.
+    const COMMANDS: &str = "claude codex";
+
     fn here() -> PathBuf {
         std::env::temp_dir()
     }
@@ -168,7 +174,7 @@ mod tests {
     /// The command's JSON is read as the herdr plugin's file is.
     #[test]
     fn the_commands_output_lists_the_agents() {
-        let agents = list(&format!("printf '%s' '{ONE}'"), &here(), LIMIT);
+        let agents = list(&format!("printf '%s' '{ONE}'"), &here(), COMMANDS, LIMIT);
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].issue.as_deref(), Some("ENG-42"));
         assert_eq!(agents[0].pane, "p1");
@@ -177,20 +183,28 @@ mod tests {
     /// A command that fails counts as no agents.
     #[test]
     fn a_failing_command_lists_no_agents() {
-        assert!(list(&format!("printf '%s' '{ONE}'; exit 3"), &here(), LIMIT).is_empty());
+        assert!(
+            list(
+                &format!("printf '%s' '{ONE}'; exit 3"),
+                &here(),
+                COMMANDS,
+                LIMIT
+            )
+            .is_empty()
+        );
     }
 
     /// Output that is not the expected JSON counts as no agents.
     #[test]
     fn unreadable_output_lists_no_agents() {
-        assert!(list("echo nonsense", &here(), LIMIT).is_empty());
+        assert!(list("echo nonsense", &here(), COMMANDS, LIMIT).is_empty());
     }
 
     /// A command that hangs is stopped at the limit and counts as no agents.
     #[test]
     fn a_hung_command_is_stopped() {
         let started = Instant::now();
-        assert!(list("sleep 30", &here(), Duration::from_millis(200)).is_empty());
+        assert!(list("sleep 30", &here(), COMMANDS, Duration::from_millis(200)).is_empty());
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -200,7 +214,7 @@ mod tests {
         let noted =
             std::env::temp_dir().join(format!("linear-tui-agents-hung-{}.pid", std::process::id()));
         let command = format!("sleep 30 & echo $! > '{}'; wait", noted.display());
-        assert!(list(&command, &here(), Duration::from_millis(500)).is_empty());
+        assert!(list(&command, &here(), COMMANDS, Duration::from_millis(500)).is_empty());
 
         let pid: i32 = std::fs::read_to_string(&noted)
             .unwrap()
@@ -223,7 +237,8 @@ mod tests {
     /// The watch hands over the first answer, then nothing until it changes.
     #[test]
     fn the_watch_reports_an_answer_once() {
-        let mut watch = CommandWatch::start(format!("printf '%s' '{ONE}'"), here());
+        let mut watch =
+            CommandWatch::start(format!("printf '%s' '{ONE}'"), here(), COMMANDS.into());
         let started = Instant::now();
         let first = loop {
             if let Some(agents) = watch.poll() {
@@ -234,5 +249,14 @@ mod tests {
         };
         assert_eq!(first.len(), 1);
         assert!(watch.poll().is_none());
+    }
+
+    /// The command learns which programs are agents from its environment.
+    #[test]
+    fn the_command_is_told_every_agents_command() {
+        let command = r#"printf '{"version":1,"agents":[{"pane":"p","agent":"x","status":"idle","issue":"%s"}]}' "$LINEAR_TUI_AGENT_COMMANDS""#;
+        let agents = list(command, &here(), "claude codex mytool", LIMIT);
+        assert_eq!(agents.len(), 1, "{agents:?}");
+        assert_eq!(agents[0].issue.as_deref(), Some("claude codex mytool"));
     }
 }

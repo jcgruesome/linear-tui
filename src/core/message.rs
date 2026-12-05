@@ -465,6 +465,7 @@ mod tests {
             branch: String::new(),
             prompt: String::new(),
             notes: 0,
+            agent: None,
         };
         let request: Request = agent::Request::Launch(launch).into();
         assert_eq!(failure(&request), "Failed to hand off");

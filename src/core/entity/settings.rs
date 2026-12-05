@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::HARNESS_CHOICES;
 use super::pane::DEFAULT_LEAVE_KEY;
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
@@ -73,6 +74,9 @@ impl fmt::Display for Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Text,
+    /// Text that passes [`plain_words`]: words separated by spaces, nothing
+    /// a shell would read.
+    Words,
     Number {
         min: i64,
         max: i64,
@@ -206,6 +210,30 @@ pub const DEFINITIONS: &[Definition] = &[
         help: "The shell command that brings an agent beside linear-tui, or sends it back.",
     },
     Definition {
+        path: &["agent", "harness"],
+        kind: Kind::Choice(HARNESS_CHOICES),
+        default: None,
+        section: Section::Agents,
+        label: "Coding agent",
+        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT.",
+    },
+    Definition {
+        path: &["agent", "harness_command"],
+        kind: Kind::Words,
+        default: None,
+        section: Section::Agents,
+        label: "Custom agent command",
+        help: "Used only when the agent is custom. Words separated by spaces, with no quoting. The prompt is added as its last argument.",
+    },
+    Definition {
+        path: &["agent", "harness_profile"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Profile folder",
+        help: "The folder the agent keeps its account in. It needs the agent to be set.",
+    },
+    Definition {
         path: &["agent", "leave_key"],
         kind: Kind::KeyPress,
         default: Some(DEFAULT_LEAVE_KEY),
@@ -244,6 +272,22 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Directory,
         label: "Show-agent command",
         help: "The command that shows an agent for this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "harness"],
+        kind: Kind::Choice(HARNESS_CHOICES),
+        default: None,
+        section: Section::Directory,
+        label: "Coding agent",
+        help: "The coding agent a hand-off starts in this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "harness_profile"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Profile folder",
+        help: "The folder the agent keeps its account in for this directory. It needs the agent to be set.",
     },
 ];
 
@@ -326,7 +370,7 @@ mod tests {
             };
             let name = definition.path.join(".");
             match definition.kind {
-                Kind::Text => {}
+                Kind::Text | Kind::Words => {}
                 Kind::Number { min, max } => {
                     let number: i64 = default.parse().unwrap_or_else(|_| panic!("{name}"));
                     assert!((min..=max).contains(&number), "{name}");

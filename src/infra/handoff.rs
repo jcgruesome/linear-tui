@@ -51,23 +51,56 @@ async fn launch_in(
     workspace: &Path,
     limit: Duration,
 ) -> Result<()> {
+    use std::ffi::OsString;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use anyhow::bail;
+
+    // Checked before anything is written: a missing profile folder would
+    // start the agent with a fresh, empty profile. So would a relative one:
+    // the command runs in the workspace, not where linear-tui does.
+    if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+        if !folder.is_absolute() {
+            bail!(
+                "the profile folder {} must be a full path or start with ~/",
+                folder.display()
+            );
+        }
+        if !folder.is_dir() {
+            if folder.exists() {
+                bail!("the profile folder {} is not a folder", folder.display());
+            }
+            bail!("the profile folder {} does not exist", folder.display());
+        }
+    }
     let dir = state_dir.join("handoff");
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-{millis}", launch.identifier);
     let prompt = dir.join(format!("{name}.md"));
     crate::private_file::write(&prompt, launch.prompt.as_bytes())?;
     clear_old(&dir);
-    let envs: [(&str, &std::ffi::OsStr); 6] = [
-        ("LINEAR_TUI_ISSUE", launch.identifier.as_ref()),
-        ("LINEAR_TUI_TITLE", launch.title.as_ref()),
-        ("LINEAR_TUI_URL", launch.url.as_ref()),
-        ("LINEAR_TUI_BRANCH", launch.branch.as_ref()),
-        ("LINEAR_TUI_PROMPT_FILE", prompt.as_ref()),
-        ("LINEAR_TUI_WORKSPACE", workspace.as_ref()),
+    let mut envs: Vec<(&str, OsString)> = vec![
+        ("LINEAR_TUI_ISSUE", launch.identifier.clone().into()),
+        ("LINEAR_TUI_TITLE", launch.title.clone().into()),
+        ("LINEAR_TUI_URL", launch.url.clone().into()),
+        ("LINEAR_TUI_BRANCH", launch.branch.clone().into()),
+        ("LINEAR_TUI_PROMPT_FILE", prompt.clone().into()),
+        ("LINEAR_TUI_WORKSPACE", workspace.into()),
     ];
-    run(&launch.command, &envs, &dir, &name, workspace, limit).await
+    // With no agent chosen, none of these is set, cleared or changed.
+    if let Some(agent) = &launch.agent {
+        let program = agent
+            .command
+            .first()
+            .expect("an agent command is never empty");
+        envs.push(("LINEAR_TUI_AGENT", program.clone().into()));
+        envs.push(("LINEAR_TUI_AGENT_COMMAND", agent.command.join(" ").into()));
+        if let Some((var, folder)) = &agent.profile {
+            envs.push((var, folder.clone().into()));
+            envs.push(("LINEAR_TUI_AGENT_PROFILE_VAR", (*var).into()));
+        }
+    }
+    run(&launch.command, envs, &dir, &name, workspace, limit).await
 }
 
 /// Run the show command for `show`: it brings an agent beside linear-tui,
@@ -81,12 +114,12 @@ pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
     let workspace = snapshot::workspace_of(&std::env::current_dir()?);
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-show-{millis}", show.identifier);
-    let envs: [(&str, &std::ffi::OsStr); 3] = [
-        ("LINEAR_TUI_ISSUE", show.identifier.as_ref()),
-        ("LINEAR_TUI_PANE", show.pane.as_ref()),
-        ("LINEAR_TUI_WORKSPACE", workspace.as_ref()),
+    let envs: Vec<(&str, std::ffi::OsString)> = vec![
+        ("LINEAR_TUI_ISSUE", show.identifier.clone().into()),
+        ("LINEAR_TUI_PANE", show.pane.clone().into()),
+        ("LINEAR_TUI_WORKSPACE", workspace.clone().into()),
     ];
-    run(&show.command, &envs, &dir, &name, &workspace, LIMIT).await
+    run(&show.command, envs, &dir, &name, &workspace, LIMIT).await
 }
 
 /// Run the show command for `show`.
@@ -100,7 +133,7 @@ pub async fn show(_show: &crate::core::entity::Show) -> Result<()> {
 #[cfg(unix)]
 async fn run(
     command: &str,
-    envs: &[(&str, &std::ffi::OsStr)],
+    envs: Vec<(&str, std::ffi::OsString)>,
     dir: &Path,
     name: &str,
     workspace: &Path,
@@ -120,7 +153,7 @@ async fn run(
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
-        .envs(envs.iter().copied())
+        .envs(envs)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr)
@@ -222,6 +255,7 @@ mod tests {
             branch: "me/eng-42-checkout".into(),
             prompt: "Work on ENG-42: Checkout fails\n".into(),
             notes: 0,
+            agent: None,
         }
     }
 
@@ -370,6 +404,185 @@ mod tests {
         launch_in(&launch("true"), &dir, &dir, LIMIT).await.unwrap();
         assert!(!old.exists());
         assert!(recent.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A launch of ENG-42 that writes its environment, with `agent` chosen.
+    fn agent_launch(agent: Option<crate::core::entity::AgentStart>) -> Launch {
+        Launch {
+            agent,
+            ..launch(WRITE_ENV)
+        }
+    }
+
+    fn start(
+        command: &[&str],
+        profile: Option<(&'static str, PathBuf)>,
+    ) -> crate::core::entity::AgentStart {
+        crate::core::entity::AgentStart {
+            command: command.iter().map(|w| w.to_string()).collect(),
+            profile,
+        }
+    }
+
+    /// Whatever the test process exports, the command sees the same: this
+    /// adds, clears and changes none of the three variables.
+    #[tokio::test]
+    async fn with_no_agent_the_command_gains_no_variable() {
+        let dir = scratch("no-agent");
+        launch_in(&agent_launch(None), &dir, &dir, LIMIT)
+            .await
+            .unwrap();
+        let env = environment(&dir);
+        for name in [
+            "LINEAR_TUI_AGENT",
+            "LINEAR_TUI_AGENT_COMMAND",
+            "LINEAR_TUI_AGENT_PROFILE_VAR",
+        ] {
+            let inherited = std::env::var(name).ok();
+            assert_eq!(env.get(name), inherited.as_ref(), "{name}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A variable the person exported still arrives when no agent is chosen.
+    #[tokio::test]
+    async fn with_no_agent_what_the_person_exported_passes_through() {
+        let dir = scratch("pass-through");
+        launch_in(&agent_launch(None), &dir, &dir, LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(environment(&dir)["PATH"], std::env::var("PATH").unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_agent_is_named_two_ways() {
+        let dir = scratch("agent-named");
+        let agent = start(&["goose", "run", "-s", "-t"], None);
+        launch_in(&agent_launch(Some(agent)), &dir, &dir, LIMIT)
+            .await
+            .unwrap();
+        let env = environment(&dir);
+        assert_eq!(env["LINEAR_TUI_AGENT"], "goose");
+        assert_eq!(env["LINEAR_TUI_AGENT_COMMAND"], "goose run -s -t");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_profile_is_given_by_name_and_by_value() {
+        let dir = scratch("profile");
+        let folder = scratch("profile-folder");
+        let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", folder.clone())));
+        launch_in(&agent_launch(Some(agent)), &dir, &dir, LIMIT)
+            .await
+            .unwrap();
+        let env = environment(&dir);
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], folder.display().to_string());
+        assert_eq!(env["LINEAR_TUI_AGENT_PROFILE_VAR"], "CLAUDE_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn a_profile_folder_that_is_missing_stops_the_hand_off() {
+        let dir = scratch("profile-missing");
+        let missing = dir.join("nowhere");
+        let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", missing.clone())));
+        let launch = Launch {
+            command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
+            ..agent_launch(Some(agent))
+        };
+        let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&missing.display().to_string()), "{text}");
+        assert!(text.contains("does not exist"), "{text}");
+        assert!(!dir.join("ran").exists());
+        assert!(
+            !dir.join("handoff").exists()
+                || fs::read_dir(dir.join("handoff")).unwrap().next().is_none()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_is_a_file_stops_the_hand_off() {
+        let dir = scratch("profile-file");
+        let file = dir.join("a-file");
+        fs::write(&file, "x").unwrap();
+        let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", file.clone())));
+        let error = launch_in(&agent_launch(Some(agent)), &dir, &dir, LIMIT)
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&file.display().to_string()), "{text}");
+        assert!(text.contains("is not a folder"), "{text}");
+        assert!(!dir.join("env").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The launch of a profile folder written as `folder`, whose command
+    /// would leave a `ran` file in the workspace.
+    async fn refused_folder(name: &str, folder: &str, make: bool) -> (PathBuf, String) {
+        let dir = scratch(name);
+        if make {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let agent = start(
+            &["claude"],
+            Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))),
+        );
+        let launch = Launch {
+            command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
+            ..agent_launch(Some(agent))
+        };
+        let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
+        (dir, error.to_string())
+    }
+
+    fn nothing_left(dir: &Path) {
+        assert!(!dir.join("ran").exists());
+        assert!(
+            !dir.join("handoff").exists()
+                || fs::read_dir(dir.join("handoff")).unwrap().next().is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relative_profile_folder_is_refused() {
+        // It exists under the workspace, which is not linear-tui's own
+        // working directory, so the agent would not find the same folder.
+        let (dir, text) = refused_folder("profile-relative", "profile", true).await;
+        assert!(text.contains("profile"), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_relative_profile_folder_that_exists_here_is_refused() {
+        // `src` exists beside Cargo.toml, where tests run.
+        let (dir, text) = refused_folder("profile-relative-here", "src", false).await;
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_bare_tilde_profile_folder_is_refused() {
+        let (dir, text) = refused_folder("profile-tilde", "~", false).await;
+        assert!(text.contains('~'), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
+        nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

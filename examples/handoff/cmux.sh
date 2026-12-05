@@ -13,18 +13,31 @@
 #   LINEAR_TUI_BRANCH       branch to create (required)
 #   LINEAR_TUI_PROMPT_FILE  the prompt; copied, as linear-tui deletes its own
 #   LINEAR_TUI_WORKSPACE    the repository's path
+#   LINEAR_TUI_AGENT_COMMAND  the agent's command and the words before the
+#                           prompt, e.g. `goose run -s -t`; set when the
+#                           `harness` setting is; the prompt is added last
+#   LINEAR_TUI_AGENT        the first word of that, e.g. goose
+#   LINEAR_TUI_AGENT_PROFILE_VAR  name of the agent's own profile variable,
+#                           e.g. CLAUDE_CONFIG_DIR, set with a profile folder;
+#                           that variable is passed on to the agent
 # Reads (yours):
-#   LINEAR_TUI_AGENT        agent command on PATH (default: claude)
-#   CLAUDE_CONFIG_DIR       passed on to the agent when set
+#   LINEAR_TUI_AGENT        agent on PATH, when the command is not given
+#                           (default: claude)
+#   CLAUDE_CONFIG_DIR       passed on to the agent when set, and no profile
+#                           variable is named
 #
 # Point `handoff` at it in linear-tui's config.toml:
 #
 #   [agent]
 #   handoff = "/path/to/cmux.sh"
 #
-#   # a different Claude profile for one repository:
+#   # a different agent and profile for one repository:
 #   [workspaces."/path/to/repo"]
-#   handoff = "CLAUDE_CONFIG_DIR=/path/to/profile /path/to/cmux.sh"
+#   harness = "codex"
+#   harness_profile = "~/.codex-acme"
+#
+# A variable written into the handoff line wins over `harness_profile`, so
+# remove it when you set the setting.
 set -eu
 # Byte-wise character ranges and sed, whatever the user's locale.
 LC_ALL=C
@@ -40,10 +53,31 @@ quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-agent="${LINEAR_TUI_AGENT:-claude}"
+# The agent is the words of LINEAR_TUI_AGENT_COMMAND when linear-tui gives it
+# (split on blanks, never read as shell), else the one word LINEAR_TUI_AGENT.
+if [ -n "${LINEAR_TUI_AGENT_COMMAND:-}" ]; then
+  set -f
+  # shellcheck disable=SC2086 # splitting on blanks is the point
+  set -- $LINEAR_TUI_AGENT_COMMAND
+  set +f
+  [ $# -gt 0 ] || fail "LINEAR_TUI_AGENT_COMMAND has no words"
+else
+  set -- "${LINEAR_TUI_AGENT:-claude}"
+fi
+agent="$1"
+# A word that starts with a dash would be read as an option by `command -v`.
+case "$agent" in
+-*) fail "not an agent: $agent" ;;
+esac
 command -v cmux >/dev/null 2>&1 || fail "cmux is not on PATH"
 command -v "$agent" >/dev/null 2>&1 || fail "$agent is not on PATH"
 [ -n "${LINEAR_TUI_BRANCH:-}" ] || fail "LINEAR_TUI_BRANCH is empty"
+# The name of the variable to carry into the new terminal is spliced into
+# shell below, so it must be a plain name.
+profile_var="${LINEAR_TUI_AGENT_PROFILE_VAR:-CLAUDE_CONFIG_DIR}"
+case "$profile_var" in
+[0-9]* | *[!A-Za-z0-9_]*) fail "not a variable name: LINEAR_TUI_AGENT_PROFILE_VAR=$profile_var" ;;
+esac
 case "${LINEAR_TUI_ISSUE:-}" in
 '' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEAR_TUI_ISSUE:-}" ;;
 esac
@@ -88,10 +122,16 @@ cp "$LINEAR_TUI_PROMPT_FILE" "$prompt" || {
 }
 
 cmd=""
-if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-  cmd="CLAUDE_CONFIG_DIR=$(quote "$CLAUDE_CONFIG_DIR") "
+# The new terminal does not inherit this environment, so carry the profile
+# variable across. The name was checked above.
+eval "profile_value=\"\${$profile_var:-}\""
+if [ -n "$profile_value" ]; then
+  cmd="$profile_var=$(quote "$profile_value") "
 fi
-cmd="$cmd$(quote "$agent") \"\$(cat $(quote "$prompt"))\"; rm -f $(quote "$prompt")"
+for word in "$@"; do
+  cmd="$cmd$(quote "$word") "
+done
+cmd="$cmd\"\$(cat $(quote "$prompt"))\"; rm -f $(quote "$prompt")"
 
 # cmux is the point of no return: once it has opened the workspace the agent
 # is running, so a signal arriving during the call must never undo the

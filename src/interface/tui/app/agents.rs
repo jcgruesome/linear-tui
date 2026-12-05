@@ -106,6 +106,11 @@ impl App {
             &self.notes,
             &id,
             self.handoff.as_deref(),
+            &usecase::agent::Chosen {
+                harness: self.harness.as_deref(),
+                command: self.harness_command.as_deref(),
+                profile: self.harness_profile.as_deref(),
+            },
         );
         let launch = match outcome {
             Ok(launch) => launch,
@@ -244,6 +249,7 @@ mod tests {
             branch: String::new(),
             prompt: String::new(),
             notes: 0,
+            agent: None,
         }
     }
 

@@ -21,7 +21,7 @@ use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
 use crate::infra::{dispatch, herdr, settings};
-use crate::interface::cli::{self, Host, Linear, USAGE};
+use crate::interface::cli::{self, ChosenAgent, Host, Linear, USAGE};
 
 /// Run the subcommand `args` names.
 pub async fn run(args: &[String]) -> Result<()> {
@@ -91,6 +91,17 @@ impl Host for Infra {
         config
             .handoff_command(&snapshot::workspace_of(cwd), cwd)
             .map(String::from)
+    }
+
+    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent> {
+        // The file can be broken between this load and the one in `linear()`.
+        let config = Config::load()?;
+        let workspace = snapshot::workspace_of(cwd);
+        Ok((
+            config.harness(&workspace, cwd).map(String::from),
+            config.harness_command().map(String::from),
+            config.harness_profile(&workspace, cwd),
+        ))
     }
 
     fn settings(&self) -> Result<Settings> {

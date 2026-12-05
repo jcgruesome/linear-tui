@@ -67,6 +67,10 @@ mod tui;
 pub use headless::Linear;
 pub use issue::issue_key;
 
+/// The coding agent a hand-off starts, as the settings give it: the agent,
+/// the words of a custom one, and the profile folder.
+pub type ChosenAgent = (Option<String>, Option<String>, Option<PathBuf>);
+
 /// What the subcommands need from the world outside linear-tui.
 pub trait Host {
     type Linear: Linear;
@@ -96,6 +100,11 @@ pub trait Host {
 
     /// The hand-off command configured for `cwd`, if any.
     fn handoff_command(&self, cwd: &Path) -> Option<String>;
+
+    /// The coding agent chosen for `cwd`, as the hand-off takes it: the
+    /// agent, the words of a custom one, and the profile folder. A config
+    /// file that cannot be read is an error.
+    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent>;
 
     /// The coding agents known to work on issues: herdr's, inside herdr,
     /// and the running agents hosted by linear-tui in the acting workspace.

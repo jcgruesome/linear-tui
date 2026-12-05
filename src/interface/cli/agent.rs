@@ -231,6 +231,9 @@ mod tests {
         fn handoff_command(&self, _cwd: &Path) -> Option<String> {
             unreachable!("the agent commands run no hand-off")
         }
+        fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
+            unreachable!()
+        }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!("the agent commands read hosted agents alone")
         }

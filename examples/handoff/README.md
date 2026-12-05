@@ -23,6 +23,19 @@ environment variables.
 | `LINEAR_TUI_PROMPT_FILE` | Path of the prompt, a file only the user can read |
 | `LINEAR_TUI_WORKSPACE` | The repository's path |
 
+When the `harness` setting is set, linear-tui adds these.
+
+| Variable | Example |
+| --- | --- |
+| `LINEAR_TUI_AGENT_COMMAND` | `goose run -s -t`: the agent's command and the words before the prompt. A recipe runs it with the prompt as one more argument. |
+| `LINEAR_TUI_AGENT` | `goose`: the first word of that |
+| `LINEAR_TUI_AGENT_PROFILE_VAR` | `CLAUDE_CONFIG_DIR`: set with a `harness_profile`; the name of the agent's own profile variable, which holds the folder's path |
+
+Which agent, and which profile folder, are settings: see
+[Which coding agent a hand-off starts](../../docs/configuration.md#which-coding-agent-a-hand-off-starts).
+A recipe uses `LINEAR_TUI_AGENT_COMMAND` when it is there and ignores
+`LINEAR_TUI_AGENT` then.
+
 Treat all of them as untrusted text: a title can contain quotes, `$(...)`, or
 newlines. linear-tui deletes the prompt file after a day, so copy it if the
 agent needs it later.
@@ -46,15 +59,30 @@ when that worktree exists, with `already handed off: <path> (remove that
 worktree and its branch to hand it off again)`, and removes what it made when
 git or cmux fails.
 
-- `LINEAR_TUI_AGENT` names the agent command (default `claude`): a single command name, with no
-  arguments.
-- `CLAUDE_CONFIG_DIR`, when set, is passed to the agent. Choose a profile per
-  repository in `config.toml`:
+- The `harness` setting chooses the agent; the script runs
+  `LINEAR_TUI_AGENT_COMMAND` with the prompt as its last argument. When the
+  setting is unset, `LINEAR_TUI_AGENT` names the agent command (default
+  `claude`): a single command name, with no arguments. Once the setting is
+  set, it wins over `LINEAR_TUI_AGENT`.
+- A `harness_profile` reaches the agent in the variable named by
+  `LINEAR_TUI_AGENT_PROFILE_VAR`, which the script carries into the new cmux
+  terminal. Without that name, `CLAUDE_CONFIG_DIR`, when set, is passed to the
+  agent as before. Choose a profile per repository in `config.toml`:
 
 ```toml
-[workspaces."/path/to/repo"]
-handoff = "CLAUDE_CONFIG_DIR=/path/to/profile /path/to/cmux.sh"
+[agent]
+harness = "claude"
+
+[workspaces."~/dev/acme-app"]
+harness_profile = "~/.claude-acme"
 ```
+
+Take the new recipes before choosing Gemini CLI, OpenCode, GitHub Copilot CLI,
+Goose, Qwen Code or a custom command. An older copy of a recipe reads only
+`LINEAR_TUI_AGENT` and passes the prompt bare, which is right for Claude Code,
+Codex, pi and Droid and starts the others the wrong way, and linear-tui cannot
+tell. An older `cmux.sh` carries only Claude Code's profile, so a profile for
+any other agent is dropped without a message.
 
 Check it with `shellcheck -x examples/handoff/cmux.sh`.
 
@@ -69,10 +97,21 @@ agents = "/path/to/cmux-agents.sh"
 show = "/path/to/cmux-show.sh"
 ```
 
-- `cmux-agents.sh` lists the cmux terminals that run the agent (`claude`, or
-  `LINEAR_TUI_AGENT`) in a checkout whose branch names an issue. cmux does
-  not say whether an agent is working or waiting, so each is listed with the
-  status `unknown`.
+- `cmux-agents.sh` lists the cmux terminals that run any built-in agent (or
+  the first word of the custom command) in a checkout whose branch names an
+  issue. linear-tui gives it their commands in `LINEAR_TUI_AGENT_COMMANDS`.
+  An exported `LINEAR_TUI_AGENT` is looked for as well, so an agent that is
+  not built in can be marked. Without the list, it looks for
+  `LINEAR_TUI_AGENT`, or `claude`.
+  - A terminal matches when its program's name is an agent's command, or when
+    the program is `node`, `bun` or `deno` and the script's name is. A command
+    given by its path is matched by its base name. A program path with a space
+    in it is not matched. A wrapper such as `env claude` is not matched. The
+    prompt in the arguments is never searched.
+  - Another program with an agent's name, such as the `goose` database
+    migration tool, is marked while it runs in an issue's checkout.
+  - cmux does not say whether an agent is working or waiting, so each is
+    listed with the status `unknown`.
 - `cmux-show.sh` is run by `g` `w`. It moves the agent's terminal into a split
   to the right of linear-tui, or, when it is already there, back to a
   workspace named after the issue. Nothing is restarted. Set
@@ -99,8 +138,12 @@ binary that has it) on PATH.
 - The agent cannot be seen yet: `linear-tui agent list` shows that it runs
   and its state, and `linear-tui agent stop <issue>` ends it. An agent that
   stops to ask (a trust or permission prompt) waits there unseen, with the
-  issue already picked up, so configure the agent to run without prompts.
-- `LINEAR_TUI_AGENT` names the agent command (default `claude`), and
-  `CLAUDE_CONFIG_DIR`, when set, reaches the agent, as with `cmux.sh`.
+  issue already picked up. linear-tui adds no flag to skip those prompts, so
+  settle them before a hand-off: open the agent once in the repository to
+  trust it, or set the agent's own option in its own configuration.
+- The agent is chosen as with `cmux.sh`: `LINEAR_TUI_AGENT_COMMAND` when the
+  `harness` setting is set, else `LINEAR_TUI_AGENT` (default `claude`). A
+  profile folder, or `CLAUDE_CONFIG_DIR` when set, reaches the agent, because
+  the host and the agent inherit the script's environment.
 
 Check it with `shellcheck examples/handoff/host.sh`.

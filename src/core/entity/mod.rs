@@ -12,6 +12,7 @@
 mod agent;
 mod cycle;
 mod favorite;
+mod harness;
 pub mod ids;
 mod instance;
 mod issue;
@@ -29,6 +30,7 @@ mod view;
 pub use agent::*;
 pub use cycle::*;
 pub use favorite::*;
+pub use harness::*;
 pub use ids::*;
 pub use instance::*;
 pub use issue::*;
