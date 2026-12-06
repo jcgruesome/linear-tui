@@ -191,6 +191,10 @@ wires the two outer layers together, and what every outer layer is handed.
     `state.rs` an agent's state from its output; `pane.rs` the pane's engine,
     one thread per open pane that mirrors a host's terminal into a
     `PaneScreen` (every ghostty-vt handle lives and dies on that thread),
+    with `pane/reader.rs` reading the mirror as plain data, `pane/paste.rs`
+    a paste encoded and sent whole, `pane/scroll.rs` the mirror's own
+    scrolling, `pane/hold.rs` the synchronized-output hold and
+    `pane/tests.rs` its tests;
     `keys.rs` the key encoder it uses and `mouse.rs` its wheel encoder; `watch.rs` lists the hosts in the
     background for the main loop; `support.rs` stub hosts on real PTYs for
     tests
