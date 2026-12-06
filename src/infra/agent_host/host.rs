@@ -845,6 +845,10 @@ impl Host {
                 // its group is empty or at the kill, whichever comes first.
                 let exited = self.exit.exited_at.is_some();
                 if exited && !self.group_may_have_members()? {
+                    // A member forked while the group was looked over could
+                    // be missed (see `others_in_group`). The leader is still
+                    // unreaped, so the group is still the agent's own.
+                    self.signal(Signal::KILL)?;
                     return Ok(Flow::End);
                 }
                 if now >= kill_at {

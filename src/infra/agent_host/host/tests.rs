@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::pty::{leader_exited, signal_outcome};
+use super::pty::{leader_exited, others_in_group, signal_outcome};
 use super::*;
 use crate::core::entity::AgentStatus;
 use crate::infra::agent_host::client::{self, Attached};
@@ -520,6 +520,43 @@ fn signalling_the_group_of_an_exited_agent_is_not_a_failure() {
     outcome.unwrap();
 }
 
+/// Write a process's `stat`, as Linux shows it under `/proc`, into `proc`.
+fn fake_stat(proc: &Path, pid: i32, state: char, group: i32) {
+    let dir = proc.join(pid.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    // A name with a space and a parenthesis, as a command may have.
+    let stat = format!("{pid} (odd ) name) {state} 1 {group} {group} 0 -1 4194560 0 0");
+    std::fs::write(dir.join("stat"), stat).unwrap();
+}
+
+/// What is left of a group, read from `/proc`: neither its exited leader
+/// nor a zombie counts, nor a process of another group; a live member does.
+#[test]
+fn a_group_is_left_with_its_live_members_only() {
+    let proc = scratch("proc-group");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    // The leader, exited and unreaped, a zombie member, and strangers.
+    fake_stat(&proc, 700, 'Z', 700);
+    fake_stat(&proc, 701, 'Z', 700);
+    fake_stat(&proc, 702, 'S', 900);
+    fake_stat(&proc, 900, 'R', 900);
+    std::fs::create_dir_all(proc.join("self")).unwrap();
+    std::fs::create_dir_all(proc.join("703")).unwrap(); // gone mid-read
+    assert!(!others_in_group(&proc, group).unwrap());
+    fake_stat(&proc, 704, 'S', 700);
+    assert!(others_in_group(&proc, group).unwrap());
+}
+
+/// A `stat` that does not read as one is an error, not an empty group.
+#[test]
+fn an_unreadable_stat_is_an_error() {
+    let proc = scratch("proc-garbled");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    std::fs::create_dir_all(proc.join("701")).unwrap();
+    std::fs::write(proc.join("701/stat"), "701 (sh) S").unwrap();
+    assert!(others_in_group(&proc, group).is_err());
+}
+
 /// Stopping ends the agent's children too.
 #[tokio::test(flavor = "current_thread")]
 async fn stopping_ends_the_agents_children_too() {
@@ -627,10 +664,8 @@ async fn a_stop_gives_children_until_the_kill_to_end() {
 }
 
 /// A stop of an agent that leaves nothing behind ends when the agent does,
-/// without waiting for the kill. Only on macOS: on Linux the agent, kept
-/// unreaped, still counts as a member of its group, so there the stop waits
-/// for the kill (see `group_may_have_members`).
-#[cfg(target_os = "macos")]
+/// without waiting for the kill, on Linux as on macOS (see
+/// `group_may_have_members`).
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_of_an_agent_with_nothing_left_does_not_wait_for_the_kill() {
     let mut host = start_with("host-prompt", "cat", |config| {

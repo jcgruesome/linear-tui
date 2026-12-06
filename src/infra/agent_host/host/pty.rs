@@ -11,9 +11,10 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
+#[cfg(not(target_os = "linux"))]
+use rustix::process::test_kill_process_group;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, test_kill_process_group,
-    waitid,
+    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, waitid,
 };
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
@@ -58,14 +59,88 @@ pub(super) fn signal_group(group: Pid, signal: Signal) -> std::io::Result<Signal
 }
 
 /// Whether the process group `group` may still have a member the host may
-/// signal, asked with signal 0. Meant for after the leader's exit. On macOS
-/// the answer is exact: a group whose only member is the unreaped leader
-/// answers EPERM (see `signal_outcome`). On Linux that zombie still counts
-/// as a member until the host reaps it, which it does only as it ends, so
-/// there the answer stays `true` and a stop waits for its kill.
+/// signal. Meant for after the leader's exit, while the host keeps the
+/// leader unreaped. Asked with signal 0: a group whose only member is the
+/// unreaped leader answers EPERM on macOS (see `signal_outcome`).
+#[cfg(not(target_os = "linux"))]
 pub(super) fn group_may_have_members(group: Pid) -> std::io::Result<bool> {
     let outcome = signal_outcome(test_kill_process_group(group), || leader_exited(group))?;
     Ok(outcome == Signalled::Delivered)
+}
+
+/// Whether the process group `group` may still have a member the host may
+/// signal. Meant for after the leader's exit, while the host keeps the
+/// leader unreaped. On Linux signal 0 cannot say: the unreaped leader
+/// counts as a member until the host reaps it, which it does only as it
+/// ends, so a stop would always wait for its kill. The members are looked
+/// up in `/proc` instead (see `others_in_group`).
+#[cfg(target_os = "linux")]
+pub(super) fn group_may_have_members(group: Pid) -> std::io::Result<bool> {
+    others_in_group(Path::new("/proc"), group)
+}
+
+/// Whether `proc`, laid out as Linux's `/proc`, shows a process of the group
+/// `group` other than its leader that has not exited (a zombie or a dying
+/// process does not count). A process that ends while it is looked up is
+/// gone. A process that forks and exits while `proc` is read may be missed,
+/// so a stop that finds the group empty still kills it before it ends.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> {
+    for entry in fs::read_dir(proc)? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue; // not a process: `self`, `sys`, …
+        };
+        if pid == group.as_raw_nonzero().get() {
+            continue;
+        }
+        let path = entry.path().join("stat");
+        let stat = match fs::read_to_string(&path) {
+            Ok(stat) => stat,
+            // It ended between the listing and the read.
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    || error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let (state, member_of) = state_and_group(&stat).ok_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "{} does not read as a process's stat: {stat:?}",
+                    path.display()
+                ),
+            )
+        })?;
+        if member_of == group.as_raw_nonzero().get() && !matches!(state, 'Z' | 'X' | 'x') {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A process's state and process group from its `/proc/<pid>/stat`:
+/// `pid (comm) state ppid pgrp …`, where `comm` may hold spaces and
+/// parentheses, so the fields are read after its last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn state_and_group(stat: &str) -> Option<(char, i32)> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace();
+    let state = fields.next()?;
+    let _ppid = fields.next()?;
+    let group = fields.next()?.parse().ok()?;
+    let mut state = state.chars();
+    match (state.next(), state.next()) {
+        (Some(state), None) => Some((state, group)),
+        _ => None,
+    }
 }
 
 /// What a group signal that ended in `sent` came to. ESRCH: the group is
