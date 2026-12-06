@@ -9,7 +9,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
-use super::pty::{Backlog, Queued};
+use super::pty::{Inputs, Queued};
 use crate::infra::agent_host::protocol::{ClientHello, Frame, HostHello, read_frame, write_frame};
 
 /// How long the listener pauses after a failed accept, so a persistent
@@ -22,7 +22,7 @@ pub(super) enum Request {
         hello: ClientHello,
         answer: oneshot::Sender<Answer>,
     },
-    /// Input that has its room in the backlog.
+    /// A client's frame of input, with its turn.
     Input(Queued),
     Resize {
         client: u64,
@@ -47,12 +47,12 @@ pub(super) enum Answer {
 
 /// Accept connections from this user, each served by a task of its own.
 /// Each has `hello_limit` to send its hello (see `serve_client`), and its
-/// input waits for room in `backlog` (see `read_client`).
+/// input waits for its turn in `inputs` (see `read_client`).
 pub(super) async fn accept(
     listener: UnixListener,
     requests: mpsc::Sender<Request>,
     hello_limit: Duration,
-    backlog: Backlog,
+    inputs: Inputs,
 ) {
     let me = getuid().as_raw();
     loop {
@@ -67,9 +67,9 @@ pub(super) async fn accept(
         match stream.peer_cred() {
             Ok(peer) if peer.uid() == me => {
                 let requests = requests.clone();
-                let backlog = backlog.clone();
+                let inputs = inputs.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = serve_client(stream, requests, hello_limit, backlog).await {
+                    if let Err(error) = serve_client(stream, requests, hello_limit, inputs).await {
                         tracing::debug!("a client was dropped: {error:#}");
                     }
                 });
@@ -89,7 +89,7 @@ async fn serve_client(
     mut stream: UnixStream,
     requests: mpsc::Sender<Request>,
     hello_limit: Duration,
-    backlog: Backlog,
+    inputs: Inputs,
 ) -> Result<()> {
     let first = tokio::time::timeout(hello_limit, read_frame(&mut stream))
         .await
@@ -141,7 +141,7 @@ async fn serve_client(
             // Whichever ends first ends the connection; dropping the halves
             // closes it.
             let outcome = tokio::select! {
-                outcome = read_client(reader, client, &requests, &backlog) => outcome,
+                outcome = read_client(reader, client, &requests, &inputs) => outcome,
                 outcome = write_client(writer, hello, frames) => outcome,
                 Ok(()) = killed => Err(anyhow!("the host dropped it")),
             };
@@ -152,36 +152,21 @@ async fn serve_client(
     }
 }
 
-/// An attached client's frames, as requests to the loop. Input waits for
-/// room in `backlog`, a piece of at most its size at a time, and nothing
-/// more is read from the client meanwhile: a client that types or pastes
-/// faster than the agent reads is held back on its socket, and no input is
-/// dropped.
+/// An attached client's frames, as requests to the loop. A frame of input
+/// waits for its turn in `inputs`, and nothing more is read from the client
+/// meanwhile: a client that types or pastes faster than the agent reads is
+/// held back on its socket, and no input is dropped.
 async fn read_client(
     mut reader: OwnedReadHalf,
     client: u64,
     requests: &mpsc::Sender<Request>,
-    backlog: &Backlog,
+    inputs: &Inputs,
 ) -> Result<()> {
     loop {
         let request = match read_frame(&mut reader).await? {
-            Frame::Input(bytes) => {
-                let mut rest = bytes.as_slice();
-                // At least once: an empty input still counts as the user's.
-                loop {
-                    let (piece, after) = rest.split_at(rest.len().min(backlog.size()));
-                    let queued = backlog.queue(piece.to_vec()).await;
-                    requests
-                        .send(Request::Input(queued))
-                        .await
-                        .context("the host is ending")?;
-                    rest = after;
-                    if rest.is_empty() {
-                        break;
-                    }
-                }
-                continue;
-            }
+            // Held back here, a `Stop` behind it unread too: `agent stop`
+            // comes on a connection of its own.
+            Frame::Input(bytes) => Request::Input(inputs.frame(bytes).await),
             Frame::Resize { cols, rows } => {
                 ensure!(
                     super::size_allowed(cols, rows),

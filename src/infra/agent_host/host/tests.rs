@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::pty::{Backlog, leader_exited, others_in_group, signal_outcome};
+use super::pty::{Inputs, leader_exited, others_in_group, signal_outcome};
 use super::*;
 use crate::core::entity::AgentStatus;
 use crate::infra::agent_host::client::{self, Attached};
@@ -880,25 +880,19 @@ fn letters(len: usize) -> Vec<u8> {
     (b'a'..=b'z').cycle().take(len).collect()
 }
 
-/// Input for an agent that reads none holds its sender back once the
-/// host's backlog is full, rather than piling up in the host, and the host
+/// Input for an agent that reads none holds its sender back once a frame
+/// waits for the agent, rather than piling up in the host, and the host
 /// still answers everyone else.
 #[tokio::test(flavor = "current_thread")]
 async fn input_an_agent_does_not_read_holds_its_sender_back() {
-    let host = start_with(
-        "host-backlog",
-        "stty raw -echo; : > raw; sleep 300",
-        |config| {
-            config.input_backlog = 64 * 1024;
-        },
-    );
+    let host = start("host-backlog", "stty raw -echo; : > raw; sleep 300");
     appears(&host.scratch, "raw").await;
     let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
     let chunk = letters(64 * 1024);
     let sent = tokio::time::timeout(Duration::from_secs(2), async {
-        // 16 MiB: far more than the backlog, the PTY and the socket hold.
+        // 16 MiB: far more than a frame, the PTY and the socket hold.
         for _ in 0..256 {
             attached.send(&Frame::Input(chunk.clone())).await.unwrap();
         }
@@ -909,26 +903,27 @@ async fn input_an_agent_does_not_read_holds_its_sender_back() {
     assert_ne!(hello.status, AgentStatus::Done);
 }
 
-/// The backlog holds no more than its size, gives room back as input is
-/// written or dropped, and turns away what it has no room for now instead
-/// of waiting (the terminal's own answers, which the host never waits for).
+/// One frame at a time has the turn, and the next waits for it to be
+/// written; answers have a budget of their own, which turns away what it
+/// has no room for now instead of waiting, and gives room back as they are
+/// written.
 #[tokio::test(flavor = "current_thread")]
-async fn the_backlog_holds_its_size_and_no_more() {
-    assert!(Backlog::new(0).is_err());
-    let backlog = Backlog::new(10).unwrap();
-    let first = backlog.queue(vec![b'a'; 6]).await;
-    let second = backlog.try_queue(vec![b'b'; 4]).ok().unwrap();
-    assert_eq!(backlog.try_queue(vec![b'c']).unwrap_err(), b"c");
-    assert_eq!(backlog.try_queue(vec![b'd'; 11]).unwrap_err().len(), 11);
-    let waiting = tokio::time::timeout(Duration::from_millis(50), backlog.queue(vec![b'e'; 5]));
+async fn one_frame_at_a_time_and_answers_within_their_budget() {
+    assert!(Inputs::new(0).is_err());
+    let inputs = Inputs::new(10).unwrap();
+    let first = inputs.frame(vec![b'a'; 1 << 20]).await;
+    let waiting = tokio::time::timeout(Duration::from_millis(50), inputs.frame(vec![b'b']));
     assert!(
         waiting.await.is_err(),
-        "a queue beyond the room did not wait"
+        "a second frame did not wait its turn"
     );
+    // Answers do not wait for the frame.
+    let answer = inputs.answer(vec![b'c'; 6]).unwrap();
+    assert_eq!(inputs.answer(vec![b'd'; 5]).unwrap_err().len(), 5);
     drop(first);
-    let third = backlog.try_queue(vec![b'f'; 6]).ok().unwrap();
-    drop((second, third));
-    backlog.try_queue(vec![b'g'; 10]).ok().unwrap();
+    inputs.frame(vec![b'e']).await;
+    drop(answer);
+    inputs.answer(vec![b'f'; 10]).unwrap();
 }
 
 /// Input held back reaches the agent whole and in order once it reads.
@@ -936,9 +931,7 @@ async fn the_backlog_holds_its_size_and_no_more() {
 async fn input_held_back_reaches_the_agent_whole() {
     const LEN: usize = 300_000;
     let script = format!("stty raw -echo; : > raw; sleep 1; head -c {LEN} > got; cat");
-    let host = start_with("host-heldback", &script, |config| {
-        config.input_backlog = 4096;
-    });
+    let host = start("host-heldback", &script);
     appears(&host.scratch, "raw").await;
     let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
@@ -961,6 +954,73 @@ async fn input_held_back_reaches_the_agent_whole() {
         std::fs::read(&got).unwrap() == input,
         "the input came out changed"
     );
+}
+
+/// Wait until `name` in `dir` holds `len` bytes, and give them.
+async fn file_of(dir: &Path, name: &str, len: usize) -> Vec<u8> {
+    let path = dir.join(name);
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(&path).map_or(0, |m| m.len()) < len as u64 {
+        assert!(
+            Instant::now() < deadline,
+            "{name} did not reach {len} bytes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::read(&path).unwrap()
+}
+
+/// The terminal's answer to a query the agent makes while a large paste
+/// waits for it is neither dropped nor put inside the paste: it comes
+/// after it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_waits_behind_a_paste_whole() {
+    const LEN: usize = 3 * 1024 * 1024;
+    // The cursor stays home, so the answer is `ESC [ 1 ; 1 R`.
+    let answer = b"\x1b[1;1R";
+    let script = format!(
+        "stty raw -echo; : > raw; sleep 1; printf '\\033[6n'; head -c {} > got; cat",
+        LEN + answer.len()
+    );
+    let host = start("host-answer", &script);
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let paste = letters(LEN);
+    attached.send(&Frame::Input(paste.clone())).await.unwrap();
+    let got = file_of(&host.scratch, "got", LEN + answer.len()).await;
+    assert!(
+        got[..LEN] == paste[..],
+        "the paste did not come whole first"
+    );
+    assert_eq!(&got[LEN..], answer);
+}
+
+/// Two clients' frames reach the agent each whole, one after the other,
+/// however large they are and however they race.
+#[tokio::test(flavor = "current_thread")]
+async fn each_clients_frame_reaches_the_agent_whole() {
+    const LEN: usize = 3 * 1024 * 1024;
+    let script = format!(
+        "stty raw -echo; : > raw; sleep 1; head -c {} > got; cat",
+        2 * LEN
+    );
+    let host = start("host-frames", &script);
+    appears(&host.scratch, "raw").await;
+    let mut first = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let mut second = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let (a, b) = (Frame::Input(vec![b'a'; LEN]), Frame::Input(vec![b'b'; LEN]));
+    let (sent_a, sent_b) = tokio::join!(first.send(&a), second.send(&b));
+    sent_a.unwrap();
+    sent_b.unwrap();
+    let got = file_of(&host.scratch, "got", 2 * LEN).await;
+    let turns = got.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert_eq!(turns, 1, "the frames were mixed");
 }
 
 /// The socket is private to the user.

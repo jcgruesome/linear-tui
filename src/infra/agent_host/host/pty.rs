@@ -47,68 +47,69 @@ pub(super) struct Pty {
     _reap: std::sync::mpsc::Sender<()>,
 }
 
-/// Room for the bytes of input that may wait for the agent to read them:
-/// in requests to the loop and in the writer thread's queue alike. Shared
-/// by every connection and the host's own terminal.
+/// The bound on input waiting for the agent, shared by every connection
+/// and the host's own terminal. A client's frame waits for its turn, which
+/// comes once the frame before it has been written whole: so one frame at
+/// a time is on its way to the agent, and each reaches it whole, never
+/// mixed with another's. The terminal's answers to the agent's queries
+/// have a budget of their own, so a large paste a reading agent works
+/// through never crowds them out; they queue behind the frame on its way.
 #[derive(Clone)]
-pub(super) struct Backlog {
-    room: Arc<Semaphore>,
-    size: usize,
+pub(super) struct Inputs {
+    turn: Arc<Semaphore>,
+    answers: Arc<Semaphore>,
+    answer_budget: usize,
 }
 
-/// Bytes for the agent, holding their room in the [`Backlog`] until the
-/// writer thread has written them, or they are dropped.
+/// Bytes for the agent, holding their turn or their budget until the writer
+/// thread has written them, or they are dropped.
 #[derive(Debug)]
 pub(super) struct Queued {
     pub(super) bytes: Vec<u8>,
-    _room: OwnedSemaphorePermit,
+    _held: OwnedSemaphorePermit,
 }
 
-impl Backlog {
-    /// Room for `size` bytes, at least 1.
-    pub(super) fn new(size: usize) -> Result<Self> {
-        if size == 0 || size > Semaphore::MAX_PERMITS || u32::try_from(size).is_err() {
-            bail!("an input backlog of {size} bytes cannot be kept");
+impl Inputs {
+    /// With `answer_budget` bytes of answers that may wait, at least 1.
+    pub(super) fn new(answer_budget: usize) -> Result<Self> {
+        if answer_budget == 0
+            || answer_budget > Semaphore::MAX_PERMITS
+            || u32::try_from(answer_budget).is_err()
+        {
+            bail!("a budget of {answer_budget} bytes for the terminal's answers cannot be kept");
         }
         Ok(Self {
-            room: Arc::new(Semaphore::new(size)),
-            size,
+            turn: Arc::new(Semaphore::new(1)),
+            answers: Arc::new(Semaphore::new(answer_budget)),
+            answer_budget,
         })
     }
 
-    /// The most bytes one `queue` takes.
-    pub(super) fn size(&self) -> usize {
-        self.size
+    /// The bytes of answers that may wait.
+    pub(super) fn answer_budget(&self) -> usize {
+        self.answer_budget
     }
 
-    /// Wait for room for `bytes`, at most [`Backlog::size`] of them.
-    pub(super) async fn queue(&self, bytes: Vec<u8>) -> Queued {
-        let room = Arc::clone(&self.room)
-            .acquire_many_owned(self.count(&bytes))
+    /// Wait for the turn of a client's frame: until the frame before it,
+    /// if any, has been written.
+    pub(super) async fn frame(&self, bytes: Vec<u8>) -> Queued {
+        let turn = Arc::clone(&self.turn)
+            .acquire_owned()
             .await
-            .expect("the input backlog is never closed");
-        Queued { bytes, _room: room }
+            .expect("the input turn is never closed");
+        Queued { bytes, _held: turn }
     }
 
-    /// `bytes` with their room, or back when there is none now.
-    pub(super) fn try_queue(&self, bytes: Vec<u8>) -> std::result::Result<Queued, Vec<u8>> {
-        if bytes.len() > self.size {
+    /// The terminal's answer with its room in the budget, or back when the
+    /// budget has no room for it now.
+    pub(super) fn answer(&self, bytes: Vec<u8>) -> std::result::Result<Queued, Vec<u8>> {
+        let Ok(count) = u32::try_from(bytes.len()) else {
             return Err(bytes);
-        }
-        match Arc::clone(&self.room).try_acquire_many_owned(self.count(&bytes)) {
-            Ok(room) => Ok(Queued { bytes, _room: room }),
+        };
+        match Arc::clone(&self.answers).try_acquire_many_owned(count) {
+            Ok(room) => Ok(Queued { bytes, _held: room }),
             Err(_) => Err(bytes),
         }
-    }
-
-    fn count(&self, bytes: &[u8]) -> u32 {
-        assert!(
-            bytes.len() <= self.size,
-            "{} bytes of input are more than the backlog of {} holds",
-            bytes.len(),
-            self.size
-        );
-        u32::try_from(bytes.len()).expect("the backlog's size fits a u32")
     }
 }
 
@@ -360,8 +361,8 @@ impl Pty {
             .context("starting the agent's output thread")?;
 
         let mut writer = master.take_writer().context("writing the agent's PTY")?;
-        // Unbounded as a channel, bounded by the room each `Queued` holds
-        // (see `Backlog`), which it gives back once written.
+        // Unbounded as a channel, bounded by what each `Queued` holds (see
+        // `Inputs`), which it gives back once written. Each is written whole.
         let (input, inputs) = std::sync::mpsc::channel::<Queued>();
         let failed = events.clone();
         std::thread::Builder::new()

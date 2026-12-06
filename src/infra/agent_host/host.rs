@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use self::connection::{Answer, Request, accept};
 use self::pty::{
-    Backlog, Pty, Queued, Signalled, bind, group_may_have_members, pty_size, signal_group,
+    Inputs, Pty, Queued, Signalled, bind, group_may_have_members, pty_size, signal_group,
 };
 use super::files::{Agents, Claim};
 use super::protocol::{ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb};
@@ -48,9 +48,9 @@ const CLIENT_QUEUE: usize = 1024;
 /// How long a connection has to send its hello, and an asker, once
 /// answered, to send its stop or leave. An attached client has no limit.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
-/// How many bytes of input may wait for the agent to read them (see
-/// `HostConfig::input_backlog`).
-const INPUT_BACKLOG: usize = 1024 * 1024;
+/// How many bytes of the terminal's answers to the agent's queries may
+/// wait for it to read them (see `Inputs`).
+const ANSWER_BUDGET: usize = 64 * 1024;
 
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
@@ -108,12 +108,6 @@ pub struct HostConfig {
     /// How long a connection has to send its hello, and an asker, once
     /// answered, to send its stop or leave, before it is dropped.
     pub hello_limit: Duration,
-    /// How many bytes of input may wait, in the host, for the agent to read
-    /// them. A client whose input would go beyond it is held back: its
-    /// connection reads no more until the agent has read enough, so it
-    /// waits on its socket. Answers the terminal itself owes the agent are
-    /// dropped beyond it, with a warning: the agent reads none of its input.
-    pub input_backlog: usize,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
     /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
@@ -132,7 +126,6 @@ impl HostConfig {
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
             hello_limit: HELLO_LIMIT,
-            input_backlog: INPUT_BACKLOG,
             env: std::env::vars_os().collect(),
             own_signals: true,
         }
@@ -359,8 +352,8 @@ struct Host {
     term: Terminal,
     tracker: StateTracker,
     pty: Pty,
-    /// Room for input waiting for the agent, shared with the connections.
-    backlog: Backlog,
+    /// The bound on input waiting for the agent, shared with the connections.
+    inputs: Inputs,
     clients: BTreeMap<u64, Client>,
     pending: BTreeMap<u64, Pending>,
     next_client: u64,
@@ -391,7 +384,6 @@ impl Host {
             kill_after,
             client_queue,
             hello_limit,
-            input_backlog,
             env,
             own_signals,
         } = config;
@@ -423,8 +415,8 @@ impl Host {
         let (agent_tx, agent) = mpsc::channel(AGENT_BACKLOG);
         let pty = Pty::spawn(&start, &env, agent_tx)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_BACKLOG);
-        let backlog = Backlog::new(input_backlog)?;
-        tokio::spawn(accept(listener, request_tx, hello_limit, backlog.clone()));
+        let inputs = Inputs::new(ANSWER_BUDGET)?;
+        tokio::spawn(accept(listener, request_tx, hello_limit, inputs.clone()));
 
         let now = Instant::now();
         let tracker = StateTracker::new(now);
@@ -437,7 +429,7 @@ impl Host {
             term,
             tracker,
             pty,
-            backlog,
+            inputs,
             clients: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_client: 0,
@@ -945,17 +937,16 @@ impl Host {
         let events: Vec<TermEvent> = self.term.events().collect();
         for event in events {
             match event {
-                TermEvent::PtyWrite(bytes) => match self.backlog.try_queue(bytes) {
+                TermEvent::PtyWrite(bytes) => match self.inputs.answer(bytes) {
                     Ok(queued) => self.write_pty(queued),
-                    // Never silently: the agent has left its input unread
-                    // for as long as the backlog took to fill, so an answer
-                    // queued behind it would not be read either.
+                    // Never silently: the agent has left that many bytes of
+                    // answers unread, so another would not be read either.
                     Err(bytes) => tracing::warn!(
                         "{} bytes the terminal answered {}'s agent with were dropped: \
-                         {} bytes of its input wait unread",
+                         {} bytes of its answers wait unread",
                         bytes.len(),
                         self.start.identifier,
-                        self.backlog.size()
+                        self.inputs.answer_budget()
                     ),
                 },
                 TermEvent::Bell | TermEvent::DesktopNotification { .. } => {
