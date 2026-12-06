@@ -1060,6 +1060,47 @@ async fn the_exit_comes_after_the_last_output() {
     }
 }
 
+/// The loop tells the exit only once output has stopped for the drain,
+/// counted from the later of the exit and the last output, and so never
+/// before output that comes after the exit. Driven through the loop's own
+/// handler, with the events and the times given: with a real PTY no output
+/// comes after the exit, since the agent, its session's leader, hangs up
+/// (Linux) or revokes (macOS) the terminal as it exits, and the output
+/// ends with it. Counted from the exit alone, the drain would tell the exit
+/// at 500 ms, before the output at 600 ms.
+#[test]
+fn the_exit_is_told_after_output_that_follows_it() {
+    let scratch = scratch("host-drainloop");
+    let (_runtime, mut host) = Host::start(config_for(&scratch, "cat")).unwrap();
+    let (queue, mut frames) = mpsc::channel(host.client_queue);
+    let (kill, _killed) = oneshot::channel();
+    host.clients.insert(7, Client::new(queue, kill));
+    let exit = Instant::now();
+    let ms = |n: u64| exit + Duration::from_millis(n);
+    let mut told = Vec::new();
+    let mut take = |frames: &mut mpsc::Receiver<Frame>| {
+        while let Ok(frame) = frames.try_recv() {
+            match frame {
+                Frame::Output(bytes) => told.push(String::from_utf8(bytes).unwrap()),
+                Frame::Exited => told.push("exited".to_owned()),
+                _ => {}
+            }
+        }
+        told.clone()
+    };
+    let exited = Event::Agent(FromAgent::Exited(Ok("exit status: 0".into())));
+    host.handle(exited, exit).unwrap();
+    host.handle(Event::Agent(FromAgent::Output(b"late".to_vec())), ms(300))
+        .unwrap();
+    host.handle(Event::Tick, ms(500)).unwrap();
+    host.handle(Event::Agent(FromAgent::Output(b"last".to_vec())), ms(600))
+        .unwrap();
+    host.handle(Event::Tick, ms(1099)).unwrap();
+    assert_eq!(take(&mut frames), ["late", "last"]);
+    host.handle(Event::Tick, ms(1100)).unwrap();
+    assert_eq!(take(&mut frames), ["late", "last", "exited"]);
+}
+
 proptest! {
     /// Whatever the agent prints and wherever an attacher joins, even inside
     /// an escape sequence or a character, the attacher's screen equals the
