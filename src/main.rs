@@ -595,13 +595,20 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
     // Asked once, in raw mode and before anything reads the terminal's input:
     // an agent's pane answers the agent's colour queries with them. Only from
     // a terminal on stdin, which is where crossterm reads keys from too.
+    // An answer the wait did not see may come later, read as key presses:
+    // dropped for a few seconds (`LateAnswer`).
+    let mut late = event::LateAnswer::default();
     #[cfg(all(unix, feature = "agent-terminal"))]
     if io::IsTerminal::is_terminal(&io::stdin()) {
-        runtime.set_outer_colours(infra::terminal::ask_outer_colours(
+        let colours = infra::terminal::ask_outer_colours(
             io::stdin(),
             &mut io::stdout(),
             Duration::from_secs(1),
-        ));
+        );
+        if colours.fg.is_none() || colours.bg.is_none() {
+            late.arm(Instant::now() + event::LATE_ANSWER_WINDOW);
+        }
+        runtime.set_outer_colours(colours);
     }
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.hide_cursor()?;
@@ -635,7 +642,7 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
             handing_off = now_handing_off;
             tell_terminal(&signals, progress)?;
 
-            moved |= event::poll_and_handle(&mut runtime.app)?;
+            moved |= event::poll_and_handle(&mut runtime.app, &mut late)?;
             moved |= runtime.serve_control();
             if let Some(job) = runtime.app.outbox.editor.take() {
                 edit_in_editor(runtime, &guard, &mut terminal, job)?;

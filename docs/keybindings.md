@@ -172,7 +172,10 @@ every key goes to the agent.
   tell a light theme from a dark one) hears your terminal's foreground and
   background, which linear-tui asks your terminal for once at launch. A
   terminal that does not answer within a second leaves the agent hearing light
-  text on a dark ground. Palette queries (OSC 4) are answered with the
+  text on a dark ground. Its answer may still come later (over a slow link,
+  or through a multiplexer): for 5 seconds after launch linear-tui then drops
+  such an answer rather than read it as key presses, and holds an `Alt+]` you
+  type until the next key shows it is not one. Palette queries (OSC 4) are answered with the
   emulator's standard palette, not yours: linear-tui does not pass the palette
   to the agent's host.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
