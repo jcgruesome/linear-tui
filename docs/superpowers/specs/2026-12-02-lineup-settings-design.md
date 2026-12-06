@@ -517,6 +517,16 @@ never a second way to say the same thing. Each change, and why:
    linear-tui's own workspace, read from the tree at that moment, not a
    state file as `cmux-show.sh` keeps **(my call)**. `g w` asked through
    the control channel is refused, as it is for the embedded pane.
+   **(Amended 2026-12-06, after review.)** Reading "the agent docked
+   before" from the tree moved terminals linear-tui never docked: a split
+   the user placed beside linear-tui by hand, and linear-tui's own surface
+   when an agent shared its tty. linear-tui now sends back only what it
+   docked itself in this run, kept in the app's state as plain data (no
+   file), and only while a fresh tree still shows it in linear-tui's
+   workspace; after a restart nothing is sent back until linear-tui docks
+   something. The terminal on linear-tui's own tty is never listed and a
+   dock of it is refused. The workspace an agent left is closed only when a
+   fresh tree shows it empty, never on an assumption of what cmux refuses.
 6. **Which agents are listed (my call).** The cmux agents are listed while
    the `terminal` of the directory linear-tui runs in is `cmux`, every 10
    seconds and after a hand-off or a `g w`, as an `agents` command is. They

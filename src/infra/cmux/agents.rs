@@ -68,20 +68,45 @@ pub(crate) fn agent_on(
 }
 
 /// The agents in cmux terminals now: [`agent_on`] for each terminal of the
-/// tree, in tree order. cmux failing to answer is an error.
+/// tree, in tree order, but for the terminal on `own_tty`, linear-tui's own
+/// (an agent sharing it, as one suspended in linear-tui's shell, is never
+/// listed). cmux failing to answer is an error.
 #[cfg(unix)]
-pub fn list_with(cmux: &Cmux, path: &OsStr, git_env: &[(&str, &str)]) -> Result<Vec<AgentLink>> {
+pub fn list_with(
+    cmux: &Cmux,
+    path: &OsStr,
+    git_env: &[(&str, &str)],
+    own_tty: &str,
+) -> Result<Vec<AgentLink>> {
     let tree = super::tree_with(&cmux.program, path)?;
     Ok(tree
         .terminals()
         .iter()
+        .filter(|terminal| !crate::core::entity::cmux::same_tty(&terminal.tty, own_tty))
         .filter_map(|terminal| agent_on(terminal, &cmux.names, path, git_env))
         .collect())
 }
 
 /// Without Unix there are no cmux terminals to look in.
 #[cfg(not(unix))]
-pub fn list_with(_cmux: &Cmux, _path: &OsStr, _git_env: &[(&str, &str)]) -> Result<Vec<AgentLink>> {
+pub fn list_with(
+    _cmux: &Cmux,
+    _path: &OsStr,
+    _git_env: &[(&str, &str)],
+    _own_tty: &str,
+) -> Result<Vec<AgentLink>> {
+    anyhow::bail!(super::NEEDS_UNIX)
+}
+
+/// linear-tui's own tty, to leave out of the listing.
+#[cfg(unix)]
+fn own_tty(pid: u32, path: &OsStr) -> Result<String> {
+    super::own_tty_with(pid, path)
+}
+
+/// Without Unix there is no tty to look up; the listing refuses anyway.
+#[cfg(not(unix))]
+fn own_tty(_pid: u32, _path: &OsStr) -> Result<String> {
     anyhow::bail!(super::NEEDS_UNIX)
 }
 
@@ -104,7 +129,8 @@ impl CmuxWatch {
     )]
     pub fn start(cmux: Cmux) -> Self {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        Self::start_with(move || list_with(&cmux, &path, &[]))
+        let pid = std::process::id();
+        Self::start_with(move || list_with(&cmux, &path, &[], &own_tty(pid, &path)?))
     }
 
     /// [`CmuxWatch::start`], each listing made by `list`.
@@ -164,7 +190,7 @@ mod tests {
     /// The agents listed with the lab's stubs.
     fn listed(lab: &Lab) -> Result<Vec<AgentLink>> {
         let _starting = STUBS.read().unwrap();
-        list_with(&cmux(lab), OsStr::new(&lab.path), GIT_ENV)
+        list_with(&cmux(lab), OsStr::new(&lab.path), GIT_ENV, "ttys999")
     }
 
     /// An agent in a checkout whose branch names an issue is listed, every
@@ -186,6 +212,23 @@ mod tests {
                 source: AgentSource::Cmux,
             }]
         );
+    }
+
+    /// The terminal on linear-tui's own tty is never listed, though an
+    /// agent shares it.
+    #[test]
+    fn linear_tuis_own_terminal_is_never_listed() {
+        let lab = Lab::new("agents-own");
+        lab.terminals(&[
+            Term::new("claude x", "feat/eng-1-x"),
+            Term::new("claude y", "feat/eng-2-y"),
+        ]);
+        let agents = {
+            let _starting = STUBS.read().unwrap();
+            list_with(&cmux(&lab), OsStr::new(&lab.path), GIT_ENV, "ttys000").unwrap()
+        };
+        let issues: Vec<_> = agents.iter().filter_map(|a| a.issue.clone()).collect();
+        assert_eq!(issues, ["ENG-2"]);
     }
 
     /// A terminal with no agent, or an agent on a branch that names no
@@ -278,7 +321,7 @@ mod tests {
         // Each listing starts the stubs once no stub is being written.
         let mut watch = CmuxWatch::start_with(move || {
             let _starting = STUBS.read().unwrap();
-            list_with(&cmux, OsStr::new(&path), GIT_ENV)
+            list_with(&cmux, OsStr::new(&path), GIT_ENV, "ttys999")
         });
         let started = Instant::now();
         let first = loop {

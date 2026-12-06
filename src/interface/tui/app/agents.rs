@@ -108,6 +108,16 @@ impl App {
         if pane && self.refuse_control() {
             return;
         }
+        // A dock sends back only what this linear-tui docked last.
+        let outcome = outcome.map(|request| match request {
+            usecase::agent::Request::Dock(dock) => {
+                usecase::agent::Request::Dock(crate::core::entity::Dock {
+                    docked: self.cmux_docked.clone(),
+                    ..dock
+                })
+            }
+            other => other,
+        });
         self.run(outcome);
     }
 
@@ -1316,5 +1326,33 @@ mod tests {
         assert!(!docks(&app));
         let status = app.view.status_message.clone().unwrap_or_default();
         assert!(status.ends_with("; g w docks it"), "{status}");
+    }
+
+    /// `g w` asks the dock with what this linear-tui docked last, and the
+    /// answer becomes what it has docked now.
+    #[test]
+    fn g_w_sends_back_only_what_linear_tui_docked() {
+        let mut app = app_in_cmux();
+        press(&mut app, "gw");
+        let first = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(first.expect("a dock").docked, None);
+        let docked = crate::core::entity::Docked {
+            surface: "surface:7".into(),
+            identifier: "ENG-42".into(),
+        };
+        app.handle_message(Message::CmuxDocked(Some(docked.clone())));
+        assert_eq!(app.cmux_docked, Some(docked.clone()));
+        app.outbox.requests.clear();
+        press(&mut app, "gw");
+        let second = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(second.expect("a dock").docked, Some(docked));
+        app.handle_message(Message::CmuxDocked(None));
+        assert_eq!(app.cmux_docked, None);
     }
 }

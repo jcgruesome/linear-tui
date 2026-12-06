@@ -112,14 +112,26 @@ impl CmuxTree {
             .map(|ws| ws.reference.as_str())
     }
 
-    /// The pane (when it has a ref) and workspace of the terminal on `tty`.
-    pub fn place_of_tty(&self, tty: &str) -> Option<(Option<&str>, &str)> {
+    /// Where the terminal on `tty` is: its surface, its pane (when it has a
+    /// ref) and its workspace. An empty tty is no terminal's.
+    pub fn place_of_tty(&self, tty: &str) -> Option<Place<'_>> {
+        if tty.is_empty() {
+            return None;
+        }
         self.workspaces().find_map(|ws| {
             ws.panes.iter().find_map(|p| {
                 p.surfaces
                     .iter()
-                    .any(|s| s.tty.as_deref().is_some_and(|t| same_tty(t, tty)))
-                    .then_some((p.reference.as_deref(), ws.reference.as_str()))
+                    .find(|s| {
+                        s.tty
+                            .as_deref()
+                            .is_some_and(|t| !t.is_empty() && same_tty(t, tty))
+                    })
+                    .map(|s| Place {
+                        surface: s.reference.as_str(),
+                        pane: p.reference.as_deref(),
+                        workspace: ws.reference.as_str(),
+                    })
             })
         })
     }
@@ -165,6 +177,15 @@ impl CmuxTree {
             .map(|s| s.reference.as_str())
             .collect()
     }
+}
+
+/// Where a terminal is in the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place<'a> {
+    pub surface: &'a str,
+    /// `None` when cmux gives the pane no ref.
+    pub pane: Option<&'a str>,
+    pub workspace: &'a str,
 }
 
 /// Whether two ttys are one: equal once a leading `/dev/` is dropped from
@@ -253,8 +274,9 @@ pub struct CmuxLaunch {
     pub opened: Option<String>,
 }
 
-/// A dock asked for: the cmux it is made in, the issue, and the agent's
-/// terminal.
+/// A dock asked for: the cmux it is made in, the issue, the agent's
+/// terminal, and the agent linear-tui itself docked last in this run, if
+/// any, which is the only one it ever sends back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dock {
     pub cmux: Cmux,
@@ -262,6 +284,16 @@ pub struct Dock {
     pub identifier: String,
     /// `surface:7`.
     pub surface: String,
+    /// What linear-tui docked last in this run; `None` after a restart,
+    /// and once that agent was sent back.
+    pub docked: Option<Docked>,
+}
+
+/// An agent linear-tui docked beside itself: its terminal, and its issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Docked {
+    pub surface: String,
+    pub identifier: String,
 }
 
 /// One move of a dock or a send-back.
@@ -440,8 +472,13 @@ mod tests {
         let tree = two_workspaces();
         assert_eq!(
             tree.place_of_tty("/dev/ttys001"),
-            Some((Some("pane:2"), "workspace:1"))
+            Some(Place {
+                surface: "surface:1",
+                pane: Some("pane:2"),
+                workspace: "workspace:1"
+            })
         );
+        assert_eq!(tree.place_of_tty(""), None);
         assert_eq!(tree.place_of_tty("ttys009"), None);
         assert_eq!(tree.workspace_of("surface:7"), Some("workspace:3"));
         assert_eq!(tree.workspace_of("surface:99"), None);

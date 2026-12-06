@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::core::entity::Dock;
+use crate::core::entity::{Dock, Docked};
 
 /// How many times a move is looked for, and how long apart, as
 /// `cmux-show.sh` looks: cmux answers before its tree shows the move.
@@ -19,23 +19,22 @@ pub const EVERY: Duration = Duration::from_millis(100);
 
 /// Carry out `dock` from linear-tui's own process, on the `PATH` of its
 /// environment. Runs off the async threads.
-pub async fn dock(dock: &Dock) -> Result<()> {
+pub async fn dock(dock: &Dock) -> Result<Option<Docked>> {
     let dock = dock.clone();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let pid = std::process::id();
-    tokio::task::spawn_blocking(move || dock_with(&dock, &path, pid, LOOKS, EVERY, &[]))
+    tokio::task::spawn_blocking(move || dock_with(&dock, &path, pid, LOOKS, EVERY))
         .await
         .map_err(|error| anyhow::anyhow!("moving the agent stopped: {error}"))?
 }
 
 /// [`dock`], for the process `pid`, on `path`, a move looked for `looks`
-/// times `every` apart; `git_env` set for the git calls (nothing in
-/// production).
+/// times `every` apart: what linear-tui has docked beside itself after it
+/// (this agent, or nothing once it was sent back).
 ///
 /// In order: read the tree; linear-tui's tty (`ps -o tty= -p <pid>`); the
-/// agents in linear-tui's own workspace, found as the listing finds them;
-/// the rules of `usecase::agent::dock`, a refusal failing in its words;
-/// then each move. A send-back's rename waits for the move to show, and
+/// rules of `usecase::agent::dock`, given the agent linear-tui docked last
+/// (`dock.docked`), a refusal failing in its words; then each move. A send-back's rename waits for the move to show, and
 /// fails when it never does. The workspace the agent left is closed only
 /// when a tree read after the move shows it still there and empty; a tree
 /// that cannot be read then closes nothing.
@@ -46,8 +45,7 @@ pub fn dock_with(
     pid: u32,
     looks: u32,
     every: Duration,
-    git_env: &[(&str, &str)],
-) -> Result<()> {
+) -> Result<Option<Docked>> {
     use anyhow::{anyhow, bail};
 
     use super::{CALL_LIMIT, own_tty_with, run, tree_with};
@@ -57,20 +55,19 @@ pub fn dock_with(
     let program = &dock.cmux.program;
     let tree = tree_with(program, path)?;
     let tty = own_tty_with(pid, path)?;
-    let docked: Vec<(String, String)> = match tree.place_of_tty(&tty) {
-        Some((_, here)) => tree
-            .terminals()
-            .iter()
-            .filter(|terminal| terminal.workspace == here)
-            .filter_map(|terminal| {
-                super::agents::agent_on(terminal, &dock.cmux.names, path, git_env)
-            })
-            .filter_map(|agent| agent.issue.map(|issue| (agent.pane, issue)))
-            .collect(),
-        None => Vec::new(),
-    };
-    let steps = agent::dock(&tree, &tty, &dock.surface, &dock.identifier, &docked)
-        .map_err(|refusal| anyhow!("{refusal}"))?;
+    let steps = agent::dock(
+        &tree,
+        &tty,
+        &dock.surface,
+        &dock.identifier,
+        dock.docked.as_ref(),
+    )
+    .map_err(|refusal| anyhow!("{refusal}"))?;
+    // A dock that only sends this agent back ends with its rename.
+    let docking = !matches!(
+        steps.last(),
+        Some(CmuxStep::RenameWhenMoved { surface, .. }) if *surface == dock.surface
+    );
     for step in steps {
         let call = |moved_to: Option<&str>, failed: &str| {
             run(program, &step.args(moved_to), path, CALL_LIMIT)
@@ -110,7 +107,10 @@ pub fn dock_with(
             },
         }
     }
-    Ok(())
+    Ok(docking.then(|| Docked {
+        surface: dock.surface.clone(),
+        identifier: dock.identifier.clone(),
+    }))
 }
 
 /// Without Unix there is no cmux to dock in.
@@ -121,14 +121,13 @@ pub fn dock_with(
     _pid: u32,
     _looks: u32,
     _every: Duration,
-    _git_env: &[(&str, &str)],
-) -> Result<()> {
+) -> Result<Option<Docked>> {
     anyhow::bail!(super::NEEDS_UNIX)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::support::{GIT_ENV, Lab, STUBS, Term};
+    use super::super::support::{Lab, STUBS, Term};
     use super::*;
     use crate::core::entity::Cmux;
 
@@ -174,7 +173,18 @@ mod tests {
     }
 
     /// Dock the agent on `surface` for `identifier`, looking `looks` times.
-    fn docking(lab: &Lab, surface: &str, identifier: &str, looks: u32) -> Result<()> {
+    fn docking(lab: &Lab, surface: &str, identifier: &str, looks: u32) -> Result<Option<Docked>> {
+        docking_after(lab, surface, identifier, looks, None)
+    }
+
+    /// [`docking`], linear-tui having docked `docked` last.
+    fn docking_after(
+        lab: &Lab,
+        surface: &str,
+        identifier: &str,
+        looks: u32,
+        docked: Option<Docked>,
+    ) -> Result<Option<Docked>> {
         let dock = Dock {
             cmux: Cmux {
                 program: lab.cmux().display().to_string(),
@@ -182,16 +192,18 @@ mod tests {
             },
             identifier: identifier.into(),
             surface: surface.into(),
+            docked,
         };
         let _starting = STUBS.read().unwrap();
-        dock_with(
-            &dock,
-            OsStr::new(&lab.path),
-            4242,
-            looks,
-            Duration::ZERO,
-            GIT_ENV,
-        )
+        dock_with(&dock, OsStr::new(&lab.path), 4242, looks, Duration::ZERO)
+    }
+
+    /// linear-tui docked the agent on ENG-5 last.
+    fn docked_5() -> Option<Docked> {
+        Some(Docked {
+            surface: "surface:5".into(),
+            identifier: "ENG-5".into(),
+        })
     }
 
     fn words(list: &[&str]) -> Vec<String> {
@@ -264,6 +276,30 @@ mod tests {
         );
     }
 
+    /// A terminal beside linear-tui that linear-tui did not dock (a split
+    /// the user placed there) is never sent back.
+    #[test]
+    fn a_split_linear_tui_did_not_dock_stays_where_it_is() {
+        let lab = lab("dock-user-split", true);
+        docking(&lab, "surface:7", "ENG-7", 3).unwrap();
+        assert_eq!(
+            lab.calls(),
+            [words(TREE), words(JOIN), words(SPLIT), words(TREE)]
+        );
+    }
+
+    /// linear-tui's own terminal is refused, and nothing is moved.
+    #[test]
+    fn linear_tuis_own_terminal_is_never_docked() {
+        let lab = lab("dock-own", false);
+        let error = docking(&lab, "surface:1", "ENG-1", 3).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`surface:1` is linear-tui's own terminal: it is not docked"
+        );
+        assert_eq!(lab.calls(), [words(TREE)]);
+    }
+
     /// A workspace that still holds anything once the agent left (the
     /// user's own split, another agent) is never closed.
     #[test]
@@ -292,7 +328,8 @@ mod tests {
     fn sending_back_names_the_new_workspace_after_the_issue() {
         let lab = lab("dock-back", true);
         lab.tree_after(2, &moved_back());
-        docking(&lab, "surface:5", "ENG-5", 3).unwrap();
+        let now = docking(&lab, "surface:5", "ENG-5", 3).unwrap();
+        assert_eq!(now, None, "nothing is docked once it went back");
         assert_eq!(
             lab.calls(),
             [words(TREE), words(BREAK_5), words(TREE), words(RENAME_5)]
@@ -304,7 +341,8 @@ mod tests {
     fn the_agent_docked_before_goes_back_first() {
         let lab = lab("dock-swap", true);
         lab.tree_after(2, &moved_back());
-        docking(&lab, "surface:7", "ENG-7", 3).unwrap();
+        let now = docking_after(&lab, "surface:7", "ENG-7", 3, docked_5()).unwrap();
+        assert_eq!(now.map(|d| d.surface).as_deref(), Some("surface:7"));
         assert_eq!(
             lab.calls(),
             [

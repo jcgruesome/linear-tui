@@ -216,6 +216,9 @@ pub enum Refusal {
     /// The agent to dock is in no cmux terminal any more.
     #[error("The agent's terminal is gone: {0}")]
     AgentGone(String),
+    /// The terminal to dock is linear-tui's own.
+    #[error("`{0}` is linear-tui's own terminal: it is not docked")]
+    OwnTerminal(String),
     /// What names the agent's terminal is not a cmux surface.
     #[error("`{0}` is not a cmux surface")]
     NotASurface(String),

@@ -323,9 +323,15 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   so every cmux agent reads `unknown`. An `agents` command left set beside
   `terminal = "cmux"` is still run, but a cmux agent comes first on its
   issue.
-- **`g` `w`** on an issue with a cmux agent docks it beside linear-tui and
-  sends back the one docked there before, to a workspace named after its
-  issue; on an agent already beside linear-tui, it sends it back. The agent
+- **`g` `w`** on an issue with a cmux agent docks it beside linear-tui. The
+  agent this linear-tui docked last goes back first, to a workspace named
+  after its issue, but only when cmux's tree still shows it beside
+  linear-tui: nothing else beside linear-tui is ever moved (a split you
+  placed there yourself stays), and after linear-tui restarts nothing is
+  sent back until it has docked something. On an agent already beside
+  linear-tui, `g` `w` sends it back. linear-tui's own terminal is never
+  listed or docked, even when an agent shares it (one suspended in the
+  shell linear-tui runs in). The agent
   keeps running throughout. The workspace the agent left is closed only when
   cmux's tree, read again after the move, shows it empty; one that still
   holds anything (your editor, another agent, a browser) is left alone. Through the control channel it is refused, as

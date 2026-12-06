@@ -106,6 +106,9 @@ pub enum Message {
     /// The show command ran: an agent was brought beside linear-tui, or
     /// sent back.
     AgentShown,
+    /// A dock in cmux was carried out: what linear-tui has docked beside
+    /// itself now (the agent, or nothing once it was sent back).
+    CmuxDocked(Option<crate::core::entity::Docked>),
     /// A setting is written: the settings as config.toml now holds them.
     SettingsChanged(Settings),
     /// The settings as config.toml holds them now, read again on request.
