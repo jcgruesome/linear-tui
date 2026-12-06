@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::ProfileFolder;
+use super::{IssueId, ProfileFolder};
 
 /// Where a hand-off starts its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +177,42 @@ impl HandoffSettings {
             setup: own.setup.clone().or_else(|| general.setup.clone()),
         }
     }
+}
+
+/// What to look at before an embedded hand-off: the repository, whether
+/// the issue's branch is already there, and whether the agent's program
+/// can be found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspect {
+    pub issue_id: IssueId,
+    pub repository: PathBuf,
+    /// Linear's branch name for the issue; when empty, no branch is looked up.
+    pub branch: String,
+    /// The agent's program: its first word.
+    pub program: String,
+}
+
+/// What was found when a repository was looked at, for the issue and the
+/// repository the [`Inspect`] named.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checkout {
+    pub issue_id: IssueId,
+    pub repository: PathBuf,
+    pub is_git: bool,
+    /// The repository's worktrees, its own left out, each resolved.
+    pub worktrees: Vec<PathBuf>,
+    pub remotes: Vec<Remote>,
+    pub branch_exists: bool,
+    pub program_found: bool,
+}
+
+/// A git remote, and its default branch as known locally.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Remote {
+    pub name: String,
+    /// The default branch (`main`), from `refs/remotes/<name>/HEAD`; `None`
+    /// when that is not set.
+    pub head: Option<String>,
 }
 
 /// Linear's branch name after its last `/`, cut to [`SLUG_LENGTH`]

@@ -7,6 +7,7 @@
 //! - [`settings`]: the settings in `config.toml`, read and written one key at a time.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
 //! - [`handoff`]: the user's hand-off command, which starts a coding agent.
+//! - [`launch`]: linear-tui's own hand-off: looking at the repository first.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
 //!
 //! It depends on `crate::core`, never on `crate::interface`.
@@ -18,6 +19,7 @@ pub mod dispatch;
 pub mod editor;
 pub mod handoff;
 pub mod herdr;
+pub mod launch;
 pub mod linear;
 pub mod settings;
 pub mod terminal;

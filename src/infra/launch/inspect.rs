@@ -1,0 +1,314 @@
+//! Looking at a repository before an embedded hand-off: whether it is git,
+//! its worktrees and remotes, whether the issue's branch is there, and
+//! whether the agent's program can be found. Nothing is changed, and
+//! nothing is fetched.
+
+#![allow(dead_code, reason = "run by dispatch once the hand-off asks for it")]
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use anyhow::{Context, Result, bail};
+
+use crate::core::entity::{Checkout, Inspect, Remote};
+
+/// Look at what `inspect` names, the program looked up on the `PATH` of
+/// linear-tui's own environment. Runs off the async threads.
+pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
+    let inspect = inspect.clone();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    tokio::task::spawn_blocking(move || inspect_with(&inspect, &path))
+        .await
+        .context("Looking at the repository stopped")?
+}
+
+/// Look at what `inspect` names, the program looked up on `path`.
+///
+/// A folder that is not in a git repository (or does not exist) is
+/// `is_git: false`, and nothing else is asked of git. `git` that cannot be
+/// run at all is an error.
+pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
+    let program_found = on_path(&inspect.program, path);
+    let repository = &inspect.repository;
+    let mut checkout = Checkout {
+        issue_id: inspect.issue_id.clone(),
+        repository: repository.clone(),
+        is_git: false,
+        worktrees: Vec::new(),
+        remotes: Vec::new(),
+        branch_exists: false,
+        program_found,
+    };
+    let top = git(repository, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        return Ok(checkout);
+    }
+    checkout.is_git = true;
+    let own = resolve(PathBuf::from(text(&top.stdout).trim()));
+
+    let list = succeeded(
+        repository,
+        &["worktree", "list", "--porcelain"],
+        git(repository, &["worktree", "list", "--porcelain"])?,
+    )?;
+    checkout.worktrees = text(&list)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|path| resolve(PathBuf::from(path)))
+        .filter(|path| *path != own)
+        .collect();
+
+    let remotes = succeeded(repository, &["remote"], git(repository, &["remote"])?)?;
+    for name in text(&remotes)
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let reference = format!("refs/remotes/{name}/HEAD");
+        let head = git(repository, &["symbolic-ref", "--short", &reference])?;
+        let head = head
+            .status
+            .success()
+            .then(|| text(&head.stdout).trim().to_string())
+            .and_then(|short| short.strip_prefix(&format!("{name}/")).map(String::from))
+            .filter(|branch| !branch.is_empty());
+        checkout.remotes.push(Remote {
+            name: name.to_string(),
+            head,
+        });
+    }
+
+    if !inspect.branch.is_empty() {
+        let reference = format!("refs/heads/{}", inspect.branch);
+        let found = git(repository, &["show-ref", "--verify", "--quiet", &reference])?;
+        checkout.branch_exists = found.status.success();
+    }
+    Ok(checkout)
+}
+
+/// Whether `program` is an executable file: as given when it holds a path
+/// separator, else in one of `path`'s folders.
+pub fn on_path(program: &str, path: &OsStr) -> bool {
+    if program.is_empty() {
+        return false;
+    }
+    let given = Path::new(program);
+    if given.components().count() > 1 || program.contains('/') {
+        return is_executable(given);
+    }
+    std::env::split_paths(path).any(|dir| is_executable(&dir.join(program)))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// `git -C <repository> <args>`, its output captured. Failing to run git
+/// at all is an error; git answering with a failure is not.
+fn git(repository: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("Failed to run git")
+}
+
+/// The output of a git call that must succeed in a git repository, or an
+/// error naming the call and what git said.
+fn succeeded(repository: &Path, args: &[&str], output: Output) -> Result<Vec<u8>> {
+    if !output.status.success() {
+        bail!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            repository.display(),
+            text(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `path` resolved to the real folder when it exists, else as given.
+fn resolve(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::core::entity::IssueId;
+    use std::fs;
+
+    /// A scratch folder for one test, with a bare remote `remote.git` (its
+    /// default branch `main`, one commit) and a clone of it, `repo`.
+    struct Lab {
+        dir: PathBuf,
+    }
+
+    impl Lab {
+        fn new(name: &str) -> Lab {
+            let dir = std::env::temp_dir()
+                .join(format!("linear-tui-inspect-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let lab = Lab {
+                dir: fs::canonicalize(&dir).unwrap(),
+            };
+            lab.git(&["init", "--bare", "-b", "main", "remote.git"]);
+            lab.git(&["init", "-b", "main", "seed"]);
+            lab.git(&["-C", "seed", "commit", "--allow-empty", "-m", "first"]);
+            lab.git(&["-C", "seed", "push", "../remote.git", "main"]);
+            lab.git(&["clone", "remote.git", "repo"]);
+            lab
+        }
+
+        fn repo(&self) -> PathBuf {
+            self.dir.join("repo")
+        }
+
+        /// Run git in the lab with no global or system config.
+        fn git(&self, args: &[&str]) {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&self.dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        fn look(&self, repository: &Path, branch: &str) -> Checkout {
+            let inspect = Inspect {
+                issue_id: IssueId::from("i"),
+                repository: repository.to_path_buf(),
+                branch: branch.to_string(),
+                program: "claude".to_string(),
+            };
+            inspect_with(&inspect, OsStr::new(&self.dir.join("bin"))).unwrap()
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_git_says_so() {
+        let lab = Lab::new("not-git");
+        let plain = lab.dir.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let checkout = lab.look(&plain, "me/eng-42-fix");
+        assert!(!checkout.is_git);
+        assert!(checkout.remotes.is_empty() && checkout.worktrees.is_empty());
+        assert!(!checkout.branch_exists);
+        assert_eq!(checkout.repository, plain);
+        let missing = lab.look(&lab.dir.join("missing"), "");
+        assert!(!missing.is_git);
+    }
+
+    #[test]
+    fn a_clone_has_its_remote_and_default_branch() {
+        let lab = Lab::new("clone");
+        let checkout = lab.look(&lab.repo(), "");
+        assert!(checkout.is_git);
+        assert_eq!(
+            checkout.remotes,
+            [Remote {
+                name: "origin".into(),
+                head: Some("main".into())
+            }]
+        );
+        assert!(checkout.worktrees.is_empty());
+    }
+
+    #[test]
+    fn a_remote_added_by_hand_has_no_default_branch() {
+        let lab = Lab::new("by-hand");
+        lab.git(&["-C", "repo", "remote", "add", "other", "../remote.git"]);
+        // Git 2.48 and later set the remote's HEAD on a fetch unless told
+        // not to; older ones never do, and ignore the setting.
+        lab.git(&[
+            "-C",
+            "repo",
+            "-c",
+            "remote.other.followRemoteHEAD=never",
+            "fetch",
+            "other",
+        ]);
+        let checkout = lab.look(&lab.repo(), "");
+        let other = checkout.remotes.iter().find(|r| r.name == "other").unwrap();
+        assert_eq!(other.head, None);
+    }
+
+    #[test]
+    fn the_repositorys_own_worktree_is_left_out() {
+        let lab = Lab::new("worktrees");
+        lab.git(&["-C", "repo", "worktree", "add", "../w/eng-42-x"]);
+        let checkout = lab.look(&lab.repo(), "");
+        assert_eq!(checkout.worktrees, [lab.dir.join("w").join("eng-42-x")]);
+    }
+
+    #[test]
+    fn an_existing_branch_is_found() {
+        let lab = Lab::new("branch");
+        lab.git(&["-C", "repo", "branch", "me/eng-42-fix"]);
+        assert!(lab.look(&lab.repo(), "me/eng-42-fix").branch_exists);
+        assert!(!lab.look(&lab.repo(), "me/eng-43-other").branch_exists);
+    }
+
+    #[test]
+    fn an_empty_branch_is_not_looked_up() {
+        let lab = Lab::new("no-branch");
+        assert!(!lab.look(&lab.repo(), "").branch_exists);
+    }
+
+    #[test]
+    fn a_program_is_found_on_the_path_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let lab = Lab::new("program");
+        let bin = lab.dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("stub");
+        fs::write(&stub, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let plain = bin.join("plain");
+        fs::write(&plain, "not a program").unwrap();
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
+        let path = bin.as_os_str();
+        assert!(on_path("stub", path));
+        assert!(!on_path("other", path));
+        assert!(!on_path("plain", path));
+        assert!(on_path(stub.to_str().unwrap(), OsStr::new("")));
+        assert!(!on_path("", path));
+        let mut found = lab.look(&lab.repo(), "");
+        assert!(!found.program_found, "claude is not in the scratch bin");
+        fs::copy(&stub, bin.join("claude")).unwrap();
+        found = lab.look(&lab.repo(), "");
+        assert!(found.program_found);
+    }
+}
