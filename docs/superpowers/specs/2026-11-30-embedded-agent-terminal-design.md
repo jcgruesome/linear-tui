@@ -368,6 +368,10 @@ the same actions through the palette.
   focus no agent's pane and no `show` command runs.
 - Sending the notes while a pane is open is refused: it would paste
   into the agent.
+- A chord never spans the person and the control channel
+  (`usecase::agent::drive`, its `Turn`): a command that acts runs with no
+  chord pending and puts the person's back when it ends, however it ends,
+  so a chord it began is dropped and one the person began is theirs.
 - Each refusal says that a person does this at the keyboard, and that
   the control channel does not show or reach an agent's terminal
   (`Refusal::KeyboardOnly`).
@@ -424,10 +428,12 @@ brought an agent forward with `linear-tui tui press "g w"` or `tui run` is
 now refused. `g w` from the person's keyboard is unchanged on every route.
 The other ways linear-tui shows an agent were checked: a click acts only on
 the pane and reaches the app only from the terminal; nothing follows a
-hand-off or a launch restore by showing an agent. Two things stay open: a
-`g` sent alone by the control channel leaves the chord waiting, so the
-person's next `w` runs their own `g w`; and `Ctrl+S` inside herdr with no
-pane open still hands the notes to an agent from the control channel.
+hand-off or a launch restore by showing an agent. Two things were left
+open, and are closed in the same change. A `g` sent alone by the control
+channel left the chord waiting, so the person's next `w` ran their own
+`g w` (and a `g` the person had typed would take the control channel's next
+key): a chord now never spans the two. And `Ctrl+S` inside herdr with no
+pane open handed the notes to an agent from the control channel.
 
 ### Rows
 

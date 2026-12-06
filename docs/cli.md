@@ -107,6 +107,13 @@ Should anything else put a key in front of the agent, ask to open or close a
 pane, ask herdr to focus an agent's pane, run the `show` command, or give the
 pane the keys, that is undone and refused the same way.
 
+A chord is never finished across you and the control channel. A command
+that acts starts with no `g` pending, so a `g` you typed does not take its
+keys, and once it ends, carried out or refused, your `g` is pending again as
+it was. A batch may use a chord within itself (`tui press "g m"`), but a `g`
+it leaves pending is dropped when it ends: `tui press g` followed by your `w`
+runs your `w` alone, not `g w`.
+
 This changes what shipped: until now `tui press "g w"` or `tui run "Go to the
 agent working on this issue"` brought an agent forward through herdr or the
 `show` command, and a script that did so is now refused. Ask the person to

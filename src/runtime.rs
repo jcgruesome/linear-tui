@@ -363,13 +363,29 @@ impl Runtime {
     /// does anything (`agent::drive`). One that goes ahead marks the control
     /// channel as having acted last, so a pane it leaves over the board waits
     /// for the person rather than take the keys after the next frame.
+    ///
+    /// A chord never spans the person and the control channel: the command
+    /// runs with none pending, and the person's is put back however it ends.
     fn carry_out_as_control(&mut self, command: Command) -> Result<(), Reply> {
         let acts = command != Command::Screen;
-        agent::drive(acts, pane_has_the_keys(&self.app))
-            .map_err(|refusal| Reply::error(refusal.to_string()))?;
+        let turn = agent::drive(
+            acts,
+            pane_has_the_keys(&self.app),
+            self.app.view.pending_chord,
+        )
+        .map_err(|refusal| Reply::error(refusal.to_string()))?;
         if acts {
             self.app.control_acted_last = true;
         }
+        self.app.view.pending_chord = turn.start;
+        let done = self.act_as_control(command);
+        self.app.view.pending_chord = turn.after;
+        done
+    }
+
+    /// The command itself, once [`Runtime::carry_out_as_control`] let it
+    /// through.
+    fn act_as_control(&mut self, command: Command) -> Result<(), Reply> {
         match command {
             Command::Screen => {}
             Command::Press { keys } => {
@@ -2553,6 +2569,14 @@ mod tests {
             app
         }
 
+        /// One note on the view in `app`, written by the person.
+        fn noted_on(app: &mut App) {
+            app.start_note_on_view();
+            app.view.note.insert('x');
+            app.submit_note();
+            app.view.status_message = None;
+        }
+
         /// [`app_by`] in a runtime taking commands, on a 200 by 40 terminal
         /// drawn once.
         fn shown_by(
@@ -2580,10 +2604,9 @@ mod tests {
                 .count()
         }
 
-        /// `g w` and its palette entry, as the control channel sends them:
-        /// the `w` of `g w` comes as a command of its own after the `g`,
-        /// which stands as any key before a refused one does, so the `w`
-        /// can be judged alone.
+        /// `g w` and its palette entry, as the control channel sends them.
+        /// The `g` of `press "g w"` stands as any key before a refused one
+        /// does, so it ends the status line, as a person's key would.
         #[derive(Debug, Clone, Copy)]
         enum Go {
             Keys,
@@ -2600,11 +2623,7 @@ mod tests {
             before: impl FnOnce(&mut Runtime),
         ) -> Reply {
             let last = match how {
-                Go::Keys => {
-                    let reply = asked(runtime, tx, terminal, press("g"));
-                    assert_eq!(reply.error, None, "{reply:?}");
-                    press("w")
-                }
+                Go::Keys => press("g w"),
                 Go::Palette => Command::Run {
                     title: "Go to the agent working on this issue".into(),
                 },
@@ -2615,8 +2634,8 @@ mod tests {
 
         /// The control channel shows no agent through herdr or a `show`
         /// command: `g w` and its palette entry are refused, nothing is
-        /// asked of herdr or run, and the status line and the agents list
-        /// are as they were.
+        /// asked of herdr or run, and the agents list is not read again;
+        /// the palette's leaves the status line as it was.
         #[tokio::test]
         async fn the_control_channel_cannot_show_an_agent_through_herdr_or_a_show_command() {
             for route in ROUTES {
@@ -2635,9 +2654,13 @@ mod tests {
                         runtime.app.outbox.requests
                     );
                     assert!(!runtime.app.outbox.agents_changed, "{route:?} {how:?}");
+                    let status = match how {
+                        Go::Keys => None,
+                        Go::Palette => Some("Saved"),
+                    };
                     assert_eq!(
                         runtime.app.view.status_message.as_deref(),
-                        Some("Saved"),
+                        status,
                         "{route:?} {how:?}"
                     );
                 }
@@ -2692,6 +2715,149 @@ mod tests {
                     runtime.app.outbox.requests
                 );
                 assert_eq!((runtime.app.nav.dest, runtime.app.nav.screen), at);
+            }
+        }
+
+        /// What a key leaves on screen and asks for, to compare two ways of
+        /// getting there.
+        fn outcome(app: &App) -> String {
+            format!(
+                "{:?}",
+                (
+                    &app.outbox.requests,
+                    app.nav.dest,
+                    app.nav.screen,
+                    app.selected_index(),
+                    &app.view.popup,
+                    app.view.input_mode,
+                    app.view.show_help,
+                    app.view.sidebar.visible,
+                    app.should_quit,
+                )
+            )
+        }
+
+        /// The person presses `keys`, in `tui press` notation.
+        fn person_presses(app: &mut App, keys: &str) {
+            for key in notation::parse(keys).unwrap() {
+                event::handle(app, Event::Key(key));
+            }
+        }
+
+        /// A chord the control channel begins is gone when its command ends:
+        /// the person's next key is read on its own.
+        #[tokio::test]
+        async fn a_chord_the_control_channel_begins_ends_with_its_command() {
+            let (mut runtime, tx, mut terminal) = shown_by(Route::Herdr);
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("g"));
+            assert_eq!(reply.error, None, "{reply:?}");
+            assert_eq!(runtime.app.view.pending_chord, None);
+            person_presses(&mut runtime.app, "w");
+            assert_eq!(shows(&runtime.app), 0, "{:?}", runtime.app.outbox.requests);
+        }
+
+        /// A batch of the control channel may use a chord within itself.
+        #[tokio::test]
+        async fn a_control_batch_may_use_a_chord_within_itself() {
+            let (mut runtime, tx, mut terminal) = shown_by(Route::Herdr);
+            asked(&mut runtime, &tx, &mut terminal, press("j"));
+            assert_eq!(runtime.app.selected_index(), 1);
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("g g"));
+            assert_eq!(reply.error, None, "{reply:?}");
+            assert_eq!(runtime.app.selected_index(), 0);
+            assert_eq!(runtime.app.view.pending_chord, None);
+        }
+
+        /// A chord the person began is not finished by a control command,
+        /// carried out or refused, and is theirs again after it: their next
+        /// key finishes it.
+        #[tokio::test]
+        async fn the_persons_chord_is_not_finished_by_a_control_command() {
+            let (mut runtime, tx, mut terminal) = shown_by(Route::Herdr);
+            person_presses(&mut runtime.app, "g");
+            assert_eq!(runtime.app.view.pending_chord, Some('g'));
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("w"));
+            assert_eq!(reply.error, None, "{reply:?}");
+            assert_eq!(shows(&runtime.app), 0, "{:?}", runtime.app.outbox.requests);
+            assert_eq!(runtime.app.view.pending_chord, Some('g'));
+            let go = Command::Run {
+                title: "Go to the agent working on this issue".into(),
+            };
+            let reply = asked(&mut runtime, &tx, &mut terminal, go);
+            assert!(refused(&reply), "{reply:?}");
+            assert_eq!(runtime.app.view.pending_chord, Some('g'));
+            person_presses(&mut runtime.app, "w");
+            assert_eq!(shows(&runtime.app), 1, "{:?}", runtime.app.outbox.requests);
+        }
+
+        /// For every key that begins a chord: the control channel pressing
+        /// it alone, then the person pressing any bound key, acts as the
+        /// person's key alone; and the person pressing it, then the control
+        /// channel pressing any bound key, acts as the control channel's key
+        /// alone, the person's chord kept for them.
+        #[tokio::test]
+        async fn no_chord_is_finished_across_the_person_and_the_control_channel() {
+            let mut runtime = runtime_on(app_with_issues());
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            let fresh = || {
+                let mut app = app_by(Route::Herdr);
+                noted_on(&mut app);
+                app
+            };
+            let singles: Vec<String> = bound_presses()
+                .into_iter()
+                .filter(|keys| !keys.contains(' '))
+                .collect();
+            let prefixes: Vec<&String> = singles
+                .iter()
+                .filter(|keys| {
+                    let mut app = fresh();
+                    person_presses(&mut app, keys);
+                    app.view.pending_chord.is_some()
+                })
+                .collect();
+            assert!(!prefixes.is_empty(), "no key begins a chord");
+            let control = |runtime: &mut Runtime, keys: &str| {
+                let (answer, _answered) = oneshot::channel();
+                tx.send((press(keys), answer)).unwrap();
+                assert!(runtime.serve_control());
+                runtime.waiting.clear();
+            };
+            for prefix in &prefixes {
+                for second in &singles {
+                    runtime.app = fresh();
+                    control(&mut runtime, prefix);
+                    runtime.app.outbox.requests.clear();
+                    person_presses(&mut runtime.app, second);
+                    let across = outcome(&runtime.app);
+                    let mut alone = fresh();
+                    person_presses(&mut alone, second);
+                    assert_eq!(
+                        across,
+                        outcome(&alone),
+                        "the control channel's {prefix} then the person's {second}"
+                    );
+
+                    runtime.app = fresh();
+                    person_presses(&mut runtime.app, prefix);
+                    control(&mut runtime, second);
+                    let across = outcome(&runtime.app);
+                    let chord = runtime.app.view.pending_chord;
+                    runtime.app = fresh();
+                    control(&mut runtime, second);
+                    assert_eq!(
+                        across,
+                        outcome(&runtime.app),
+                        "the person's {prefix} then the control channel's {second}"
+                    );
+                    let mut theirs = fresh();
+                    person_presses(&mut theirs, prefix);
+                    assert_eq!(
+                        chord, theirs.view.pending_chord,
+                        "the person's {prefix} then the control channel's {second}"
+                    );
+                }
             }
         }
 

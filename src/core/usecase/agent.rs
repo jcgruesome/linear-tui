@@ -212,11 +212,36 @@ pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_l
 /// A refused command changes nothing, a launch restore included: the view
 /// being reopened stays on its way, and the screen does not move. A batch of
 /// keys stops at the first refused one; the keys before it stand.
-pub fn drive(acts: bool, pane_has_the_keys: bool) -> Result<(), Refusal> {
+///
+/// A chord (`g` and the key after it) is never finished across the person
+/// and the control channel. A command that acts starts with no chord
+/// pending, so a `g` the person has typed does not take its keys; it may use
+/// a chord within itself (`press "g g"`). When it ends, carried out or
+/// refused, a chord it began is gone and the person's is pending again as
+/// it was, so the person's next key is read as they meant it. Reading the
+/// screen leaves the chord as it is. `persons_chord` is the chord pending
+/// when the command came; the [`Turn`] says what to set before and after.
+pub fn drive(
+    acts: bool,
+    pane_has_the_keys: bool,
+    persons_chord: Option<char>,
+) -> Result<Turn, Refusal> {
     if acts && pane_has_the_keys {
         return Err(Refusal::PersonAtThePane);
     }
-    Ok(())
+    Ok(Turn {
+        start: if acts { None } else { persons_chord },
+        after: persons_chord,
+    })
+}
+
+/// The chord pending while a control command runs, and once it has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// The chord the command's keys are read with.
+    pub start: Option<char>,
+    /// The chord left for the person when the command ends, however it ends.
+    pub after: Option<char>,
 }
 
 /// The settings that choose the agent, as the config gives them.
@@ -581,21 +606,54 @@ mod tests {
     /// Reading the screen is never refused, whoever has the keys.
     #[test]
     fn reading_the_screen_is_never_refused() {
-        assert_eq!(drive(false, true), Ok(()));
-        assert_eq!(drive(false, false), Ok(()));
+        assert!(drive(false, true, None).is_ok());
+        assert!(drive(false, false, None).is_ok());
     }
 
     /// While a pane has the keys, a command that acts is refused: a person
     /// is using the agent's terminal.
     #[test]
     fn a_command_that_acts_is_refused_while_a_pane_has_the_keys() {
-        assert_eq!(drive(true, true), Err(Refusal::PersonAtThePane));
+        assert_eq!(drive(true, true, None), Err(Refusal::PersonAtThePane));
     }
 
     /// While the board has the keys, a command that acts is carried out.
     #[test]
     fn a_command_that_acts_is_carried_out_while_the_board_has_the_keys() {
-        assert_eq!(drive(true, false), Ok(()));
+        assert!(drive(true, false, None).is_ok());
+    }
+
+    /// A command that acts starts with no chord: a `g` the person typed does
+    /// not take its keys.
+    #[test]
+    fn a_command_that_acts_does_not_finish_the_persons_chord() {
+        assert_eq!(drive(true, false, Some('g')).unwrap().start, None);
+    }
+
+    /// When a command that acts ends, the person's chord is pending again
+    /// as it was.
+    #[test]
+    fn the_persons_chord_is_theirs_again_when_a_command_ends() {
+        assert_eq!(drive(true, false, Some('g')).unwrap().after, Some('g'));
+    }
+
+    /// A chord a command began ends with it: the person's next key is read
+    /// on its own.
+    #[test]
+    fn a_chord_a_command_began_ends_with_it() {
+        assert_eq!(drive(true, false, None).unwrap().after, None);
+    }
+
+    /// Reading the screen leaves the chord as it is.
+    #[test]
+    fn reading_the_screen_leaves_the_chord_as_it_is() {
+        assert_eq!(
+            drive(false, false, Some('g')),
+            Ok(Turn {
+                start: Some('g'),
+                after: Some('g'),
+            })
+        );
     }
 
     /// Of two agents on one issue, the one waiting for the user is shown.
