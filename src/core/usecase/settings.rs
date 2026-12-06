@@ -126,7 +126,11 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// old one.
 ///
 /// The change carries the reading of the file it was judged against, so a
-/// file edited in the meantime is noticed when it is written.
+/// file edited in the meantime is noticed when it is written. On the
+/// Settings screen, a change asked for while another is being written waits
+/// its turn, and is judged and written once that one is done; switching
+/// workspace or quitting waits until every change asked for is written, so
+/// none is dropped.
 pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {
     let no_such = || Refusal::NoSuchSetting(key.to_string());
     let parsed = Key::parse(key).ok_or_else(no_such)?;

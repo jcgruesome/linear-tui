@@ -64,6 +64,8 @@ setting has no value.
 A value that does not fit, such as a sidebar width out of range, is refused
 with the reason in place of the help, and nothing is written. A saved setting
 takes effect at once, except `agent.control`, which waits for the next start.
+Changes made quickly one after another are written in turn, and switching
+workspace or quitting waits until the last is written.
 Credentials never appear here: `linear-tui auth` changes them. The screen
 reads the file again each time it opens, so an edit made by hand or with
 `linear-tui config set` shows.
