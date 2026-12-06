@@ -478,20 +478,31 @@ impl Config {
     /// spells it (`~/dev/storefront`). Every path is resolved first, so `~`,
     /// a symbolic link, or another spelling of one folder is that folder.
     pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
-        let resolve = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
-        let entries: Vec<settings::DirectoryEntry> = self
-            .workspaces
+        settings::directory_entry(
+            &self.directory_entries(),
+            &resolve(workspace.to_path_buf()),
+            &resolve(cwd.to_path_buf()),
+        )
+    }
+
+    /// The key a change to the folder `folder` names outright is filed
+    /// under ([`settings::named_entry`]): the spelling the file has for that
+    /// folder's own entry, else `folder` from `~` when it is under the home
+    /// directory, else `folder` as an absolute path.
+    pub fn named_key(&self, folder: &Path) -> String {
+        settings::named_entry(&self.directory_entries(), &resolve(folder.to_path_buf()))
+            .map_or_else(|| home_relative(folder), String::from)
+    }
+
+    /// Every `[workspaces."<path>"]` entry, its folder resolved.
+    fn directory_entries(&self) -> Vec<settings::DirectoryEntry<'_>> {
+        self.workspaces
             .keys()
             .map(|key| settings::DirectoryEntry {
                 spelled: key,
                 folder: resolve(expand_home(key)),
             })
-            .collect();
-        settings::directory_entry(
-            &entries,
-            &resolve(workspace.to_path_buf()),
-            &resolve(cwd.to_path_buf()),
-        )
+            .collect()
     }
 
     /// The key the settings for `cwd`, of the repository `workspace`, are
@@ -563,6 +574,12 @@ impl Config {
     pub fn path() -> Result<PathBuf> {
         Ok(Self::config_dir()?.join("config.toml"))
     }
+}
+
+/// `path` resolved to the real folder when it exists (so `~`, a symbolic
+/// link, or another spelling of one folder is that folder), else as given.
+fn resolve(path: PathBuf) -> PathBuf {
+    fs::canonicalize(&path).unwrap_or(path)
 }
 
 /// `path` as a person writes it: under the home directory, from `~`.

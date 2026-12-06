@@ -2,7 +2,8 @@
 //!
 //! [`list`] shows every setting with its value and where the value is from;
 //! [`change`] judges one new value and answers the [`Change`] to write;
-//! [`directory_entry`] says which directory's settings apply to a folder.
+//! [`directory_entry`] says which directory's settings apply to a folder,
+//! and [`named_entry`] which one a change naming a folder's path goes to.
 //! Reading and writing config.toml is `infra::settings`'s.
 
 use std::path::{Path, PathBuf};
@@ -208,7 +209,9 @@ pub struct DirectoryEntry<'a> {
 /// answer is none, and a setting changed there is filed under a new entry
 /// for the repository's root. The Settings screen, `linear-tui config`, and
 /// the directory's commands all resolve a folder this way, so a subfolder
-/// reaches the same entry from each.
+/// reaches the same entry from each. This is how a folder is read, and how
+/// a change is filed when no path is named (the screen's "This directory",
+/// `.` on the command line); a path named outright is [`named_entry`]'s.
 pub fn directory_entry<'a>(
     entries: &[DirectoryEntry<'a>],
     repository: &Path,
@@ -227,6 +230,21 @@ pub fn directory_entry<'a>(
         .ancestors()
         .take_while(|at| at.starts_with(repository))
         .find_map(entry)
+}
+
+/// **Name a folder's directory settings**: the entry a change goes to when
+/// the key names the folder's path outright
+/// (`linear-tui config set 'workspaces."~/dev/app/web".team' WEB`).
+///
+/// It is exactly that folder's own entry, whatever applies to the folder
+/// when it is read: an entry of a folder above it is never set or unset in
+/// its place. With no entry of its own, a value set there makes one, and
+/// unsetting it changes nothing, as for any key the file does not hold.
+pub fn named_entry<'a>(entries: &[DirectoryEntry<'a>], folder: &Path) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|entry| entry.folder == folder)
+        .map(|entry| entry.spelled)
 }
 
 #[cfg(test)]
@@ -588,6 +606,16 @@ mod tests {
         let found = directory_entry(&entries(), Path::new("/q"), Path::new("/q/s"));
         assert_eq!(found, None);
         assert_eq!(directory_entry(&[], Path::new("/r"), Path::new("/r")), None);
+    }
+
+    /// A path named outright is that folder's own entry, never the entry
+    /// of a folder above it.
+    #[test]
+    fn a_named_folder_is_its_own_entry_and_no_other() {
+        assert_eq!(named_entry(&entries(), Path::new("/r/web")), Some("/r/web"));
+        assert_eq!(named_entry(&entries(), Path::new("/r")), Some("~/r"));
+        assert_eq!(named_entry(&entries(), Path::new("/r/web/src")), None);
+        assert_eq!(named_entry(&entries(), Path::new("/r/docs")), None);
     }
 
     /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.

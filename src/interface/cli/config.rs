@@ -66,20 +66,25 @@ fn get(args: &[String], host: &impl Host) -> Result<String> {
     let settings = host.settings()?;
     // The use case judges the key, so a typo or an `auth` key is refused
     // here in the same words as in `set`.
-    let key = settings::change(&settings, &filed(key, host)?, None)?.key;
+    let key = settings::change(&settings, &filed(key, host, Filing::Read)?, None)?.key;
     let row = row_for(&settings, &key)?;
     let text = row.value.as_ref().map(ToString::to_string);
     let json = json!({ "key": key.to_string(), "value": row.value.as_ref().map(value_json) });
     Ok(output(&args, text.unwrap_or_default(), json))
 }
 
-/// `config set`: write one value to config.toml.
+/// `config set`: write one value to config.toml. A directory's key naming
+/// a path sets exactly that folder's entry.
 ///
-/// Covers: settings::change
+/// Covers: settings::change, settings::named_entry
 fn set(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
     let [key, value] = args.positionals::<2>("linear-tui config set <key> <value> [--json]")?;
-    let change = settings::change(&host.settings()?, &filed(key, host)?, Some(value))?;
+    let change = settings::change(
+        &host.settings()?,
+        &filed(key, host, Filing::Write)?,
+        Some(value),
+    )?;
     host.write_setting(&change)?;
     let text = match &change.value {
         Some(value) => format!("{} = {value}", change.key),
@@ -96,24 +101,37 @@ fn set(args: &[String], host: &impl Host) -> Result<String> {
 fn unset(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
     let [key] = args.positionals::<1>("linear-tui config unset <key> [--json]")?;
-    let change = settings::change(&host.settings()?, &filed(key, host)?, None)?;
+    let change = settings::change(&host.settings()?, &filed(key, host, Filing::Write)?, None)?;
     host.write_setting(&change)?;
     let json = json!({ "key": change.key.to_string(), "value": null });
     Ok(output(&args, format!("{} unset", change.key), json))
 }
 
-/// `key` as config.toml files it: the directory of a `workspaces.<path>.*`
-/// key resolved as the Settings screen resolves it
-/// (`settings::directory_entry`), so a directory named by another spelling
-/// (`/Users/me/dev/app`, `.`) or a subfolder of a configured one reaches its
-/// existing entry. Any other key, and one that does not parse, is left to the use
+/// Whether a key is filed to be read or to be changed.
+#[derive(Clone, Copy, PartialEq)]
+enum Filing {
+    Read,
+    Write,
+}
+
+/// `key` as config.toml files it. The directory of a `workspaces.<path>.*`
+/// key is resolved as the Settings screen resolves it
+/// (`settings::directory_entry`) for a read and for `.`, so a directory
+/// named by another spelling (`/Users/me/dev/app`, `.`) or a subfolder of a
+/// configured one reads its entry. A change to a path named outright goes
+/// to exactly that folder's entry (`settings::named_entry`), never to one
+/// above it. Any other key, and one that does not parse, is left to the use
 /// case to judge.
-fn filed(key: &str, host: &impl Host) -> Result<String> {
+fn filed(key: &str, host: &impl Host, filing: Filing) -> Result<String> {
     match Key::parse(key) {
         Some(Key(mut segments))
             if segments.len() == 3 && segments[0] == "workspaces" && segments[1] != "*" =>
         {
-            segments[1] = host.settings_directory(&segments[1])?;
+            segments[1] = if filing == Filing::Write && segments[1] != "." {
+                host.named_directory(&segments[1])?
+            } else {
+                host.settings_directory(&segments[1])?
+            };
             Ok(Key(segments).to_string())
         }
         _ => Ok(key.to_string()),
@@ -305,6 +323,14 @@ mod tests {
                 .find(|(typed, _)| *typed == directory);
             Ok(resolved.map_or(directory, |(_, key)| key).to_string())
         }
+        fn named_directory(&self, directory: &str) -> Result<String> {
+            // Named outright: the folder's own spelling, here the one typed
+            // or, for an absolute path, the spelling from `~`.
+            Ok(match directory {
+                "/home/me/dev/storefront" => "~/dev/storefront".to_string(),
+                typed => typed.to_string(),
+            })
+        }
     }
 
     /// A directory given as an absolute path finds the entry the file
@@ -344,6 +370,31 @@ mod tests {
         let out = run(&args(&["unset", key]), &host).unwrap();
         assert_eq!(out, "workspaces.\"~/dev/storefront\".team unset");
         assert!(host.settings.borrow().values.is_empty());
+    }
+
+    /// A key naming a folder's path outright is set and unset in exactly
+    /// that folder's entry, never in the entry of a folder above it that
+    /// `list` and `get` read from there.
+    #[test]
+    fn a_named_subfolder_is_written_in_its_own_entry() {
+        let mut host = storefront(&[web()]);
+        host.directories
+            .push(("~/dev/storefront/web", "~/dev/storefront"));
+        let key = "workspaces.\"~/dev/storefront/web\".team";
+        let out = run(&args(&["get", key]), &host).unwrap();
+        assert_eq!(out, "WEB", "a read finds the entry that applies");
+
+        let out = run(&args(&["unset", key]), &host).unwrap();
+        assert_eq!(out, "workspaces.\"~/dev/storefront/web\".team unset");
+        assert_eq!(
+            host.settings.borrow().values[&Key::parse(web().0).unwrap()],
+            Value::Text("WEB".into()),
+            "the repository's entry is left alone"
+        );
+
+        let out = run(&args(&["set", key, "DOCS"]), &host).unwrap();
+        assert_eq!(out, "workspaces.\"~/dev/storefront/web\".team = DOCS");
+        assert_eq!(host.settings.borrow().values.len(), 2);
     }
 
     /// `.` is the directory it stands for, never a key named ".".

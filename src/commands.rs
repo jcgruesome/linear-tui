@@ -118,6 +118,12 @@ impl Host for Infra {
         filed_directory(&config, directory, &cwd)
     }
 
+    fn named_directory(&self, directory: &str) -> Result<String> {
+        let cwd = std::env::current_dir()?;
+        let config = Config::load_from(&Config::path()?)?;
+        Ok(config.named_key(&config::directory_named(directory, &cwd)?))
+    }
+
     async fn agents(&self) -> Result<Vec<AgentLink>> {
         let mut agents = herdr_agents();
         let organization = self.acting_organization().map(|org| org.id.to_string());
@@ -464,6 +470,17 @@ mod tests {
             filed_directory(&config, sub.to_str().unwrap(), &root).unwrap(),
             screen
         );
+    }
+
+    /// A change naming a subfolder's path goes to that subfolder's own
+    /// entry, even where the repository root's entry applies to it.
+    #[test]
+    fn a_named_subfolder_is_filed_under_its_own_path() {
+        let root = repository("named");
+        let sub = root.join("web").join("src");
+        let config = config_with_entry(&root);
+        assert_eq!(config.named_key(&sub), config::home_relative(&sub));
+        assert_eq!(config.named_key(&root), root.display().to_string());
     }
 
     /// With no entry, both file a subfolder's settings under the
