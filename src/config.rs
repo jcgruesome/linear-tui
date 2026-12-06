@@ -1742,13 +1742,24 @@ mod tests {
         assert_eq!(config.terminal(other, other), Terminal::Command);
     }
 
+    /// cmux is a terminal the file may set, under `[agent]` or for a
+    /// directory.
+    #[test]
+    fn cmux_is_a_terminal_the_file_may_set() {
+        let config = Config::parse("[agent]\nterminal = \"cmux\"\n").unwrap();
+        let r = Path::new("/r");
+        assert_eq!(config.terminal(r, r), Terminal::Cmux);
+        let here = Config::parse("[workspaces.\"/r\"]\nterminal = \"cmux\"\n").unwrap();
+        assert_eq!(here.terminal(r, r), Terminal::Cmux);
+    }
+
     /// A terminal off the list fails the load, naming the key and value.
     #[test]
     fn an_unknown_terminal_fails_the_load() {
-        let error = Config::parse("[agent]\nterminal = \"cmux\"\n").unwrap_err();
+        let error = Config::parse("[agent]\nterminal = \"kitty\"\n").unwrap_err();
         let text = format!("{error:#}");
         assert!(
-            text.contains("agent.terminal") && text.contains("cmux"),
+            text.contains("agent.terminal") && text.contains("kitty"),
             "{text}"
         );
         let error = Config::parse("[workspaces.\"/r\"]\nterminal = \"tmux\"\n").unwrap_err();

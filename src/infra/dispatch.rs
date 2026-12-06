@@ -100,6 +100,7 @@ async fn run_request(
             match &launch.starter {
                 Starter::Command(_) => crate::infra::handoff::launch(launch).await?,
                 Starter::Embedded(_) => crate::infra::launch::start(launch).await?,
+                Starter::Cmux(_) => crate::infra::cmux::start(launch).await?,
             }
             Ok(Message::HandedOff(Box::new(launch.clone())))
         }

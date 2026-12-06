@@ -770,6 +770,9 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
                     "would start the agent on {} in linear-tui's own terminal",
                     launch.identifier
                 ),
+                Starter::Cmux(_) => {
+                    format!("would open a cmux workspace for {}", launch.identifier)
+                }
             },
             "Hand-off held: nobody is at the desktop",
         )),
@@ -1030,6 +1033,50 @@ mod tests {
             runtime.held,
             ["would start the agent on ENG-42 in linear-tui's own terminal"]
         );
+        assert!(runtime.receive());
+        assert_eq!(
+            runtime.app.view.status_message.as_deref(),
+            Some("Hand-off held: nobody is at the desktop")
+        );
+    }
+
+    /// A headless instance holds a cmux hand-off as it holds an embedded
+    /// one: no workspace opens, and the answer says nobody is at the
+    /// desktop.
+    #[tokio::test]
+    async fn a_headless_instance_holds_a_cmux_hand_off() {
+        let mut app = App::new(&crate::config::Config::default());
+        app.outbox.requests.clear();
+        app.handing_off = Some(("i1".into(), Hands::Keyboard));
+        app.request(Request::Agent(agent::Request::Launch(
+            crate::core::entity::Launch {
+                starter: Starter::Cmux(Box::new(crate::core::entity::CmuxLaunch {
+                    cmux: crate::core::entity::Cmux {
+                        program: "cmux".into(),
+                        names: vec!["claude".into()],
+                    },
+                    checkout: crate::core::entity::Embedded {
+                        repository: "/r/acme-app".into(),
+                        worktree: crate::core::entity::WorktreePlan::None,
+                        setup: None,
+                        organization: None,
+                    },
+                })),
+                issue_id: "i1".into(),
+                identifier: "ENG-42".into(),
+                title: "t".into(),
+                url: String::new(),
+                branch: String::new(),
+                prompt: String::new(),
+                notes: 0,
+                agent: None,
+            },
+        )));
+        let mut runtime = runtime_on(app);
+        runtime.hold_external();
+        runtime.send_queued(Instant::now());
+        assert!(runtime.app.handing_off.is_none());
+        assert_eq!(runtime.held, ["would open a cmux workspace for ENG-42"]);
         assert!(runtime.receive());
         assert_eq!(
             runtime.app.view.status_message.as_deref(),
@@ -2256,6 +2303,8 @@ mod tests {
                 remotes: Vec::new(),
                 branch_exists: false,
                 program_found: true,
+                cmux: inspect.cmux,
+                cmux_found: false,
             };
             runtime
                 .tx

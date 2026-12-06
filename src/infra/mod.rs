@@ -8,12 +8,14 @@
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
 //! - [`handoff`]: the user's hand-off command, which starts a coding agent.
 //! - [`launch`]: linear-tui's own hand-off: looking at the repository first.
+//! - [`cmux`]: cmux, for `terminal = "cmux"`: a workspace per agent.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
 //!
 //! It depends on `crate::core`, never on `crate::interface`.
 
 pub mod agent_host;
 pub mod agents;
+pub mod cmux;
 pub mod disk;
 pub mod dispatch;
 pub mod editor;

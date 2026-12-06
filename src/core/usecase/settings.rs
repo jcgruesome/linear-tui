@@ -772,13 +772,20 @@ mod tests {
         assert_eq!(terminal.because, None);
     }
 
-    /// cmux is not a terminal yet: it is refused, naming the two there are.
+    /// cmux is a terminal: it is kept as typed.
     #[test]
-    fn cmux_is_not_a_terminal_yet() {
-        let refusal = change(&Settings::default(), "agent.terminal", Some("cmux")).unwrap_err();
+    fn cmux_is_a_terminal() {
+        let change = change(&Settings::default(), "agent.terminal", Some("cmux")).unwrap();
+        assert_eq!(change.value, Some(Value::Text("cmux".into())));
+    }
+
+    /// A terminal off the list is refused, naming the three there are.
+    #[test]
+    fn an_unknown_terminal_is_refused_naming_the_three() {
+        let refusal = change(&Settings::default(), "agent.terminal", Some("tmux")).unwrap_err();
         assert_eq!(
             refusal.to_string(),
-            "agent.terminal: must be one of embedded, command"
+            "agent.terminal: must be one of embedded, command, cmux"
         );
     }
 

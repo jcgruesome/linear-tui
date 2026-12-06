@@ -810,6 +810,8 @@ mod tests {
             remotes: Vec::new(),
             branch_exists: false,
             program_found: true,
+            cmux: None,
+            cmux_found: false,
         }
     }
 
@@ -863,6 +865,45 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("Handing ENG-42 off…")
+        );
+    }
+
+    /// With `terminal = "cmux"`, `g h` looks at the repository and for cmux,
+    /// then hands the issue off in a cmux workspace, in a build with no
+    /// embedded terminal too.
+    #[test]
+    fn g_h_in_cmux_looks_then_hands_off() {
+        let mut app = app_embedded();
+        app.panes = false;
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..embedded_settings()
+        });
+        press(&mut app, "gh");
+        let inspect = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Inspect(i)) => Some(i.clone()),
+            _ => None,
+        });
+        let inspect = inspect.expect("g h asks to look first");
+        assert_eq!(inspect.cmux.as_deref(), Some("cmux"));
+        app.outbox.requests.clear();
+        let found = crate::core::entity::Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..found("i1", true)
+        };
+        app.handle_message(Message::Inspected(Box::new(found)));
+        let launch = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                launch.map(|l| &l.starter),
+                Some(crate::core::entity::Starter::Cmux(_))
+            ),
+            "{:?}",
+            app.outbox.requests
         );
     }
 

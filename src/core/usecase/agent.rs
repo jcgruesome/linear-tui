@@ -11,10 +11,11 @@ use std::path::Path;
 
 use super::{Refusal, issue};
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
-    HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder,
-    RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan,
-    harness, is_branch_name, is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Cmux, CmuxLaunch, Embedded,
+    GitCheck, HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes,
+    ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind,
+    WorktreePlan, commands, harness, is_branch_name, is_identifier, is_issue_worktree, plain_words,
+    slug, worktree_path,
 };
 use crate::core::store::Store;
 
@@ -269,6 +270,21 @@ pub const WORKTREE_LINE: &str =
 /// none), `setup`, and the organisation on screen, which the hosted agent is
 /// listed under. When a worktree is made, the prompt ends by saying it is
 /// the issue's checkout.
+///
+/// With `terminal = "cmux"`, linear-tui opens a cmux workspace named after
+/// the issue, running its launcher, which makes the checkout as the
+/// embedded terminal's does: every rule of `embedded` above applies, with
+/// these differences. No embedded terminal is needed. The identifier must
+/// read as one (`ENG-42`), since it names the workspace; one that does not
+/// is refused, after the refusal of an agent already on the issue and
+/// before any look. The look asks for the cmux program (`agent.cmux`) too,
+/// and what was found for another cmux program is not trusted: the
+/// hand-off asks to look again. With what was found, after the agent's
+/// program, a cmux program that was not found is refused, naming
+/// `agent.cmux`. The launch names the cmux program and the agent commands
+/// its agents are listed by (every known agent's, and a custom agent's
+/// first word); the checkout is listed under no organisation, as no host
+/// of linear-tui's runs it.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -303,8 +319,34 @@ pub fn hand_off(
                 agent,
             }))
         }
-        Terminal::Embedded => embedded(store, agents, notes, issue_id, settings, panes, looked),
+        Terminal::Embedded => own_launcher(
+            Place::Embedded { panes },
+            store,
+            agents,
+            notes,
+            issue_id,
+            settings,
+            looked,
+        ),
+        Terminal::Cmux => own_launcher(
+            Place::Cmux,
+            store,
+            agents,
+            notes,
+            issue_id,
+            settings,
+            looked,
+        ),
     }
+}
+
+/// Where a hand-off that runs linear-tui's own launcher starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// linear-tui's own terminal; `panes` is whether this build has it.
+    Embedded { panes: bool },
+    /// A cmux workspace.
+    Cmux,
 }
 
 /// The issue to hand off, once the user is known, the issue held, and no
@@ -350,21 +392,26 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     (prompt, about.len())
 }
 
-/// The embedded half of [`hand_off`].
-fn embedded(
+/// The half of [`hand_off`] that runs linear-tui's own launcher, in its own
+/// terminal or in cmux.
+fn own_launcher(
+    place: Place,
     store: &Store,
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
     settings: &HandoffSettings,
-    panes: bool,
     looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
-    if !panes {
+    if place == (Place::Embedded { panes: false }) {
         return Err(Refusal::NoEmbeddedTerminal);
     }
     let issue = issue_to_hand_off(store, agents, issue_id)?;
     let identifier = &issue.identifier;
+    if place == Place::Cmux && !is_identifier(identifier) {
+        return Err(Refusal::NotAnIdentifier(identifier.clone()));
+    }
+    let cmux = (place == Place::Cmux).then(|| settings.cmux.clone());
     let team = identifier
         .rsplit_once('-')
         .map_or(identifier.as_str(), |(key, _)| key);
@@ -407,6 +454,7 @@ fn embedded(
             && c.repository == repository
             && c.branch == branch
             && c.program == program
+            && c.cmux == cmux
     });
     let Some(checkout) = checkout else {
         return Ok(Request::Inspect(Inspect {
@@ -414,6 +462,7 @@ fn embedded(
             repository,
             branch,
             program,
+            cmux,
         }));
     };
     let shown = repository.display().to_string();
@@ -436,6 +485,11 @@ fn embedded(
     }
     if !checkout.program_found {
         return Err(Refusal::NotOnPath(program));
+    }
+    if let Some(cmux) = &cmux
+        && !checkout.cmux_found
+    {
+        return Err(Refusal::CmuxNotFound(cmux.clone()));
     }
     if let Some(found) = checkout
         .worktrees
@@ -489,13 +543,31 @@ fn embedded(
         prompt.push_str("\n\n");
         prompt.push_str(WORKTREE_LINE);
     }
-    Ok(Request::Launch(Launch {
-        starter: Starter::Embedded(Box::new(Embedded {
+    let starter = match cmux {
+        None => Starter::Embedded(Box::new(Embedded {
             repository,
             worktree,
             setup: resolved.setup.clone(),
             organization: store.organization.as_ref().map(|o| o.id.to_string()),
         })),
+        Some(program) => Starter::Cmux(Box::new(CmuxLaunch {
+            cmux: Cmux {
+                program,
+                names: commands(settings.harness_command.as_deref())
+                    .split(' ')
+                    .map(String::from)
+                    .collect(),
+            },
+            checkout: Embedded {
+                repository,
+                worktree,
+                setup: resolved.setup.clone(),
+                organization: None,
+            },
+        })),
+    };
+    Ok(Request::Launch(Launch {
+        starter,
         issue_id: issue_id.clone(),
         identifier: identifier.clone(),
         title: issue.title.clone(),
@@ -694,7 +766,7 @@ impl PickedUp {
 ///
 /// An agent started in linear-tui's own terminal has a pane, named by the
 /// issue's identifier, for the caller to open; one the user's command
-/// started has none.
+/// started, or one in a cmux workspace, has none.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -1717,6 +1789,8 @@ mod tests {
             }],
             branch_exists: false,
             program_found: true,
+            cmux: None,
+            cmux_found: false,
         }
     }
 
@@ -1792,6 +1866,7 @@ mod tests {
                 repository: PathBuf::from("/r/acme-app"),
                 branch: "me/eng-42-checkout".into(),
                 program: "goose".into(),
+                cmux: None,
             }))
         );
     }
@@ -2301,6 +2376,182 @@ mod tests {
     fn a_command_hand_off_opens_no_pane() {
         let mut store = store_with_eng_42();
         assert_eq!(picked_up(&mut store, &mut Notes::default()).pane, None);
+    }
+
+    // ------------------------------------------------- hand off, in cmux
+
+    /// Settings for a cmux hand-off: as [`settings`] (Goose, the team ENG in
+    /// `/r/acme-app`), with `terminal = "cmux"` and the cmux program `cmux`.
+    fn cmux_settings(worktree: WorktreeKind) -> HandoffSettings {
+        HandoffSettings {
+            terminal: Terminal::Cmux,
+            ..settings(worktree)
+        }
+    }
+
+    /// What looking for a cmux hand-off found: [`checkout`], with the cmux
+    /// program `cmux` found.
+    fn cmux_checkout() -> Checkout {
+        Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..checkout()
+        }
+    }
+
+    /// A cmux hand-off of ENG-42, from a build with no embedded terminal.
+    fn cmux_with(
+        settings: &HandoffSettings,
+        looked: Option<&Checkout>,
+    ) -> Result<Request, Refusal> {
+        hand_off(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            settings,
+            false,
+            looked,
+        )
+    }
+
+    /// A cmux hand-off first asks to look at the repository, and for the
+    /// cmux program too.
+    #[test]
+    fn a_cmux_hand_off_first_asks_to_look_for_cmux_too() {
+        assert_eq!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), None),
+            Ok(Request::Inspect(Inspect {
+                issue_id: eng_42(),
+                repository: PathBuf::from("/r/acme-app"),
+                branch: "me/eng-42-checkout".into(),
+                program: "goose".into(),
+                cmux: Some("cmux".into()),
+            }))
+        );
+    }
+
+    /// A cmux hand-off needs no embedded terminal: without one it still
+    /// asks to look.
+    #[test]
+    fn a_cmux_hand_off_needs_no_embedded_terminal() {
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), None),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// An embedded hand-off looks for no cmux program.
+    #[test]
+    fn an_embedded_hand_off_looks_for_no_cmux() {
+        match embedded_with(&settings(WorktreeKind::Git), None) {
+            Ok(Request::Inspect(inspect)) => assert_eq!(inspect.cmux, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What was found for another cmux program (the setting changed in
+    /// between) is not trusted: the hand-off asks to look again.
+    #[test]
+    fn a_look_for_another_cmux_program_asks_again() {
+        let mut settings = cmux_settings(WorktreeKind::Git);
+        settings.cmux = "/opt/cmux".into();
+        match cmux_with(&settings, Some(&cmux_checkout())) {
+            Ok(Request::Inspect(inspect)) => {
+                assert_eq!(inspect.cmux.as_deref(), Some("/opt/cmux"))
+            }
+            other => panic!("{other:?}"),
+        }
+        let embedded_look = checkout();
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), Some(&embedded_look)),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// A cmux program that was not found is refused, naming its setting,
+    /// whether it was a name or a path.
+    #[test]
+    fn cmux_not_found_is_refused_naming_its_setting() {
+        for program in ["cmux", "/opt/cmux"] {
+            let mut settings = cmux_settings(WorktreeKind::Git);
+            settings.cmux = program.into();
+            let looked = Checkout {
+                cmux: Some(program.into()),
+                cmux_found: false,
+                ..checkout()
+            };
+            let refusal = cmux_with(&settings, Some(&looked)).unwrap_err();
+            assert_eq!(refusal, Refusal::CmuxNotFound(program.into()));
+            assert!(refusal.to_string().contains("agent.cmux"), "{refusal}");
+        }
+    }
+
+    /// An identifier that cannot name a workspace is refused, before any
+    /// look.
+    #[test]
+    fn an_identifier_that_cannot_name_a_workspace_is_refused() {
+        let mut store = store_in_acme();
+        store.issues[IssueSource::Team].items[0].identifier = "ENG-42; x".into();
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                &cmux_settings(WorktreeKind::Git),
+                false,
+                None,
+            ),
+            Err(Refusal::NotAnIdentifier("ENG-42; x".into()))
+        );
+    }
+
+    /// A folder that is not git is refused in cmux too.
+    #[test]
+    fn a_folder_that_is_not_git_is_refused_in_cmux_too() {
+        let looked = Checkout {
+            git: GitCheck::NotARepository,
+            ..cmux_checkout()
+        };
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), Some(&looked)),
+            Err(Refusal::NotARepository { .. })
+        ));
+    }
+
+    /// A cmux launch names the checkout to make, listed under no
+    /// organisation, the cmux program, and the agent commands its agents
+    /// are listed by; the prompt says the worktree is the checkout.
+    #[test]
+    fn a_cmux_launch_names_its_checkout_and_agent() {
+        let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        let Starter::Cmux(cmux) = &launch.starter else {
+            panic!("{launch:?}");
+        };
+        assert_eq!(cmux.cmux.program, "cmux");
+        assert!(cmux.cmux.names.contains(&"claude".to_string()));
+        assert!(cmux.cmux.names.contains(&"goose".to_string()));
+        assert_eq!(cmux.checkout.repository, PathBuf::from("/r/acme-app"));
+        assert!(matches!(cmux.checkout.worktree, WorktreePlan::Git { .. }));
+        assert_eq!(cmux.checkout.setup, None);
+        assert_eq!(cmux.checkout.organization, None);
+        assert!(launch.prompt.ends_with(WORKTREE_LINE), "{}", launch.prompt);
+    }
+
+    /// A cmux hand-off has no pane of linear-tui's once started.
+    #[test]
+    fn a_cmux_hand_off_has_no_pane_once_started() {
+        let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        let mut store = store_in_acme();
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.pane, None);
     }
 
     // ----------------------------------------------------- hosted agents

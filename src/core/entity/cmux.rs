@@ -15,6 +15,8 @@
 
 use serde::Deserialize;
 
+use super::Embedded;
+
 /// What `cmux tree --all --json` prints.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CmuxTree {
@@ -208,6 +210,14 @@ pub fn command_text(words: &[String]) -> Result<String, char> {
 pub struct Cmux {
     pub program: String,
     pub names: Vec<String>,
+}
+
+/// How a cmux hand-off starts: the checkout to make, as an embedded one
+/// (its `organization` is `None`), in a workspace of the cmux program.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CmuxLaunch {
+    pub cmux: Cmux,
+    pub checkout: Embedded,
 }
 
 /// One move of a dock or a send-back.

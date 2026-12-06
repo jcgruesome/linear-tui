@@ -247,7 +247,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded.",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
     },
     Definition {
         path: &["agent", "cmux"],
@@ -351,7 +351,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "worktree"],

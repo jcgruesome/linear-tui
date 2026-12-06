@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Embedded, IssueId};
+use super::{CmuxLaunch, Embedded, IssueId};
 
 /// Where an agent was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -241,6 +241,8 @@ pub enum Starter {
     /// linear-tui's own terminal: a hosted agent running linear-tui's
     /// launcher, which makes the worktree and becomes the agent.
     Embedded(Box<Embedded>),
+    /// A cmux workspace running linear-tui's launcher (`terminal = "cmux"`).
+    Cmux(Box<CmuxLaunch>),
 }
 
 /// What starting a coding agent on an issue takes: how it starts, and what

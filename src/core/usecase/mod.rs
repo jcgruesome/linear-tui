@@ -288,6 +288,9 @@ pub enum Refusal {
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),
+    /// The cmux program (`agent.cmux`) names no program linear-tui can run.
+    #[error("{}", cmux_not_found(.0))]
+    CmuxNotFound(String),
     /// A worktree of the issue is already in the repository.
     #[error("A worktree for {identifier} already exists: {path}")]
     WorktreeExists { identifier: String, path: String },
@@ -342,6 +345,18 @@ pub enum Refusal {
     /// A value the setting's kind does not allow.
     #[error("{key}: {reason}")]
     BadValue { key: String, reason: String },
+}
+
+/// Why the cmux program `program` was not found, and what to set: a name
+/// was looked for on `PATH`, a path was looked at as written.
+fn cmux_not_found(program: &str) -> String {
+    if program.contains('/') {
+        format!("{program} is not a program linear-tui can run: check agent.cmux")
+    } else {
+        format!(
+            "{program} is not on PATH: set agent.cmux to its full path, such as /Applications/cmux.app/Contents/Resources/bin/cmux"
+        )
+    }
 }
 
 /// How to give `team` its repositories, after a repository that is not git.

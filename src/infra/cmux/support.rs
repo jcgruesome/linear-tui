@@ -1,0 +1,266 @@
+//! What the tests of `infra::cmux` share: a scratch directory with stub
+//! programs, and a `PATH` that reaches no real cmux, agent or linear-tui.
+//!
+//! Nothing real runs. `cmux`, `linear-tui`, `ps` and `lsof` are stubs in a
+//! scratch `bin/`, first on a `PATH` that otherwise holds only `/usr/bin`,
+//! `/bin` and git's folder, each checked to hold no `cmux`, no agent and no
+//! `linear-tui`. The `cmux` stub records each call and answers `tree` from
+//! `tree.json`; `tree-after-<n>.json`, when there is one, becomes
+//! `tree.json` after the stub's n-th call, so a move shows at once.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::RwLock;
+
+/// Taken to write a stub, and shared to start a process. A process started
+/// while a stub is open for writing holds it open too, and on Linux running
+/// the stub then fails with "Text file busy".
+pub static STUBS: RwLock<()> = RwLock::new(());
+
+/// Programs that must never be the real ones on a test's `PATH`.
+const NEVER_REAL: [&str; 6] = ["cmux", "linear-tui", "claude", "goose", "codex", "pi"];
+
+/// The git environment of every scratch repository: no global or system
+/// config, a fixed author.
+#[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
+pub const GIT_ENV: &[(&str, &str)] = &[
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_AUTHOR_NAME", "Test"),
+    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Test"),
+    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+];
+
+/// A scratch directory: `bin/` (the stubs), `out/` (what they saw),
+/// `state/`, and `repo/`, a folder standing in for the repository.
+pub struct Lab {
+    pub dir: PathBuf,
+    /// The `PATH` every program of the test runs with.
+    pub path: String,
+}
+
+impl Lab {
+    pub fn new(name: &str) -> Lab {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-cmux-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["bin", "out", "state", "repo"] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let dir = fs::canonicalize(&dir).unwrap();
+        let path = safe_path(&dir);
+        let lab = Lab { dir, path };
+        lab.write_stub("cmux", &lab.cmux_stub());
+        lab.write_stub("linear-tui", &lab.launcher_stub());
+        fs::write(lab.dir.join("tree.json"), r#"{"windows":[]}"#).unwrap();
+        lab.assert_stubs_win(&["cmux", "linear-tui"]);
+        lab
+    }
+
+    pub fn out(&self, file: &str) -> PathBuf {
+        self.dir.join("out").join(file)
+    }
+
+    pub fn cmux(&self) -> PathBuf {
+        self.dir.join("bin").join("cmux")
+    }
+
+    /// The stub standing in for linear-tui's own program.
+    pub fn exe(&self) -> PathBuf {
+        self.dir.join("bin").join("linear-tui")
+    }
+
+    /// A copy of the launcher stub in the folder `folder` of the lab.
+    pub fn exe_in(&self, folder: &str) -> PathBuf {
+        let dir = self.dir.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linear-tui");
+        self.write_file_stub(&exe, &self.launcher_stub());
+        exe
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+
+    /// Write the stub `name` in `bin/`, `body` after its `#!/bin/sh` line.
+    pub fn write_stub(&self, name: &str, body: &str) {
+        self.write_file_stub(&self.dir.join("bin").join(name), body);
+    }
+
+    fn write_file_stub(&self, file: &Path, body: &str) {
+        let _writing = STUBS.write().unwrap();
+        fs::write(file, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Each call's words, each followed by a NUL, then a newline, appended
+    /// to `out/calls`; `CMUX_QUIET` to `out/quiet`. `fail-<subcommand>`
+    /// makes that call print the file to stderr and fail; `hang-<subcommand>`
+    /// makes it hang.
+    fn cmux_stub(&self) -> String {
+        let d = self.dir.display();
+        format!(
+            "d='{d}'\n\
+             n=$(( $(cat \"$d/out/count\" 2>/dev/null || echo 0) + 1 ))\n\
+             echo \"$n\" > \"$d/out/count\"\n\
+             {{ for a in \"$@\"; do printf '%s\\000' \"$a\"; done; printf '\\n'; }} >> \"$d/out/calls\"\n\
+             printf '%s\\n' \"${{CMUX_QUIET-unset}}\" >> \"$d/out/quiet\"\n\
+             if [ -f \"$d/hang-$1\" ]; then exec sleep 30; fi\n\
+             if [ -f \"$d/fail-$1\" ]; then cat \"$d/fail-$1\" >&2; exit 1; fi\n\
+             if [ -f \"$d/tree-after-$n.json\" ]; then mv \"$d/tree-after-$n.json\" \"$d/tree.json\"; fi\n\
+             if [ \"$1\" = tree ]; then cat \"$d/tree.json\"; fi\n\
+             exit 0\n"
+        )
+    }
+
+    /// Writes its arguments, each followed by a NUL, to `out/launcher-args`.
+    fn launcher_stub(&self) -> String {
+        format!(
+            "for a in \"$@\"; do printf '%s\\000' \"$a\"; done > '{}'\n",
+            self.out("launcher-args").display()
+        )
+    }
+
+    /// Each name resolves to the stub in `bin/` on the lab's `PATH`.
+    pub fn assert_stubs_win(&self, names: &[&str]) {
+        for name in names {
+            let found = Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .env_clear()
+                .env("PATH", &self.path)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(found.stdout).unwrap().trim(),
+                self.dir.join("bin").join(name).to_str().unwrap(),
+                "{name} must resolve to the stub"
+            );
+        }
+    }
+
+    /// Make cmux's `subcommand` fail, printing `said` to stderr.
+    pub fn fail(&self, subcommand: &str, said: &str) {
+        fs::write(self.dir.join(format!("fail-{subcommand}")), said).unwrap();
+    }
+
+    /// Make cmux's `subcommand` hang.
+    pub fn hang(&self, subcommand: &str) {
+        fs::write(self.dir.join(format!("hang-{subcommand}")), "").unwrap();
+    }
+
+    /// What `cmux tree` prints, now.
+    #[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
+    pub fn tree(&self, json: &str) {
+        fs::write(self.dir.join("tree.json"), json).unwrap();
+    }
+
+    /// What `cmux tree` prints after the stub's `n`-th call.
+    #[allow(dead_code, reason = "used by the dock, plan task 6")]
+    pub fn tree_after(&self, n: usize, json: &str) {
+        fs::write(self.dir.join(format!("tree-after-{n}.json")), json).unwrap();
+    }
+
+    /// Every cmux call so far, as its words.
+    pub fn calls(&self) -> Vec<Vec<String>> {
+        let Ok(bytes) = fs::read(self.out("calls")) else {
+            return Vec::new();
+        };
+        let text = String::from_utf8(bytes).unwrap();
+        text.split_terminator('\n')
+            .map(|call| {
+                call.split_terminator('\0')
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// `CMUX_QUIET` as each call saw it.
+    pub fn quiet(&self) -> Vec<String> {
+        fs::read_to_string(self.out("quiet"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// The arguments the launcher stub was given.
+    pub fn launcher_args(&self) -> Vec<String> {
+        let bytes = fs::read(self.out("launcher-args")).expect("the launcher ran");
+        String::from_utf8(bytes)
+            .unwrap()
+            .split_terminator('\0')
+            .map(String::from)
+            .collect()
+    }
+
+    /// Run `text` with `shell -c`, as a new terminal would: nothing but the
+    /// lab's `PATH`, in the lab.
+    pub fn run_shell(&self, shell: &str, text: &str) {
+        let status = {
+            let _starting = STUBS.read().unwrap();
+            Command::new(shell)
+                .args(["-c", text])
+                .env_clear()
+                .env("PATH", &self.path)
+                .current_dir(&self.dir)
+                .status()
+                .unwrap()
+        };
+        assert!(status.success(), "{shell} -c {text}");
+    }
+
+    /// No launch file is left under `state`.
+    pub fn assert_no_launch_file(&self, state: &Path) {
+        let handoff = state.join("handoff");
+        let left: Vec<_> = fs::read_dir(&handoff)
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The scratch `bin/`, then `/usr/bin`, `/bin` and wherever `git` lives,
+/// each checked to hold no real cmux, agent or linear-tui.
+fn safe_path(dir: &Path) -> String {
+    let mut dirs: Vec<PathBuf> = vec![dir.join("bin"), "/usr/bin".into(), "/bin".into()];
+    let host_path = std::env::var_os("PATH").expect("PATH is set");
+    let git_dir = std::env::split_paths(&host_path)
+        .find(|d| d.join("git").is_file())
+        .expect("git is on PATH");
+    if !dirs.contains(&git_dir) {
+        dirs.push(git_dir);
+    }
+    for d in &dirs[1..] {
+        assert!(
+            !d.starts_with("/Applications/cmux.app"),
+            "{} is cmux's own folder",
+            d.display()
+        );
+        for never in NEVER_REAL {
+            assert!(
+                !d.join(never).exists(),
+                "{} holds a real {never}; this test would be unsafe",
+                d.display()
+            );
+        }
+    }
+    std::env::join_paths(dirs)
+        .unwrap()
+        .into_string()
+        .expect("PATH is UTF-8")
+}

@@ -16,10 +16,12 @@ pub enum Terminal {
     Embedded,
     /// The user's `handoff` command, run as before.
     Command,
+    /// A cmux workspace per agent, running linear-tui's launcher.
+    Cmux,
 }
 
 /// The ids `agent.terminal` takes, in the order the settings offer them.
-pub const TERMINALS: &[&str] = &["embedded", "command"];
+pub const TERMINALS: &[&str] = &["embedded", "command", "cmux"];
 
 /// How the checkout an agent works in is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ impl Terminal {
         match id {
             "embedded" => Some(Terminal::Embedded),
             "command" => Some(Terminal::Command),
+            "cmux" => Some(Terminal::Cmux),
             _ => None,
         }
     }
@@ -114,7 +117,6 @@ pub struct HandoffSettings {
     /// The cmux program (`agent.cmux`, `[agent]` only), for `terminal =
     /// "cmux"`: a name found on `PATH`, or a full path with `~/` expanded;
     /// `cmux` unless set.
-    #[allow(dead_code, reason = "used by the cmux hand-off, plan task 4")]
     pub cmux: String,
     /// The repository linear-tui runs in.
     pub here: PathBuf,
@@ -191,9 +193,9 @@ impl HandoffSettings {
     }
 }
 
-/// What to look at before an embedded hand-off: the repository, whether
-/// the issue's branch is already there, and whether the agent's program
-/// can be found.
+/// What to look at before an embedded or cmux hand-off: the repository,
+/// whether the issue's branch is already there, and whether the agent's
+/// program (and, in cmux, the cmux program) can be found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inspect {
     pub issue_id: IssueId,
@@ -202,6 +204,8 @@ pub struct Inspect {
     pub branch: String,
     /// The agent's program: its first word.
     pub program: String,
+    /// The cmux program to look for, for a cmux hand-off; `None` otherwise.
+    pub cmux: Option<String>,
 }
 
 /// What was found when a repository was looked at, for the issue, the
@@ -222,6 +226,10 @@ pub struct Checkout {
     pub remotes: Vec<Remote>,
     pub branch_exists: bool,
     pub program_found: bool,
+    /// The cmux program looked for, as the [`Inspect`] named it.
+    pub cmux: Option<String>,
+    /// Whether it was found; `false` when none was asked for.
+    pub cmux_found: bool,
 }
 
 /// Whether a folder looked at is a git repository of its own.
@@ -593,7 +601,11 @@ mod tests {
                 .iter()
                 .map(|id| Terminal::from_id(id))
                 .collect::<Vec<_>>(),
-            [Some(Terminal::Embedded), Some(Terminal::Command)]
+            [
+                Some(Terminal::Embedded),
+                Some(Terminal::Command),
+                Some(Terminal::Cmux)
+            ]
         );
         assert_eq!(
             WORKTREES
@@ -606,7 +618,7 @@ mod tests {
                 Some(WorktreeKind::None)
             ]
         );
-        assert_eq!(Terminal::from_id("cmux"), None);
+        assert_eq!(Terminal::from_id("tmux"), None);
         assert_eq!(WorktreeKind::from_id("cmux"), None);
     }
 }
