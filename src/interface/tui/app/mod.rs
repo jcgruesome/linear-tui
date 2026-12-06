@@ -340,8 +340,7 @@ impl Applied {
             handoff_settings,
             agents_command,
             show,
-            leave_key: PaneKey::leave_key(&config.agent.leave_key)
-                .expect("checked when config.toml was read"),
+            leave_key: config.agent.leave_key.clone(),
         }
     }
 }
