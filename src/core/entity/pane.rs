@@ -63,6 +63,9 @@ pub struct PaneModes {
     pub bracketed_paste: bool,
     /// Any of modes 9, 1000, 1002, 1003: the agent reads the mouse.
     pub mouse_tracking: bool,
+    /// Mode 9 is the only tracking mode on: X10's, which reports presses of
+    /// the three buttons and never the wheel.
+    pub mouse_x10_only: bool,
     /// The alternate screen is the active one: it has no scrollback.
     pub alternate_screen: bool,
 }

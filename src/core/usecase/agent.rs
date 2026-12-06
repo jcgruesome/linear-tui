@@ -152,6 +152,12 @@ pub fn jump(
     })
 }
 
+/// Whether the agent tracks the mouse in a mode that reports the wheel: not
+/// X10's mode 9 alone, which reports only presses of the three buttons.
+fn hears_the_wheel(modes: PaneModes) -> bool {
+    modes.mouse_tracking && !modes.mouse_x10_only
+}
+
 /// How many rows a turn of the wheel scrolls.
 pub const WHEEL_ROWS: isize = 3;
 
@@ -186,7 +192,9 @@ pub enum Scrolled {
 /// **Read back what an agent printed** (`Shift+PageUp`, `Shift+PageDown`, the wheel over its pane).
 ///
 /// The wheel goes to an agent that tracks the mouse, on either screen: the
-/// agent scrolls itself. Otherwise the wheel scrolls the pane's scrollback by
+/// agent scrolls itself. One that tracks it only in X10's mode 9 hears
+/// presses of the three buttons and never the wheel, so for the wheel it
+/// tracks nothing. Otherwise the wheel scrolls the pane's scrollback by
 /// three rows ([`WHEEL_ROWS`]). The alternate screen, where a full-screen
 /// program draws, has no scrollback: the wheel there does nothing unless the
 /// agent tracks the mouse, and a page key does nothing. A page key scrolls
@@ -206,7 +214,7 @@ pub enum Scrolled {
 /// otherwise land unseen.
 pub fn scroll(how: Scrolling, modes: PaneModes, exited: bool, page: u16) -> Scrolled {
     let rows = match how {
-        Scrolling::Wheel { .. } if modes.mouse_tracking && !exited => return Scrolled::ToAgent,
+        Scrolling::Wheel { .. } if hears_the_wheel(modes) && !exited => return Scrolled::ToAgent,
         _ if modes.alternate_screen => return Scrolled::Nothing,
         Scrolling::Wheel { .. } => WHEEL_ROWS,
         // A u16 always fits an isize on the platforms linear-tui builds for.
@@ -1608,7 +1616,30 @@ mod tests {
             bracketed_paste: true,
             mouse_tracking: mouse,
             alternate_screen: alternate,
+            ..PaneModes::default()
         }
+    }
+
+    /// An agent that tracks the mouse only in X10's mode 9 hears no wheel,
+    /// so the wheel scrolls its scrollback.
+    #[test]
+    fn the_wheel_scrolls_the_scrollback_of_an_agent_that_tracks_the_mouse_only_in_x10_mode() {
+        let x10 = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10, false, 30),
+            Scrolled::Scrollback(-3)
+        );
+        let x10_alternate = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, true)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10_alternate, false, 30),
+            Scrolled::Nothing
+        );
     }
 
     /// The wheel goes to an agent that tracks the mouse.

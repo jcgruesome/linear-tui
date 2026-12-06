@@ -123,6 +123,10 @@ fn modes(term: &Terminal) -> Result<PaneModes> {
     Ok(PaneModes {
         bracketed_paste: term.mode(Mode::BRACKETED_PASTE)?,
         mouse_tracking: term.is_mouse_tracking()?,
+        mouse_x10_only: term.mode(Mode::X10_MOUSE)?
+            && !term.mode(Mode::NORMAL_MOUSE)?
+            && !term.mode(Mode::BUTTON_MOUSE)?
+            && !term.mode(Mode::ANY_MOUSE)?,
         alternate_screen: term.active_screen()? == Screen::Alternate,
     })
 }
@@ -1343,10 +1347,24 @@ mod tests {
                 bracketed_paste: true,
                 mouse_tracking: true,
                 alternate_screen: true,
+                ..PaneModes::default()
             }
         );
         term.vt_write(b"\x1b[?2004l\x1b[?1000l\x1b[?1049l");
         assert_eq!(reader.read(&term).unwrap().modes, PaneModes::default());
+    }
+
+    /// A screen says when the agent tracks the mouse only in X10's mode 9,
+    /// which reports no wheel, and not once a mode that does is on.
+    #[test]
+    fn a_screen_says_when_the_mouse_is_tracked_only_in_x10_mode() {
+        let mut term = terminal();
+        let mut reader = Reader::new().unwrap();
+        term.vt_write(b"\x1b[?9h");
+        let modes = reader.read(&term).unwrap().modes;
+        assert!(modes.mouse_tracking && modes.mouse_x10_only, "{modes:?}");
+        term.vt_write(b"\x1b[?1000h");
+        assert!(!reader.read(&term).unwrap().modes.mouse_x10_only);
     }
 
     /// A mirror keeps as much scrollback as its host.
@@ -2249,6 +2267,24 @@ mod tests {
         until(&mut pane, "x", |_, text| text.contains('x')).await;
         assert!(!pane.newest.contains("^["), "{}", pane.newest);
         assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// The wheel over an agent that tracks the mouse only in X10's mode 9,
+    /// which reports no wheel, scrolls its scrollback and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_over_an_agent_in_x10_mouse_mode_scrolls_the_scrollback() {
+        let (host, mut pane) = printed_200("psb-y", "printf '\\033[?9h'; seq 1 200; cat -v").await;
+        until(&mut pane, "the mouse tracked", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
     }
 
     /// After the exit, the wheel reads back what the agent printed, though
