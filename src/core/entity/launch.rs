@@ -276,6 +276,31 @@ pub enum WorktreePlan {
     None,
 }
 
+/// Whether git can make a branch called `name`: the rules of `git
+/// check-ref-format --branch` that a branch name from Linear could break.
+/// Not empty, not `@`; no `..`, `//` or `@{`; no ASCII control character,
+/// space, or any of `~ ^ : ? * [ \`; not starting with `-`; not ending with
+/// `/` or `.`; and no part between slashes starting with `.` or ending with
+/// `.lock`. So the worktree's folder, the part after the last `/`, is never
+/// empty, `.` or `..`.
+pub fn is_branch_name(name: &str) -> bool {
+    let bad_char = |c: char| {
+        c.is_ascii_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    };
+    !name.is_empty()
+        && name != "@"
+        && !name.starts_with('-')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && !name.chars().any(bad_char)
+        && name
+            .split('/')
+            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 /// Linear's branch name after its last `/`, cut to [`SLUG_LENGTH`]
 /// characters (never inside a character).
 pub fn slug(branch: &str) -> String {
@@ -451,6 +476,42 @@ mod tests {
                 setup: None,
             }
         );
+    }
+
+    /// A branch name git can make passes; one breaking any of the rules
+    /// that matter does not.
+    #[test]
+    fn a_branch_name_follows_gits_rules() {
+        for good in ["me/eng-42-fix", "eng-42", "a/b/c", "fix-é", "v1.2"] {
+            assert!(is_branch_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "@",
+            "-x",
+            "me/",
+            "me/.",
+            "me/..",
+            "a..b",
+            "a//b",
+            "a@{b",
+            "a b",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a\\b",
+            "a\tb",
+            "a\u{7f}b",
+            "x.lock",
+            "me/x.lock/y",
+            "me/.hidden",
+            "end.",
+        ] {
+            assert!(!is_branch_name(bad), "{bad:?}");
+        }
     }
 
     #[test]

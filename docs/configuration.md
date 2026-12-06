@@ -214,6 +214,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | `harness = "custom"` with no `harness_command` | `agent.harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
 | `worktree = "git"` and Linear gave the issue no branch name | `agent.worktree` to `command` or `none` |
+| `worktree = "git"` and Linear's branch name is not one git can make (by `git check-ref-format --branch`) | `agent.worktree` to `command` or `none` |
 | `worktree = "command"` and no `worktree_command` | `agent.worktree_command` |
 | The repository is not a git repository | `teams.<KEY>.repositories` (named when the team has no list) |
 | The folder is inside another git repository, not one of its own (the refusal names that repository) | `teams.<KEY>.repositories`, to the repository's top folder |

@@ -14,7 +14,7 @@ use crate::core::entity::{
     AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
     HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder,
     RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan,
-    harness, is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
+    harness, is_branch_name, is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
 
@@ -230,8 +230,10 @@ pub const WORKTREE_LINE: &str =
 /// subfolder's or a worktree's own entry counts); for any other, the entry
 /// of its root. With no coding agent set, the user is told where to choose
 /// one, before the refusals about the agent's command and profile above. A
-/// git worktree needs Linear's branch name for the issue; a worktree made by
-/// a command needs that command.
+/// git worktree needs Linear's branch name for the issue, and one git can
+/// make (by the rules of `git check-ref-format --branch`), so a name git
+/// would refuse is refused before the issue moves; a worktree made by a
+/// command needs that command.
 ///
 /// Then the repository is looked at first: the hand-off asks for that, and
 /// is asked again with what was found. What was found about another issue,
@@ -369,6 +371,12 @@ fn embedded(
     match resolved.worktree {
         WorktreeKind::Git if branch.is_empty() => {
             return Err(Refusal::NoBranchName(identifier.clone()));
+        }
+        WorktreeKind::Git if !is_branch_name(&branch) => {
+            return Err(Refusal::BadBranchName {
+                identifier: identifier.clone(),
+                branch,
+            });
         }
         WorktreeKind::Command if resolved.worktree_command.is_none() => {
             return Err(Refusal::NoWorktreeCommand);
@@ -1808,6 +1816,32 @@ mod tests {
             ),
             Err(Refusal::NoBranchName("ENG-42".into()))
         );
+    }
+
+    /// A git worktree is refused for a branch name git cannot make, before
+    /// anything changes.
+    #[test]
+    fn a_git_worktree_needs_a_branch_name_git_can_make() {
+        for branch in ["me/", "me/..", "a b"] {
+            let mut store = store_in_acme();
+            store.patch_issue(&eng_42(), |i| i.branch_name = Some(branch.into()));
+            assert_eq!(
+                hand_off(
+                    &store,
+                    &[],
+                    &Notes::default(),
+                    &eng_42(),
+                    &settings(WorktreeKind::Git),
+                    true,
+                    None
+                ),
+                Err(Refusal::BadBranchName {
+                    identifier: "ENG-42".into(),
+                    branch: branch.into()
+                }),
+                "{branch}"
+            );
+        }
     }
 
     /// A worktree made by a command needs that command.

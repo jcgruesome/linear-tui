@@ -247,6 +247,11 @@ pub enum Refusal {
         "Linear gave no branch name for {0}, and a git worktree needs one: set agent.worktree to command or none"
     )]
     NoBranchName(String),
+    /// Linear's branch name for the issue is not one git can make.
+    #[error(
+        "Linear's branch name for {identifier}, {branch:?}, is not one git can make: set agent.worktree to command or none"
+    )]
+    BadBranchName { identifier: String, branch: String },
     /// The worktree is to be made by a command, and none is set.
     #[error("agent.worktree is command, but agent.worktree_command is not set")]
     NoWorktreeCommand,
