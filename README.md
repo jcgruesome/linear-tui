@@ -29,6 +29,9 @@
 - **It shares terminal context with your coding agent.** `linear-tui context`
   tells an agent which issue you have open and which row your cursor is on;
   notes you jot while reading go to it as one prompt.
+- **It hands issues to coding agents.** `g` `h` starts an agent on an issue
+  in a git worktree of its own, rows show how each agent is doing, and `g` `w`
+  shows its terminal in a pane beside the board.
 - **It is a single binary.** No application to register, no client secret, no
   OpenSSL: `linear-tui auth login` and you are in.
 
@@ -69,6 +72,37 @@ these commands on their own, without a prompt being sent. While you read, `n`
 notes an issue and `Ctrl+S` sends your notes to the agent as one prompt.
 [More on agents](docs/agents.md)
 
+### Hand issues to coding agents
+
+```toml
+# config.toml: `linear-tui paths` prints where it is
+[agent]
+harness = "claude"                      # or codex, gemini, pi, opencode, copilot, goose, qwen, droid, custom
+
+[teams.ENG]
+repositories = ["~/dev/acme-app"]       # where ENG issues are worked
+```
+
+`g` `h` on an issue picks the team's repository, makes a git worktree on the
+issue's branch, runs your `setup` command, and starts the agent there with the
+issue and your notes as its first message. The issue is then picked up:
+assigned to you if it has no assignee, and started if it was not. Where the
+agent runs is `agent.terminal`:
+
+- `embedded` (the default, unless a `handoff` command is set): in
+  linear-tui's own terminal. The agent keeps
+  running after linear-tui quits; `g` `w` opens its terminal in a pane beside
+  the board, with its scrollback, and `Ctrl+S` pastes your notes into it.
+  This needs a build with the embedded terminal ([below](#install)).
+- `cmux`: in a new cmux workspace per agent, docked beside linear-tui
+  when you press `g` `h` in a cmux terminal.
+- `command`: your own `handoff` script, for any other terminal.
+
+Issue rows mark each agent: `▲` waiting for you, `●` working, `✓` done, `✗`
+its launch failed. `linear-tui agent list` and `agent stop ENG-42` manage
+them from a shell. [Working with coding agents](docs/agents.md) covers it end
+to end.
+
 ### herdr integration
 
 In [herdr](https://herdr.dev/), linear-tui opens in a pane beside your agents:
@@ -89,9 +123,25 @@ light, and ocean themes.
 cargo install linear-tui
 ```
 
-Pre-built binaries for Linux, macOS (Intel and Apple Silicon), and Windows are on
-the [Releases](https://github.com/k1-c/linear-tui/releases) page. To build from
-a checkout, `cargo install --path .` needs only a Rust toolchain.
+This needs Rust 1.88 or newer and nothing else. Pre-built binaries for Linux,
+macOS (Intel and Apple Silicon), and Windows are on the
+[Releases](https://github.com/k1-c/linear-tui/releases) page. To build from a
+checkout, `cargo install --path .` needs only a Rust toolchain.
+
+**With the embedded terminal.** The pane that shows an agent's terminal, and
+the host processes that keep agents running, are behind the `agent-terminal`
+feature. Neither the default install nor the release binaries have it:
+
+```sh
+cargo install linear-tui --features agent-terminal
+```
+
+It needs Rust 1.96 or newer and a Unix system (Linux or macOS; on Windows the
+feature has no effect), and the network on the first build: macOS downloads a
+prebuilt terminal emulator library, and Linux builds it from source with
+[Zig](https://ziglang.org/) 0.17 on `PATH`. Without it, everything else works,
+including hand-offs to cmux or your own command; see
+[agents.md](docs/agents.md#install-with-the-embedded-terminal).
 
 ## Get started
 
@@ -120,7 +170,7 @@ A few keys to begin with:
 | --- | --- |
 | [Keybindings](docs/keybindings.md) | Shortcuts, the palette, the mouse, differences from Linear |
 | [Configuration](docs/configuration.md) | `config.toml`, per-directory settings, themes, files |
-| [Working with coding agents](docs/agents.md) | `context`, notes, working the TUI, the agent plugin, herdr |
+| [Working with coding agents](docs/agents.md) | `context`, notes, hand-offs, the agent's pane, hosted agents, the agent plugin, herdr |
 | [Headless commands](docs/cli.md) | The CLI contract for agents and scripts, `linear-tui tui …`, `--headless` |
 | [Troubleshooting](docs/troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents |
 | [Development](docs/development.md) | Building, testing, recording the demos |

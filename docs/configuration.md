@@ -211,7 +211,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 
 | Refused when | What to change |
 | --- | --- |
-| The build has no embedded terminal | Install a release binary, or build with `--features agent-terminal`; or set `terminal = "command"` with a `handoff` command |
+| The build has no embedded terminal | Build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `handoff` command |
 | No coding agent is set | `agent.harness` (Agents in Settings) |
 | `harness = "custom"` with no `harness_command` | `agent.harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
@@ -262,11 +262,14 @@ handoff` starts it and opens nothing; `linear-tui agent list` shows it, named
 after the agent (`claude`), not the launcher. A `--headless` instance holds
 the hand-off, as it holds the command's.
 
-**It needs the embedded terminal**, which release binaries have and
-`cargo install` gives with `--features agent-terminal`. Without it, and on
-Windows, a built-in hand-off is refused with "this build has no embedded
-terminal (install a release binary, or build with `--features
-agent-terminal`)". It is never switched to another terminal. So a config with
+**It needs the embedded terminal**, which `cargo install` gives with
+`--features agent-terminal` on Linux and macOS
+([agents.md](agents.md#install-with-the-embedded-terminal)); the default
+build and the release binaries do not have it. Without it, and on Windows, a
+built-in hand-off is refused with "this build has no embedded terminal
+(install a release binary, or build with `--features agent-terminal`)",
+though the release binaries are built without it too. It is never switched
+to another terminal. So a config with
 no `handoff` and no `terminal`, which handed off nothing before, now says
 that in such a build.
 

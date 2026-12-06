@@ -10,16 +10,16 @@
 # It returns once the agent has started; it does not wait for it. The agent
 # then runs in the background, in a host process of linear-tui's own: it
 # outlives linear-tui and the terminal. This needs a linear-tui built with
-# the embedded terminal (`--features agent-terminal`, or a release binary
-# that has it), and `linear-tui` on PATH.
+# the embedded terminal (`--features agent-terminal`), and `linear-tui` on
+# PATH.
 #
 # Differences from cmux.sh:
-#   - No workspace opens, and the agent's terminal cannot be seen at all for
-#     now: `linear-tui agent list` shows that it runs and its state, and
-#     `linear-tui agent stop <issue>` ends it. Showing it inside linear-tui
-#     comes in a later release. Until then you cannot reply to the agent: one
-#     that stops to ask (a trust or permission prompt, as `claude` does by
-#     default) waits there unseen, with the issue already picked up.
+#   - No workspace opens: `g w` in linear-tui shows the agent's terminal in a
+#     pane, `linear-tui agent list` shows that it runs and its state, and
+#     `linear-tui agent stop <issue>` ends it. No pane opens by itself, so an
+#     agent that stops to ask (a trust or permission prompt, as `claude` does
+#     by default) waits unseen until you open it, with the issue already
+#     picked up.
 #     linear-tui adds no flag to skip those prompts, so settle them before a
 #     hand-off: open the agent once in the repository to trust it, or set the
 #     agent's own option in its own configuration.
