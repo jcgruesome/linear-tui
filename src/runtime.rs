@@ -814,6 +814,13 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
             },
             "Hand-off held: nobody is at the desktop",
         )),
+        Request::Agent(agent::Request::Dock(dock)) => Some((
+            format!(
+                "would dock the agent on {} beside linear-tui",
+                dock.identifier
+            ),
+            "Agent not moved: nobody is at the desktop",
+        )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((
             format!("would open the agent on {identifier} in a pane"),
             "Pane not opened: nobody is at the desktop",
@@ -2053,6 +2060,52 @@ mod tests {
             let reply = asked(&mut runtime, &tx, &mut terminal, press("j"));
             assert_eq!(reply.error, None);
             assert_eq!(runtime.app.selected_index(), 1);
+        }
+
+        /// `g w` on a cmux agent from the control channel is refused: nothing
+        /// is held, and no dock is sent.
+        #[tokio::test]
+        async fn g_w_on_a_cmux_agent_from_the_control_channel_is_refused() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            runtime.hold_external();
+            runtime.app.set_hosted(Vec::new());
+            runtime.app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+                terminal: crate::core::entity::Terminal::Cmux,
+                handoff: None,
+                here_harness: None,
+                here_profile: None,
+                harness_command: None,
+                cmux: "cmux".into(),
+                here: "/r/here".into(),
+                teams: Default::default(),
+                general: Default::default(),
+                here_entry: Default::default(),
+                repositories: Vec::new(),
+            });
+            runtime
+                .app
+                .set_cmux_agents(vec![crate::core::entity::AgentLink {
+                    pane: "surface:7".into(),
+                    workspace: None,
+                    workspace_label: None,
+                    agent: "claude".into(),
+                    status: AgentStatus::Unknown,
+                    cwd: None,
+                    issue: Some("ENG-42".into()),
+                    source: crate::core::entity::AgentSource::Cmux,
+                }]);
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
+            assert_eq!(reply.error, Some(KEYBOARD_ONLY.into()));
+            runtime.send_queued(Instant::now());
+            assert!(runtime.held.is_empty(), "{:?}", runtime.held);
+            assert!(
+                !runtime
+                    .app
+                    .outbox
+                    .requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Agent(agent::Request::Dock(_))))
+            );
         }
 
         /// A headless instance refuses `g w` from the control channel before

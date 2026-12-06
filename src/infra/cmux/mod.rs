@@ -23,6 +23,7 @@ use anyhow::{Result, bail};
 use crate::core::entity::Launch;
 
 pub mod agents;
+pub mod dock;
 #[cfg(all(test, unix))]
 pub(crate) mod support;
 
@@ -150,6 +151,16 @@ pub(crate) fn tree_with(program: &str, path: &OsStr) -> Result<crate::core::enti
     )
     .map_err(|error| anyhow::anyhow!("cmux did not answer: {error:#}"))?;
     crate::core::entity::CmuxTree::parse(&json).map_err(|error| anyhow::anyhow!(error))
+}
+
+/// linear-tui's own tty: `ps -o tty= -p <pid>`, trimmed; within
+/// [`CALL_LIMIT`].
+#[cfg(unix)]
+pub(crate) fn own_tty_with(pid: u32, path: &OsStr) -> Result<String> {
+    let args = ["-o", "tty=", "-p", &pid.to_string()].map(String::from);
+    let tty = run_program("ps", &args, path, &[], CALL_LIMIT)
+        .map_err(|error| anyhow::anyhow!("could not tell linear-tui's terminal: {error:#}"))?;
+    Ok(tty.trim().to_string())
 }
 
 /// Run cmux: `program args…` with `CMUX_QUIET=1` and `PATH` = `path`,

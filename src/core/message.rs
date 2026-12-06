@@ -180,6 +180,7 @@ pub fn failure(request: &Request) -> &'static str {
         Request::Agent(agent::Request::StopHost { .. }) => "Failed to stop the agent",
         Request::Agent(agent::Request::OpenPane { .. }) => "Failed to open the agent's pane",
         Request::Agent(agent::Request::ClosePane) => "Failed to close the agent's pane",
+        Request::Agent(agent::Request::Dock(_)) => "Failed to dock the agent",
         Request::Settings(settings::Request::Read) => "Failed to read the settings",
         Request::Settings(settings::Request::Write(_)) => "Failed to save the setting",
     }

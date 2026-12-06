@@ -108,6 +108,10 @@ async fn run_request(
             let checkout = crate::infra::launch::inspect::inspect(inspect).await?;
             Ok(Message::Inspected(Box::new(checkout)))
         }
+        Request::Agent(agent::Request::Dock(dock)) => {
+            crate::infra::cmux::dock::dock(dock).await?;
+            Ok(Message::AgentShown)
+        }
         Request::Agent(agent::Request::Show(show)) => {
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)

@@ -21,6 +21,7 @@
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
 //! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
+//! - `agent::dock`: needs cmux on a desktop
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `settings::list`, `settings::change`, `settings::directory_entry`,
 //!   `settings::named_entry`: read and change the config file of the person

@@ -161,7 +161,6 @@ impl Lab {
     }
 
     /// What `cmux tree` prints after the stub's `n`-th call.
-    #[allow(dead_code, reason = "used by the dock, plan task 6")]
     pub fn tree_after(&self, n: usize, json: &str) {
         fs::write(self.dir.join(format!("tree-after-{n}.json")), json).unwrap();
     }
@@ -331,7 +330,6 @@ cat \"{t}/cwd-$5\"
     }
 
     /// linear-tui's own tty, as `ps -o tty= -p <pid>` prints it.
-    #[allow(dead_code, reason = "used by the dock, plan task 6")]
     pub fn own_tty(&self, tty: &str) {
         let table = self.dir.join("table");
         fs::create_dir_all(&table).unwrap();

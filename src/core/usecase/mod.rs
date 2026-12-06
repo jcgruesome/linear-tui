@@ -207,9 +207,18 @@ pub enum Refusal {
     /// Nothing can reach an agent: herdr is not running and no `show`
     /// command is configured.
     #[error(
-        "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+        "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
     )]
     NoShowCommand,
+    /// A dock in cmux, but linear-tui's own terminal is not one of cmux's.
+    #[error("linear-tui is not running in a cmux terminal")]
+    NotInCmux,
+    /// The agent to dock is in no cmux terminal any more.
+    #[error("The agent's terminal is gone: {0}")]
+    AgentGone(String),
+    /// What names the agent's terminal is not a cmux surface.
+    #[error("`{0}` is not a cmux surface")]
+    NotASurface(String),
     /// A hosted agent was started by another version of linear-tui, which
     /// this one cannot show.
     #[error(

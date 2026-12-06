@@ -220,6 +220,17 @@ pub struct CmuxLaunch {
     pub checkout: Embedded,
 }
 
+/// A dock asked for: the cmux it is made in, the issue, and the agent's
+/// terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dock {
+    pub cmux: Cmux,
+    /// `ENG-42`: the name its workspace takes when it is sent back.
+    pub identifier: String,
+    /// `surface:7`.
+    pub surface: String,
+}
+
 /// One move of a dock or a send-back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CmuxStep {

@@ -37,8 +37,8 @@ pub use agent::*;
     reason = "used by the cmux hand-off, listing and dock, plan tasks 4 to 7"
 )]
 pub use cmux::{
-    Cmux, CmuxLaunch, CmuxStep, CmuxTree, TreeTerminal, command_text, is_surface, issue_in_branch,
-    same_tty,
+    Cmux, CmuxLaunch, CmuxStep, CmuxTree, Dock, TreeTerminal, command_text, is_surface,
+    issue_in_branch, same_tty,
 };
 pub use cycle::*;
 pub use favorite::*;

@@ -64,11 +64,12 @@ impl App {
     }
 
     /// Whether `g w` can reach an agent here: inside herdr, wherever a show
-    /// command is configured, where a hosted agent works on the focused
-    /// issue, or where a pane shows the focused issue.
+    /// command is configured or the terminal is cmux, where a hosted agent
+    /// works on the focused issue, or where a pane shows the focused issue.
     pub fn reaches_agents(&self) -> bool {
         self.herdr
             || self.show.is_some()
+            || self.cmux_place().is_some()
             || self.focused_issue().is_some_and(|issue| {
                 self.hosted_on(&issue.identifier).is_some()
                     || self
@@ -79,9 +80,9 @@ impl App {
     }
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
-    /// pane to the front; elsewhere the show command brings it beside
-    /// linear-tui, or sends it back. The control channel neither opens nor
-    /// closes an agent's pane.
+    /// pane to the front; in cmux it is docked beside linear-tui, or sent
+    /// back; elsewhere the show command does that. The control channel
+    /// neither opens nor closes an agent's pane, nor docks one.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
@@ -96,10 +97,13 @@ impl App {
             &identifier,
             self.herdr,
             self.show.as_deref(),
+            self.cmux_place().as_ref(),
         );
         let pane = matches!(
             outcome,
-            Ok(usecase::agent::Request::OpenPane { .. } | usecase::agent::Request::ClosePane)
+            Ok(usecase::agent::Request::OpenPane { .. }
+                | usecase::agent::Request::ClosePane
+                | usecase::agent::Request::Dock(_))
         );
         if pane && self.refuse_control() {
             return;
@@ -283,7 +287,7 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+                "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
             )
         );
 
@@ -1171,5 +1175,67 @@ mod tests {
         assert_eq!(place.program, "cmux");
         assert_eq!(place.names.last().map(String::as_str), Some("mytool"));
         assert!(place.names.contains(&"claude".to_string()));
+    }
+
+    /// An app with `terminal = "cmux"` and a cmux agent on ENG-42.
+    fn app_in_cmux() -> App {
+        let mut app = app();
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..command_settings(None)
+        });
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        app
+    }
+
+    /// `g w` on a cmux agent asks to dock it beside linear-tui.
+    #[test]
+    fn g_w_on_a_cmux_agent_asks_to_dock_it() {
+        let mut app = app_in_cmux();
+        press(&mut app, "gw");
+        let requests: Vec<Request> = app.outbox.requests.iter().cloned().collect();
+        assert!(
+            matches!(
+                requests.as_slice(),
+                [Request::Agent(crate::core::usecase::agent::Request::Dock(dock))]
+                    if dock.surface == "surface:7" && dock.identifier == "ENG-42"
+            ),
+            "{:?}",
+            app.outbox.requests
+        );
+    }
+
+    /// `g w` through the control channel never docks: it is refused, and
+    /// nothing is asked.
+    #[test]
+    fn g_w_through_the_control_channel_never_docks() {
+        let mut app = app_in_cmux();
+        app.hands = Hands::Control;
+        press(&mut app, "gw");
+        assert!(app.control_refused);
+        assert!(
+            !app.outbox.requests.iter().any(|r| matches!(
+                r,
+                Request::Agent(crate::core::usecase::agent::Request::Dock(_))
+            )),
+            "{:?}",
+            app.outbox.requests
+        );
+    }
+
+    /// With `terminal = "cmux"`, `g w` reaches agents.
+    #[test]
+    fn g_w_reaches_agents_with_terminal_cmux() {
+        let mut app = app();
+        assert!(!app.reaches_agents());
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..command_settings(None)
+        });
+        assert!(app.reaches_agents());
     }
 }
