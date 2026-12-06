@@ -584,6 +584,7 @@ mod tests {
             status: AgentStatus::Working,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 

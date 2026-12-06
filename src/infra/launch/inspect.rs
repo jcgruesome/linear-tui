@@ -9,14 +9,14 @@ use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::core::entity::{Checkout, Inspect, Remote};
+use crate::core::entity::{Checkout, GitCheck, Inspect, Remote};
 
 /// Look at what `inspect` names, the program looked up on the `PATH` of
 /// linear-tui's own environment. Runs off the async threads.
 pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
     let inspect = inspect.clone();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    tokio::task::spawn_blocking(move || inspect_with(&inspect, &path))
+    tokio::task::spawn_blocking(move || inspect_with(&inspect, &path, &[]))
         .await
         .context("Looking at the repository stopped")?
 }
@@ -24,9 +24,12 @@ pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
 /// Look at what `inspect` names, the program looked up on `path`.
 ///
 /// A folder that is not in a git repository (or does not exist) is
-/// `is_git: false`, and nothing else is asked of git. `git` that cannot be
-/// run at all is an error.
-pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
+/// `NotARepository`, and one inside a repository whose top is another folder
+/// is `Inside` that one; either way nothing else is asked of git. `git` that cannot be
+/// run at all is an error. `git_env` is set for every git call: nothing in
+/// production, the person's own git configuration shut out in tests.
+pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -> Result<Checkout> {
+    let git = |repository: &Path, args: &[&str]| git(repository, args, git_env);
     let program_found = on_path(&inspect.program, path);
     let repository = &inspect.repository;
     let mut checkout = Checkout {
@@ -34,7 +37,7 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
         repository: repository.clone(),
         branch: inspect.branch.clone(),
         program: inspect.program.clone(),
-        is_git: false,
+        git: GitCheck::NotARepository,
         worktrees: Vec::new(),
         remotes: Vec::new(),
         branch_exists: false,
@@ -42,10 +45,23 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
     };
     let top = git(repository, &["rev-parse", "--show-toplevel"])?;
     if !top.status.success() {
+        checkout.git = if says_untrusted(&text(&top.stderr)) {
+            GitCheck::Untrusted
+        } else {
+            let bare = git(repository, &["rev-parse", "--is-bare-repository"])?;
+            match bare.status.success() && text(&bare.stdout).trim() == "true" {
+                true => GitCheck::Bare,
+                false => GitCheck::NotARepository,
+            }
+        };
         return Ok(checkout);
     }
-    checkout.is_git = true;
     let own = resolve(PathBuf::from(text(&top.stdout).trim()));
+    if own != resolve(repository.clone()) {
+        checkout.git = GitCheck::Inside(own);
+        return Ok(checkout);
+    }
+    checkout.git = GitCheck::Repository;
 
     let list = succeeded(
         repository,
@@ -66,7 +82,10 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
         .filter(|n| !n.is_empty())
     {
         let reference = format!("refs/remotes/{name}/HEAD");
-        let head = git(repository, &["symbolic-ref", "--short", &reference])?;
+        let head = git(
+            repository,
+            &["symbolic-ref", "--short", "--end-of-options", &reference],
+        )?;
         let head = head
             .status
             .success()
@@ -81,10 +100,24 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
 
     if !inspect.branch.is_empty() {
         let reference = format!("refs/heads/{}", inspect.branch);
-        let found = git(repository, &["show-ref", "--verify", "--quiet", &reference])?;
+        let found = git(
+            repository,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &reference,
+            ],
+        )?;
         checkout.branch_exists = found.status.success();
     }
     Ok(checkout)
+}
+
+/// Whether git refused a repository as owned by someone else.
+fn says_untrusted(stderr: &str) -> bool {
+    stderr.contains("dubious ownership")
 }
 
 /// Whether `program` is an executable file: as given when it holds a path
@@ -112,13 +145,14 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// `git -C <repository> <args>`, its output captured. Failing to run git
-/// at all is an error; git answering with a failure is not.
-fn git(repository: &Path, args: &[&str]) -> Result<Output> {
+/// `git -C <repository> <args>`, `env` set, its output captured. Failing to
+/// run git at all is an error; git answering with a failure is not.
+fn git(repository: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Output> {
     Command::new("git")
         .arg("-C")
         .arg(repository)
         .args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .context("Failed to run git")
@@ -153,6 +187,17 @@ mod tests {
     use crate::core::entity::IssueId;
     use std::fs;
 
+    /// Every git call of a test, the lab's and `inspect_with`'s alike, shuts
+    /// out the person's own git configuration.
+    const GIT_ENV: &[(&str, &str)] = &[
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "Test"),
+        ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+        ("GIT_COMMITTER_NAME", "Test"),
+        ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ];
+
     /// A scratch folder for one test, with a bare remote `remote.git` (its
     /// default branch `main`, one commit) and a clone of it, `repo`.
     struct Lab {
@@ -185,12 +230,7 @@ mod tests {
             let output = Command::new("git")
                 .args(args)
                 .current_dir(&self.dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .envs(GIT_ENV.iter().copied())
                 .output()
                 .unwrap();
             assert!(
@@ -207,7 +247,7 @@ mod tests {
                 branch: branch.to_string(),
                 program: "claude".to_string(),
             };
-            inspect_with(&inspect, OsStr::new(&self.dir.join("bin"))).unwrap()
+            inspect_with(&inspect, OsStr::new(&self.dir.join("bin")), GIT_ENV).unwrap()
         }
     }
 
@@ -223,19 +263,50 @@ mod tests {
         let plain = lab.dir.join("plain");
         fs::create_dir_all(&plain).unwrap();
         let checkout = lab.look(&plain, "me/eng-42-fix");
-        assert!(!checkout.is_git);
+        assert_eq!(checkout.git, GitCheck::NotARepository);
         assert!(checkout.remotes.is_empty() && checkout.worktrees.is_empty());
         assert!(!checkout.branch_exists);
         assert_eq!(checkout.repository, plain);
         let missing = lab.look(&lab.dir.join("missing"), "");
-        assert!(!missing.is_git);
+        assert_eq!(missing.git, GitCheck::NotARepository);
+    }
+
+    /// A bare repository is said to be one.
+    #[test]
+    fn a_bare_repository_says_so() {
+        let lab = Lab::new("bare");
+        assert_eq!(
+            lab.look(&lab.dir.join("remote.git"), "").git,
+            GitCheck::Bare
+        );
+    }
+
+    /// git's refusal of a repository someone else owns is told apart.
+    #[test]
+    fn git_refusing_a_repository_of_another_owner_is_told_apart() {
+        assert!(says_untrusted(
+            "fatal: detected dubious ownership in repository at '/r'\n"
+        ));
+        assert!(!says_untrusted("fatal: not a git repository"));
+    }
+
+    /// A folder inside a repository is not one of its own: the look says
+    /// which repository it is in, and asks git nothing more.
+    #[test]
+    fn a_folder_inside_a_repository_is_not_one_of_its_own() {
+        let lab = Lab::new("inside");
+        let sub = lab.repo().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let checkout = lab.look(&sub, "");
+        assert_eq!(checkout.git, GitCheck::Inside(lab.repo()));
+        assert!(checkout.remotes.is_empty());
     }
 
     #[test]
     fn a_clone_has_its_remote_and_default_branch() {
         let lab = Lab::new("clone");
         let checkout = lab.look(&lab.repo(), "");
-        assert!(checkout.is_git);
+        assert_eq!(checkout.git, GitCheck::Repository);
         assert_eq!(
             checkout.remotes,
             [Remote {

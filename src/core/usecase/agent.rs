@@ -11,10 +11,10 @@ use std::path::Path;
 
 use super::{Refusal, issue};
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, HandoffSettings,
-    HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder, RepoFrom, Show,
-    Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan, harness,
-    is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
+    HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder,
+    RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan,
+    harness, is_branch_name, is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
 
@@ -60,7 +60,10 @@ pub struct HostedRows {
 /// ones still running mark their issue's row and count as working on it. One
 /// that has exited marks its row as done for as long as its host keeps its
 /// last screen, which `g w` shows; it does not count as working, so its issue
-/// can be handed off again.
+/// can be handed off again. One whose launch failed before the agent started
+/// (the worktree, `setup`, or the agent itself, in linear-tui's own
+/// terminal) marks its row as a failed launch, not as done, so it is not
+/// taken for an agent that finished; it counts as exited too.
 pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
     let hosted: Vec<Hosted> = hosted
         .iter()
@@ -73,7 +76,13 @@ pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows 
 
 /// Whether a link is a hosted agent still running.
 fn is_running_hosted(agent: &AgentLink) -> bool {
-    agent.source == AgentSource::Host && agent.status != AgentStatus::Done
+    agent.source == AgentSource::Host && !has_exited(agent.status)
+}
+
+/// Whether a status is that of an agent that has exited: it finished, or
+/// its launch failed before it started.
+fn has_exited(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Done | AgentStatus::Failed)
 }
 
 /// **See which agent works on an issue.**
@@ -167,6 +176,12 @@ struct Chosen<'a> {
     profile: Option<&'a ProfileFolder>,
 }
 
+/// The longest first message an embedded hand-off gives its agent, in
+/// bytes: it is the agent's last argument, and a system refuses to start a
+/// program whose arguments are too long (about 128 KiB on Linux), which
+/// would only show after the issue moved.
+pub const PROMPT_LIMIT: usize = 96 * 1024;
+
 /// The last line of the prompt when a worktree is made for the agent.
 pub const WORKTREE_LINE: &str =
     "This worktree is the checkout for this issue. Do not create another.";
@@ -216,10 +231,19 @@ pub const WORKTREE_LINE: &str =
 /// runs in when it is one of the team's repositories, else the team's
 /// first; a team with no repositories set works in the one linear-tui runs
 /// in. That repository's own settings apply, each from its own entry, else
-/// `[agent]`. With no coding agent set, the user is told where to choose
+/// `[agent]`: for the repository linear-tui runs in, its own entry is the
+/// one that applies to the folder it runs in, as Settings shows it (a
+/// subfolder's or a worktree's own entry counts); for any other, the entry
+/// of its root. With no coding agent set, the user is told where to choose
 /// one, before the refusals about the agent's command and profile above. A
-/// git worktree needs Linear's branch name for the issue; a worktree made by
-/// a command needs that command.
+/// git worktree needs Linear's branch name for the issue, and one git can
+/// make (by the rules of `git check-ref-format --branch`), so a name git
+/// would refuse is refused before the issue moves; a worktree made by a
+/// command needs that command. Notes so long that the agent's first
+/// message would pass 96 KiB are refused too, as the system would refuse to
+/// start the agent with them. An agent's program given as a relative path
+/// (`./bin/agent`) is refused: it would be looked for from linear-tui's
+/// folder but run from the worktree.
 ///
 /// Then the repository is looked at first: the hand-off asks for that, and
 /// is asked again with what was found. What was found about another issue,
@@ -227,7 +251,10 @@ pub const WORKTREE_LINE: &str =
 /// changed in between) is not trusted: the hand-off asks to look again.
 /// With what was found, it is refused when the folder is not a git
 /// repository (naming the team's setting when no list of the team's chose
-/// it), when the agent's program is not on `PATH`, and when a worktree of
+/// it), or is a folder inside another git repository rather than one of its
+/// own (naming that repository, where a branch would otherwise be made), is
+/// a bare repository, or is one git will not work in as someone else owns
+/// it (each said as such), when the agent's program is not on `PATH`, and when a worktree of
 /// the issue is already there (one whose path names the identifier between
 /// a `-` or `/` and a `-` or its end; the repository's own folder never
 /// counts). A git worktree is also refused when the issue's branch is
@@ -293,7 +320,7 @@ fn issue_to_hand_off<'a>(
     let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
     let working: Vec<AgentLink> = agents
         .iter()
-        .filter(|a| !(a.source == AgentSource::Host && a.status == AgentStatus::Done))
+        .filter(|a| !(a.source == AgentSource::Host && has_exited(a.status)))
         .cloned()
         .collect();
     if agent_for(&working, &issue.identifier).is_some() {
@@ -355,12 +382,26 @@ fn embedded(
         WorktreeKind::Git if branch.is_empty() => {
             return Err(Refusal::NoBranchName(identifier.clone()));
         }
+        WorktreeKind::Git if !is_branch_name(&branch) => {
+            return Err(Refusal::BadBranchName {
+                identifier: identifier.clone(),
+                branch,
+            });
+        }
         WorktreeKind::Command if resolved.worktree_command.is_none() => {
             return Err(Refusal::NoWorktreeCommand);
         }
         _ => {}
     }
+    let (mut prompt, notes) = prompt_for(issue, notes);
+    // Counted with the worktree line, which most launches end with.
+    if prompt.len() + 2 + WORKTREE_LINE.len() > PROMPT_LIMIT {
+        return Err(Refusal::PromptTooLong(identifier.clone()));
+    }
     let program = agent.command[0].clone();
+    if program.contains('/') && !program.starts_with('/') {
+        return Err(Refusal::RelativeProgram(program));
+    }
     let checkout = looked.filter(|c| {
         c.issue_id == *issue_id
             && c.repository == repository
@@ -376,11 +417,22 @@ fn embedded(
         }));
     };
     let shown = repository.display().to_string();
-    if !checkout.is_git {
-        return Err(Refusal::NotARepository {
-            path: shown,
-            team: (from == RepoFrom::Here).then(|| team.to_string()),
-        });
+    match &checkout.git {
+        GitCheck::Repository => {}
+        GitCheck::NotARepository => {
+            return Err(Refusal::NotARepository {
+                path: shown,
+                team: (from == RepoFrom::Here).then(|| team.to_string()),
+            });
+        }
+        GitCheck::Bare => return Err(Refusal::BareRepository(shown)),
+        GitCheck::Untrusted => return Err(Refusal::UntrustedRepository(shown)),
+        GitCheck::Inside(outer) => {
+            return Err(Refusal::NotOwnRepository {
+                path: shown,
+                outer: outer.display().to_string(),
+            });
+        }
     }
     if !checkout.program_found {
         return Err(Refusal::NotOnPath(program));
@@ -433,7 +485,6 @@ fn embedded(
         ),
         WorktreeKind::None => WorktreePlan::None,
     };
-    let (mut prompt, notes) = prompt_for(issue, notes);
     if worktree != WorktreePlan::None {
         prompt.push_str("\n\n");
         prompt.push_str(WORKTREE_LINE);
@@ -554,7 +605,8 @@ pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
 /// **List hosted agents** (`linear-tui agent list`).
 ///
 /// Every agent the host runs, running or exited, in order of their
-/// identifiers.
+/// identifiers. One whose launch failed before the agent started says so,
+/// with the step that failed, apart from an agent that finished.
 pub fn list(hosted: &[Hosted]) -> Vec<&Hosted> {
     let mut all: Vec<&Hosted> = hosted.iter().collect();
     all.sort_by(|a, b| a.identifier.cmp(&b.identifier));
@@ -818,6 +870,7 @@ mod tests {
             here: PathBuf::from("/r/here"),
             teams: Default::default(),
             general: Default::default(),
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }
@@ -1640,6 +1693,7 @@ mod tests {
                 worktree: Some(worktree),
                 ..RepoSettings::default()
             },
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }
@@ -1653,7 +1707,7 @@ mod tests {
             repository: PathBuf::from("/r/acme-app"),
             branch: "me/eng-42-checkout".into(),
             program: "goose".into(),
-            is_git: true,
+            git: GitCheck::Repository,
             worktrees: Vec::new(),
             remotes: vec![Remote {
                 name: "origin".into(),
@@ -1781,6 +1835,82 @@ mod tests {
         );
     }
 
+    /// A git worktree is refused for a branch name git cannot make, before
+    /// anything changes.
+    #[test]
+    fn a_git_worktree_needs_a_branch_name_git_can_make() {
+        for branch in ["me/", "me/..", "a b"] {
+            let mut store = store_in_acme();
+            store.patch_issue(&eng_42(), |i| i.branch_name = Some(branch.into()));
+            assert_eq!(
+                hand_off(
+                    &store,
+                    &[],
+                    &Notes::default(),
+                    &eng_42(),
+                    &settings(WorktreeKind::Git),
+                    true,
+                    None
+                ),
+                Err(Refusal::BadBranchName {
+                    identifier: "ENG-42".into(),
+                    branch: branch.into()
+                }),
+                "{branch}"
+            );
+        }
+    }
+
+    /// Notes too long to pass to the agent are refused before anything
+    /// changes, naming the issue.
+    #[test]
+    fn notes_too_long_for_the_embedded_terminal_are_refused() {
+        let hand = |notes: &Notes| {
+            hand_off(
+                &store_in_acme(),
+                &[],
+                notes,
+                &eng_42(),
+                &settings(WorktreeKind::Git),
+                true,
+                None,
+            )
+        };
+        assert_eq!(
+            hand(&notes_of_size(PROMPT_LIMIT)),
+            Err(Refusal::PromptTooLong("ENG-42".into()))
+        );
+        assert!(matches!(
+            hand(&notes_of_size(1024)),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// One note about ENG-42 of `size` bytes.
+    fn notes_of_size(size: usize) -> Notes {
+        notes(&[(Some("ENG-42"), "x".repeat(size).as_str())])
+    }
+
+    /// A custom agent whose program is a relative path is refused; a full
+    /// path or a name on `PATH` is not.
+    #[test]
+    fn a_relative_program_is_refused_in_the_embedded_terminal() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = Some("custom".into());
+        settings.harness_command = Some("./bin/agent --chat".into());
+        assert_eq!(
+            embedded_with(&settings, None),
+            Err(Refusal::RelativeProgram("./bin/agent".into()))
+        );
+        for fine in ["/opt/bin/agent", "agent"] {
+            settings.harness_command = Some(fine.into());
+            assert!(
+                matches!(embedded_with(&settings, None), Ok(Request::Inspect(_))),
+                "{fine}"
+            );
+        }
+    }
+
     /// A worktree made by a command needs that command.
     #[test]
     fn a_worktree_command_must_be_set() {
@@ -1839,7 +1969,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_not_git_is_refused() {
         let found = Checkout {
-            is_git: false,
+            git: GitCheck::NotARepository,
             ..checkout()
         };
         assert_eq!(
@@ -1851,6 +1981,50 @@ mod tests {
         );
     }
 
+    /// A folder inside another git repository is refused, naming that
+    /// repository: a branch and a worktree would be made there.
+    #[test]
+    fn a_folder_inside_another_repository_is_refused() {
+        let found = Checkout {
+            git: GitCheck::Inside(PathBuf::from("/r")),
+            ..checkout()
+        };
+        let refusal = embedded_with(&settings(WorktreeKind::Git), Some(&found)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NotOwnRepository {
+                path: "/r/acme-app".into(),
+                outer: "/r".into()
+            }
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "/r/acme-app is inside the git repository /r, not a git repository of its own"
+        );
+    }
+
+    /// A bare repository, and one git will not work in for its owner, are
+    /// refused, each said as such.
+    #[test]
+    fn a_bare_or_untrusted_repository_is_refused_as_such() {
+        for (git, refusal) in [
+            (
+                GitCheck::Bare,
+                Refusal::BareRepository("/r/acme-app".into()),
+            ),
+            (
+                GitCheck::Untrusted,
+                Refusal::UntrustedRepository("/r/acme-app".into()),
+            ),
+        ] {
+            let found = Checkout { git, ..checkout() };
+            assert_eq!(
+                embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+                Err(refusal)
+            );
+        }
+    }
+
     /// When the team has no repositories set and linear-tui runs in a folder
     /// that is not git, the refusal names the team's setting.
     #[test]
@@ -1859,7 +2033,7 @@ mod tests {
         settings.teams.clear();
         let found = Checkout {
             repository: PathBuf::from("/r/here"),
-            is_git: false,
+            git: GitCheck::NotARepository,
             ..checkout()
         };
         let refusal = embedded_with(&settings, Some(&found)).unwrap_err();
@@ -2141,6 +2315,7 @@ mod tests {
             status,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 
@@ -2310,6 +2485,31 @@ mod tests {
         assert_eq!(rows.links[0].status, AgentStatus::Done);
         assert_eq!(rows.links[0].issue.as_deref(), Some("ENG-42"));
         assert_eq!(rows.hosted.len(), 1);
+    }
+
+    /// A hosted agent whose launch failed marks its row as a failed launch,
+    /// not as done, and counts as exited: its issue can be handed off again.
+    #[test]
+    fn a_hosted_agent_whose_launch_failed_marks_its_row_so() {
+        let mut failed = hosted("ENG-42", AgentStatus::Done);
+        failed.launch_failed = Some(crate::core::entity::LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        });
+        let rows = hosted_rows(&[failed], Some("acme"));
+        assert_eq!(rows.links[0].status, AgentStatus::Failed);
+        assert!(
+            hand_off(
+                &store_with_eng_42(),
+                &rows.links,
+                &Notes::default(),
+                &eng_42(),
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
+            )
+            .is_ok()
+        );
     }
 
     /// A running hosted agent marks its row as any agent does.

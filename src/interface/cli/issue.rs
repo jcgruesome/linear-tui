@@ -738,7 +738,7 @@ struct HandoffWay {
 
 /// What `issue handoff` adds when the agent runs in linear-tui's own
 /// terminal, where nothing is on the person's screen yet.
-const EMBEDDED_LINE: &str = "The agent runs in linear-tui's own terminal: linear-tui agent list shows it, and g w in linear-tui opens it.";
+const EMBEDDED_LINE: &str = "The agent starts in linear-tui's own terminal. Its worktree and setup run after this command returns: `linear-tui agent list` shows whether the agent started or which step failed, and g w in linear-tui opens its terminal.";
 
 /// `issue handoff`: start a coding agent on an issue, with the hand-off
 /// command configured for this directory or in linear-tui's own terminal
@@ -1253,7 +1253,11 @@ mod tests {
                         repository: inspect.repository,
                         branch: inspect.branch,
                         program: inspect.program,
-                        is_git: !self.not_git,
+                        git: if self.not_git {
+                            crate::core::entity::GitCheck::NotARepository
+                        } else {
+                            crate::core::entity::GitCheck::Repository
+                        },
                         worktrees: Vec::new(),
                         remotes: vec![crate::core::entity::Remote {
                             name: "origin".into(),
@@ -1515,6 +1519,7 @@ mod tests {
                 here: std::path::PathBuf::from("/r/here"),
                 teams: Default::default(),
                 general: Default::default(),
+                here_entry: Default::default(),
                 repositories: Vec::new(),
             },
             panes: true,
@@ -1548,8 +1553,9 @@ mod tests {
             .unwrap();
         assert!(
             out.ends_with(
-                "\nThe agent runs in linear-tui's own terminal: linear-tui agent list shows it, \
-                 and g w in linear-tui opens it."
+                "\nThe agent starts in linear-tui's own terminal. Its worktree and setup run \
+                 after this command returns: `linear-tui agent list` shows whether the agent \
+                 started or which step failed, and g w in linear-tui opens its terminal."
             ),
             "{out}"
         );

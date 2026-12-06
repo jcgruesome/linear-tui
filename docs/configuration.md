@@ -196,7 +196,11 @@ git worktree add "../acme-app-worktrees/$LINEAR_TUI_SLUG" -b "$LINEAR_TUI_BRANCH
 for the directory linear-tui runs in: its `[workspaces."<path>"]` entry, then
 `[agent]`. `harness`, `harness_profile`, `worktree`, `worktree_dir`,
 `worktree_command` and `setup` are read for the repository the hand-off chose:
-that repository's own entry, then `[agent]`, key by key. `harness_command` is
+that repository's own entry, then `[agent]`, key by key. When it chose the
+repository linear-tui runs in, that entry is the one that applies to the
+folder linear-tui runs in, as "This directory" in Settings shows it (a
+subfolder's own entry wins over the root's); for any other repository, it is
+the entry of that repository's root. `harness_command` is
 read from `[agent]` only. So, run from anywhere, a hand-off of an `ENG` issue
 to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 "~/.claude-acme"`.
@@ -210,13 +214,19 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | `harness = "custom"` with no `harness_command` | `agent.harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
 | `worktree = "git"` and Linear gave the issue no branch name | `agent.worktree` to `command` or `none` |
+| `worktree = "git"` and Linear's branch name is not one git can make (by `git check-ref-format --branch`) | `agent.worktree` to `command` or `none` |
 | `worktree = "command"` and no `worktree_command` | `agent.worktree_command` |
 | The repository is not a git repository | `teams.<KEY>.repositories` (named when the team has no list) |
+| The folder is inside another git repository, not one of its own (the refusal names that repository) | `teams.<KEY>.repositories`, to the repository's top folder |
+| The repository is bare | `teams.<KEY>.repositories`, to a clone or one of its worktrees |
+| git will not work in the repository, as someone else owns it ("dubious ownership") | git's `safe.directory`, or the folder's owner |
+| The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `agent.harness_command` with a full path, or a name on `PATH` |
 | The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` linear-tui was started with |
 | A worktree of the issue exists (a path holding `-eng-42-`, `/eng-42` and the like, any case; never the repository's own folder) | Remove it, or work in it |
 | `worktree = "git"` and the issue's branch exists | Delete or rename the branch |
 | `worktree = "git"` and the repository has no remote, or several and none is `origin` | Add a remote, or `agent.worktree` to `command` |
 | The remote's default branch is not known locally | Run `git remote set-head <remote> --auto` in the repository |
+| The agent's first message would pass 96 KiB (long notes), too long to pass as its argument | Shorten the notes, or `terminal = "command"` |
 | An agent already works on the issue | `g` `w` goes to it |
 
 A profile folder that does not exist, is not a folder, or is not a full path
@@ -232,7 +242,13 @@ in place.`), since it may hold a half-finished install worth a look. The issue
 was already picked up when the agent's terminal started, so it stays assigned
 and started; hand it off again once the cause is fixed (remove the worktree
 and, for a git worktree, its branch first). The pane says the agent exited,
-and its host keeps the last screen for 10 minutes.
+and its host keeps the last screen for 10 minutes. With no pane open (a
+hand-off from the command line or the control channel, or a pane you
+closed), the failure still shows: the issue's row is marked `✗` for a failed
+launch, not `✓` for an agent that finished, and `linear-tui agent list`
+reads `launch failed (running setup)`, with the reason in `--json`. A step
+waiting for input, such as an SSH passphrase on `git fetch` or a prompt of
+`setup`, waits in the pane: open it with `g` `w` to answer.
 
 **Where the agent is.** A hand-off from the keyboard opens the agent's pane.
 One asked through the control channel (`linear-tui tui press "g h"`) starts

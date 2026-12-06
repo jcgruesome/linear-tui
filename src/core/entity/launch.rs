@@ -117,6 +117,10 @@ pub struct HandoffSettings {
     pub teams: BTreeMap<String, Vec<PathBuf>>,
     /// What `[agent]` sets.
     pub general: RepoSettings,
+    /// What the `[workspaces."<path>"]` entry that applies to the folder
+    /// linear-tui runs in sets (the nearest one within its repository, as
+    /// the Settings screen's "This directory" shows); empty with none.
+    pub here_entry: RepoSettings,
     /// What each `[workspaces."<path>"]` entry sets, by its folder.
     pub repositories: Vec<(PathBuf, RepoSettings)>,
 }
@@ -143,14 +147,20 @@ impl HandoffSettings {
     }
 
     /// The settings of `repository`: each key from the repository's own
-    /// entry, else from `[agent]`, else its default.
+    /// entry, else from `[agent]`, else its default. The repository's own
+    /// entry is, for the repository linear-tui runs in, the one that applies
+    /// to the folder it runs in (so a subfolder's or a worktree's own entry
+    /// counts, as in Settings); for any other, the entry of its root.
     pub fn resolve(&self, repository: &Path) -> Resolved {
         let empty = RepoSettings::default();
-        let own = self
-            .repositories
-            .iter()
-            .find(|(path, _)| path == repository)
-            .map_or(&empty, |(_, settings)| settings);
+        let own = if repository == self.here {
+            &self.here_entry
+        } else {
+            self.repositories
+                .iter()
+                .find(|(path, _)| path == repository)
+                .map_or(&empty, |(_, settings)| settings)
+        };
         let general = &self.general;
         Resolved {
             harness: own.harness.clone().or_else(|| general.harness.clone()),
@@ -200,12 +210,30 @@ pub struct Checkout {
     pub branch: String,
     /// The program looked for, as the [`Inspect`] named it.
     pub program: String,
-    pub is_git: bool,
+    /// Whether the folder is a git repository of its own.
+    pub git: GitCheck,
     /// The repository's worktrees, its own left out, each resolved.
     pub worktrees: Vec<PathBuf>,
     pub remotes: Vec<Remote>,
     pub branch_exists: bool,
     pub program_found: bool,
+}
+
+/// Whether a folder looked at is a git repository of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GitCheck {
+    /// The top of a git repository's work tree.
+    Repository,
+    /// Not in any git repository, or missing.
+    NotARepository,
+    /// A folder inside the git repository whose top is this one, not a
+    /// repository of its own.
+    Inside(PathBuf),
+    /// A bare repository: it has no work tree to make a worktree from.
+    Bare,
+    /// A repository git will not work in, as someone else owns it
+    /// (git's "dubious ownership").
+    Untrusted,
 }
 
 /// A git remote, and its default branch as known locally.
@@ -246,6 +274,31 @@ pub enum WorktreePlan {
     Command(String),
     /// No worktree: the agent works in the repository itself.
     None,
+}
+
+/// Whether git can make a branch called `name`: the rules of `git
+/// check-ref-format --branch` that a branch name from Linear could break.
+/// Not empty, not `@`; no `..`, `//` or `@{`; no ASCII control character,
+/// space, or any of `~ ^ : ? * [ \`; not starting with `-`; not ending with
+/// `/` or `.`; and no part between slashes starting with `.` or ending with
+/// `.lock`. So the worktree's folder, the part after the last `/`, is never
+/// empty, `.` or `..`.
+pub fn is_branch_name(name: &str) -> bool {
+    let bad_char = |c: char| {
+        c.is_ascii_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    };
+    !name.is_empty()
+        && name != "@"
+        && !name.starts_with('-')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && !name.chars().any(bad_char)
+        && name
+            .split('/')
+            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 /// Linear's branch name after its last `/`, cut to [`SLUG_LENGTH`]
@@ -319,8 +372,44 @@ mod tests {
                 .into_iter()
                 .collect(),
             general: RepoSettings::default(),
+            here_entry: RepoSettings::default(),
             repositories: Vec::new(),
         }
+    }
+
+    /// The repository linear-tui runs in takes the entry that applies to the
+    /// folder it runs in; another repository takes the entry of its root.
+    #[test]
+    fn here_takes_the_entry_of_the_folder_linear_tui_runs_in() {
+        let mut settings = settings("/r/here", &[]);
+        settings.here_entry = RepoSettings {
+            harness: Some("codex".into()),
+            ..RepoSettings::default()
+        };
+        settings.repositories = vec![
+            (
+                PathBuf::from("/r/here"),
+                RepoSettings {
+                    harness: Some("pi".into()),
+                    ..RepoSettings::default()
+                },
+            ),
+            (
+                PathBuf::from("/r/a"),
+                RepoSettings {
+                    harness: Some("goose".into()),
+                    ..RepoSettings::default()
+                },
+            ),
+        ];
+        assert_eq!(
+            settings.resolve(Path::new("/r/here")).harness.as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            settings.resolve(Path::new("/r/a")).harness.as_deref(),
+            Some("goose")
+        );
     }
 
     #[test]
@@ -387,6 +476,42 @@ mod tests {
                 setup: None,
             }
         );
+    }
+
+    /// A branch name git can make passes; one breaking any of the rules
+    /// that matter does not.
+    #[test]
+    fn a_branch_name_follows_gits_rules() {
+        for good in ["me/eng-42-fix", "eng-42", "a/b/c", "fix-é", "v1.2"] {
+            assert!(is_branch_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "@",
+            "-x",
+            "me/",
+            "me/.",
+            "me/..",
+            "a..b",
+            "a//b",
+            "a@{b",
+            "a b",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a\\b",
+            "a\tb",
+            "a\u{7f}b",
+            "x.lock",
+            "me/x.lock/y",
+            "me/.hidden",
+            "end.",
+        ] {
+            assert!(!is_branch_name(bad), "{bad:?}");
+        }
     }
 
     #[test]

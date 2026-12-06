@@ -723,6 +723,19 @@ impl Config {
                 &self.agent.worktree_command,
                 &self.agent.setup,
             ),
+            here_entry: self
+                .workspace(workspace, cwd)
+                .map(|entry| {
+                    repo_settings(
+                        &entry.harness,
+                        &entry.harness_profile,
+                        &entry.worktree,
+                        &entry.worktree_dir,
+                        &entry.worktree_command,
+                        &entry.setup,
+                    )
+                })
+                .unwrap_or_default(),
             repositories: self
                 .workspaces
                 .iter()
@@ -1782,6 +1795,50 @@ mod tests {
         assert_eq!(resolved.harness.as_deref(), Some("codex"));
         assert_eq!(resolved.worktree, WorktreeKind::None);
         assert_eq!(resolved.setup.as_deref(), Some("make"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// When the hand-off chose the repository linear-tui runs in, the entry
+    /// that applies to the folder it runs in is that repository's, as the
+    /// Settings screen's "This directory" shows it: a subfolder's own entry
+    /// wins over the repository root's.
+    #[test]
+    fn here_the_entry_that_applies_to_the_folder_linear_tui_runs_in_is_used() {
+        let root = scratch_folders("here-entry", &["app/web"]);
+        let (app, web) = (root.join("app"), root.join("app/web"));
+        let text = format!(
+            "[workspaces.{}]\nharness = \"pi\"\n\
+             [workspaces.{}]\nharness = \"codex\"\nharness_profile = \"/p/codex\"\n",
+            quoted(&app),
+            quoted(&web),
+        );
+        let config = Config::parse(&text).unwrap();
+        let settings = config.handoff_settings(&app, &web);
+        let resolved = settings.resolve(&settings.here.clone());
+        assert_eq!(resolved.harness.as_deref(), Some("codex"));
+        assert_eq!(
+            resolved.harness_profile.map(|p| p.path),
+            Some(PathBuf::from("/p/codex"))
+        );
+        assert_eq!(resolved.harness, settings.here_harness);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Any other repository the hand-off chose takes the entry of its root,
+    /// never one of a folder inside it.
+    #[test]
+    fn another_repository_takes_the_entry_of_its_root() {
+        let root = scratch_folders("other-entry", &["here", "infra/sub"]);
+        let (here, infra) = (root.join("here"), root.join("infra"));
+        let text = format!(
+            "[workspaces.{}]\nharness = \"pi\"\n\
+             [workspaces.{}]\nharness = \"codex\"\n",
+            quoted(&infra),
+            quoted(&infra.join("sub")),
+        );
+        let config = Config::parse(&text).unwrap();
+        let settings = config.handoff_settings(&here, &here);
+        assert_eq!(settings.resolve(&infra).harness.as_deref(), Some("pi"));
         let _ = fs::remove_dir_all(&root);
     }
 

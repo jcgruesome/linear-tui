@@ -63,7 +63,7 @@ async fn launch_in(
     if let Some(agent) = &launch.agent {
         check_profile(agent)?;
     }
-    let dir = state_dir.join("handoff");
+    let dir = crate::infra::launch::file::handoff_dir(state_dir)?;
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-{millis}", launch.identifier);
     let prompt = dir.join(format!("{name}.md"));
@@ -133,7 +133,7 @@ pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::infra::disk::snapshot;
-    let dir = snapshot::state_dir()?.join("handoff");
+    let dir = crate::infra::launch::file::handoff_dir(&snapshot::state_dir()?)?;
     let workspace = snapshot::workspace_of(&std::env::current_dir()?);
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-show-{millis}", show.identifier);

@@ -258,6 +258,8 @@ impl Lab {
             "prompt": PROMPT,
         });
         fs::write(&file, json.to_string()).unwrap();
+        // Readable by its owner alone, as linear-tui writes it.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         file
     }
 
@@ -585,6 +587,80 @@ fn a_launch_file_of_another_version_is_refused() {
         "{stderr}"
     );
     assert!(!file.exists(), "the launch file was left");
+    assert!(!lab.agent_ran());
+}
+
+/// A path that is not a launch file linear-tui wrote (here a note outside
+/// the state directory, as `linear-tui agent launch ~/notes.txt -- true`
+/// would name) is refused without being read or deleted, and nothing runs.
+#[test]
+fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
+    let lab = Lab::new("not-launch");
+    let notes = lab.dir.join("home").join("notes.txt");
+    fs::write(&notes, "my notes").unwrap();
+    let ran = lab.launch(&notes, &["claude"]);
+    ran.assert_failed();
+    let stderr = ran.stderr();
+    assert!(
+        stderr.contains("linear-tui: reading the launch file failed:")
+            && stderr.contains("is not named as a launch file"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "my notes");
+    assert!(!lab.agent_ran());
+
+    // Named as one, but readable by others: refused and left too.
+    let file = lab.launch_file(
+        &lab.repo(),
+        json!({"kind": "none"}),
+        Some("touch \"$OUT/setup-ran\""),
+        None,
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let ran = lab.launch(&file, &["claude"]);
+    ran.assert_failed();
+    assert!(ran.stderr().contains("mode 644"), "{}", ran.stderr());
+    assert!(file.exists());
+    assert!(!lab.out("setup-ran").exists());
+    assert!(!lab.agent_ran());
+}
+
+/// A launch that fails records the step and why beside the launch files,
+/// for `agent list` and the issue's row; one that succeeds records nothing.
+#[test]
+fn a_failed_launch_records_its_step() {
+    let lab = Lab::new("records");
+    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), None, None);
+    lab.launch(&file, &["claude"]).assert_ok();
+    assert!(!record.exists(), "a launch that worked recorded a failure");
+
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
+    lab.launch(&file, &["claude"]).assert_failed();
+    let recorded: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(recorded["step"], "running setup");
+    assert_eq!(recorded["reason"], "setup ended with exit status 1");
+    let mode = fs::metadata(&record).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// A remote name that reads as an option reaches git as a name, never as an
+/// option: `--upload-pack=…` runs nothing.
+#[test]
+fn a_remote_that_reads_as_an_option_is_only_a_name() {
+    let lab = Lab::new("option-remote");
+    let pwned = lab.out("pwned");
+    let (_, mut plan) = lab.git_plan(&lab.repo());
+    plan["remote"] = format!("--upload-pack=touch {}", pwned.display()).into();
+    let file = lab.launch_file(&lab.repo(), plan, None, None);
+    let ran = lab.launch(&file, &["claude"]);
+    ran.assert_failed();
+    assert!(
+        ran.stderr().contains("making the worktree failed"),
+        "{}",
+        ran.stderr()
+    );
+    assert!(!pwned.exists(), "the remote's name ran as an option");
     assert!(!lab.agent_ran());
 }
 

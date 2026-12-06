@@ -247,6 +247,17 @@ pub enum Refusal {
         "Linear gave no branch name for {0}, and a git worktree needs one: set agent.worktree to command or none"
     )]
     NoBranchName(String),
+    /// Linear's branch name for the issue is not one git can make.
+    #[error(
+        "Linear's branch name for {identifier}, {branch:?}, is not one git can make: set agent.worktree to command or none"
+    )]
+    BadBranchName { identifier: String, branch: String },
+    /// The first message of an embedded hand-off is too long to pass to the
+    /// agent as an argument.
+    #[error(
+        "The notes for {0} are too long for linear-tui's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
+    )]
+    PromptTooLong(String),
     /// The worktree is to be made by a command, and none is set.
     #[error("agent.worktree is command, but agent.worktree_command is not set")]
     NoWorktreeCommand,
@@ -254,6 +265,26 @@ pub enum Refusal {
     /// the team key when no list of the team's chose it.
     #[error("{path} is not a git repository{}", repositories_hint(team.as_deref()))]
     NotARepository { path: String, team: Option<String> },
+    /// The repository a hand-off chose is a folder inside another git
+    /// repository, not one of its own.
+    #[error("{path} is inside the git repository {outer}, not a git repository of its own")]
+    NotOwnRepository { path: String, outer: String },
+    /// The repository a hand-off chose is a bare repository.
+    #[error(
+        "{0} is a bare repository: set the team's repositories to a clone or one of its worktrees"
+    )]
+    BareRepository(String),
+    /// git will not work in the repository, as someone else owns it.
+    #[error(
+        "git will not work in {0}, as it is owned by someone else (dubious ownership): see `git help config` for safe.directory"
+    )]
+    UntrustedRepository(String),
+    /// The agent's program is a relative path, which would be found from
+    /// linear-tui's folder but run from the worktree.
+    #[error(
+        "{0} is a relative path, but the agent starts in its worktree: give agent.harness_command a full path, or a program name on PATH"
+    )]
+    RelativeProgram(String),
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),

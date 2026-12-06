@@ -197,6 +197,7 @@ mod tests {
             here: "/r/here".into(),
             teams: Default::default(),
             general: Default::default(),
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }
@@ -502,6 +503,7 @@ mod tests {
             status,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 
@@ -798,7 +800,11 @@ mod tests {
             repository: "/r/acme-app".into(),
             branch: String::new(),
             program: "claude".into(),
-            is_git,
+            git: if is_git {
+                crate::core::entity::GitCheck::Repository
+            } else {
+                crate::core::entity::GitCheck::NotARepository
+            },
             worktrees: Vec::new(),
             remotes: Vec::new(),
             branch_exists: false,
