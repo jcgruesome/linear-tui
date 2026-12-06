@@ -204,8 +204,12 @@ pub fn jump(
 /// agent of `docked` still in linear-tui's workspace, other than this one,
 /// goes back first, its new workspace named after its issue; then the
 /// agent joins linear-tui's pane, is split off to the right of it with the
-/// keys left on linear-tui, and the workspace it left is closed (cmux
-/// refuses while anything else runs there, which is no failure).
+/// keys left on linear-tui. The workspace it left is closed only when a
+/// tree read after the move shows it still there and holding no surface of
+/// any kind: a workspace where anything else is (the user's editor, another
+/// agent, a browser) is left as it is, and a tree that cannot be read then
+/// closes nothing. linear-tui never closes a workspace on an assumption of
+/// what cmux would refuse.
 pub fn dock(
     tree: &CmuxTree,
     tty: &str,
@@ -256,7 +260,7 @@ pub fn dock(
             surface: surface.to_string(),
             workspace: here.to_string(),
         },
-        CmuxStep::CloseWorkspace {
+        CmuxStep::CloseIfEmpty {
             workspace: agent_workspace.to_string(),
         },
     ]);
@@ -2547,7 +2551,7 @@ mod tests {
                 surface: "surface:7".into(),
                 workspace: "workspace:1".into(),
             },
-            CmuxStep::CloseWorkspace {
+            CmuxStep::CloseIfEmpty {
                 workspace: "workspace:3".into(),
             },
         ]
@@ -2576,6 +2580,33 @@ mod tests {
             dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", &[]),
             Ok(docks_7())
         );
+    }
+
+    /// The workspace the agent left is closed only when a fresh tree shows
+    /// it holding nothing: the lone agent's workspace is closed.
+    #[test]
+    fn the_lone_agents_workspace_is_closed() {
+        let after =
+            CmuxTree::parse(r#"{"windows":[{"workspaces":[{"ref":"workspace:3","panes":[]}]}]}"#)
+                .unwrap();
+        let steps = dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", &[]).unwrap();
+        let Some(CmuxStep::CloseIfEmpty { workspace }) = steps.last() else {
+            panic!("{steps:?}");
+        };
+        assert!(after.is_empty_workspace(workspace));
+    }
+
+    /// A workspace with any other surface, of any kind, is left as it is.
+    #[test]
+    fn a_workspace_with_any_other_surface_is_left() {
+        let after = CmuxTree::parse(
+            r#"{"windows":[{"workspaces":[{"ref":"workspace:3","panes":[
+                {"ref":"pane:4","surfaces":[{"ref":"surface:8","type":"terminal","tty":"ttys008"}]}]}]}]}"#,
+        )
+        .unwrap();
+        assert!(!after.is_empty_workspace("workspace:3"));
+        let gone = CmuxTree::parse(r#"{"windows":[]}"#).unwrap();
+        assert!(!gone.is_empty_workspace("workspace:3"));
     }
 
     /// The agent docked before goes back first, named after its issue.

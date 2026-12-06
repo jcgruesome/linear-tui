@@ -324,7 +324,9 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
 - **`g` `w`** on an issue with a cmux agent docks it beside linear-tui and
   sends back the one docked there before, to a workspace named after its
   issue; on an agent already beside linear-tui, it sends it back. The agent
-  keeps running throughout. Through the control channel it is refused, as
+  keeps running throughout. The workspace the agent left is closed only when
+  cmux's tree, read again after the move, shows it empty; one that still
+  holds anything (your editor, another agent, a browser) is left alone. Through the control channel it is refused, as
   for the embedded pane.
 
 `g` `w` in cmux is refused, saying so, when:

@@ -124,6 +124,14 @@ impl CmuxTree {
         })
     }
 
+    /// Whether `workspace` is in the tree and holds no surface of any kind:
+    /// only then may linear-tui close it.
+    pub fn is_empty_workspace(&self, workspace: &str) -> bool {
+        self.workspaces()
+            .find(|ws| ws.reference == workspace)
+            .is_some_and(|ws| ws.panes.iter().all(|p| p.surfaces.is_empty()))
+    }
+
     /// Workspaces in `self` that `before` does not have, in tree order.
     #[cfg_attr(
         not(unix),
@@ -272,9 +280,10 @@ pub enum CmuxStep {
         surface: String,
         workspace: String,
     },
-    /// Its failure is not an error: cmux refuses while anything else runs
-    /// there.
-    CloseWorkspace {
+    /// Close the workspace the agent left, but only when a fresh tree,
+    /// read after the move, shows it still there and holding no surface of
+    /// any kind; a tree that cannot be read closes nothing.
+    CloseIfEmpty {
         workspace: String,
     },
 }
@@ -324,7 +333,7 @@ impl CmuxStep {
                 "--focus",
                 "false",
             ],
-            Self::CloseWorkspace { workspace } => {
+            Self::CloseIfEmpty { workspace } => {
                 vec!["close-workspace", "--workspace", workspace]
             }
         };
@@ -430,6 +439,26 @@ mod tests {
         assert_eq!(tree.workspace_of("surface:7"), Some("workspace:3"));
         assert_eq!(tree.workspace_of("surface:99"), None);
         assert_eq!(tree.terminals_of("workspace:3"), ["surface:7"]);
+    }
+
+    /// A workspace is empty only when the tree has it and it holds no
+    /// surface of any kind.
+    #[test]
+    fn a_workspace_is_empty_only_with_no_surface_at_all() {
+        let tree = CmuxTree::parse(
+            r#"{"windows":[{"workspaces":[
+                {"ref":"workspace:1","panes":[]},
+                {"ref":"workspace:2","panes":[{"ref":"pane:2","surfaces":[]}]},
+                {"ref":"workspace:3","panes":[{"surfaces":[{"ref":"surface:3","type":"browser"}]}]},
+                {"ref":"workspace:4","panes":[{"surfaces":[{"ref":"surface:4","type":"terminal","tty":null}]}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert!(tree.is_empty_workspace("workspace:1"));
+        assert!(tree.is_empty_workspace("workspace:2"));
+        assert!(!tree.is_empty_workspace("workspace:3"));
+        assert!(!tree.is_empty_workspace("workspace:4"));
+        assert!(!tree.is_empty_workspace("workspace:9"));
     }
 
     /// A new workspace is one the tree before lacked.
@@ -581,7 +610,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            CmuxStep::CloseWorkspace {
+            CmuxStep::CloseIfEmpty {
                 workspace: "workspace:3".into()
             }
             .args(None),

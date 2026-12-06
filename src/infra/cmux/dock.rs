@@ -36,8 +36,9 @@ pub async fn dock(dock: &Dock) -> Result<()> {
 /// agents in linear-tui's own workspace, found as the listing finds them;
 /// the rules of `usecase::agent::dock`, a refusal failing in its words;
 /// then each move. A send-back's rename waits for the move to show, and
-/// fails when it never does. Closing the workspace the agent left may fail
-/// without a failure: cmux refuses while anything else runs there.
+/// fails when it never does. The workspace the agent left is closed only
+/// when a tree read after the move shows it still there and empty; a tree
+/// that cannot be read then closes nothing.
 #[cfg(unix)]
 pub fn dock_with(
     dock: &Dock,
@@ -97,11 +98,16 @@ pub fn dock_with(
             }
             CmuxStep::JoinPane { .. } => call(None, "cmux could not bring the agent here")?,
             CmuxStep::SplitOff { .. } => call(None, "cmux could not split the agent off")?,
-            CmuxStep::CloseWorkspace { workspace } => {
-                if let Err(error) = call(None, "cmux did not close the workspace") {
-                    tracing::info!(%workspace, "{error:#}");
+            CmuxStep::CloseIfEmpty { workspace } => match tree_with(program, path) {
+                Ok(now) if now.is_empty_workspace(workspace) => call(
+                    None,
+                    &format!("cmux could not close the empty workspace {workspace}"),
+                )?,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%workspace, "not closed, as the tree could not be read: {error:#}");
                 }
-            }
+            },
         }
     }
     Ok(())
@@ -230,15 +236,54 @@ mod tests {
         "ENG-5",
     ];
 
-    /// Docking makes `cmux-show.sh`'s calls, in its order.
+    /// The tree once the agent on ENG-7 has left `workspace:3`, which is
+    /// then empty.
+    fn agent_7_left() -> String {
+        tree(false).replace(
+            r#"{"ref":"pane:3","surfaces":[{"ref":"surface:7","type":"terminal","tty":"/dev/ttys002"}]}"#,
+            "",
+        )
+    }
+
+    /// Docking makes `cmux-show.sh`'s calls, in its order, and closes the
+    /// workspace the agent left once a fresh tree shows it empty.
     #[test]
     fn docking_makes_cmux_show_shs_calls_in_order() {
         let lab = lab("dock-calls", false);
+        lab.tree_after(2, &agent_7_left());
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         assert_eq!(
             lab.calls(),
-            [words(TREE), words(JOIN), words(SPLIT), words(CLOSE)]
+            [
+                words(TREE),
+                words(JOIN),
+                words(SPLIT),
+                words(TREE),
+                words(CLOSE)
+            ]
         );
+    }
+
+    /// A workspace that still holds anything once the agent left (the
+    /// user's own split, another agent) is never closed.
+    #[test]
+    fn a_workspace_that_still_holds_anything_is_never_closed() {
+        let lab = lab("dock-keep", false);
+        docking(&lab, "surface:7", "ENG-7", 3).unwrap();
+        assert_eq!(
+            lab.calls(),
+            [words(TREE), words(JOIN), words(SPLIT), words(TREE)]
+        );
+    }
+
+    /// A tree that cannot be read after the move closes nothing.
+    #[test]
+    fn a_tree_that_cannot_be_read_after_the_move_closes_nothing() {
+        let lab = lab("dock-blind", false);
+        lab.fail_after(4, "tree", "no socket");
+        docking(&lab, "surface:7", "ENG-7", 3).unwrap();
+        let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
+        assert_eq!(asked, ["tree", "join-pane", "split-off", "tree"]);
     }
 
     /// An agent already beside linear-tui is sent back, and its new
@@ -269,18 +314,22 @@ mod tests {
                 words(RENAME_5),
                 words(JOIN),
                 words(SPLIT),
-                words(CLOSE)
+                words(TREE)
             ]
         );
     }
 
-    /// cmux refusing to close the workspace the agent left is no failure.
+    /// cmux failing to close an empty workspace says so.
     #[test]
-    fn a_workspace_cmux_will_not_close_is_no_failure() {
+    fn a_failed_close_of_an_empty_workspace_says_so() {
         let lab = lab("dock-close", false);
-        lab.fail("close-workspace", "something still runs there");
-        docking(&lab, "surface:7", "ENG-7", 3).unwrap();
-        assert_eq!(lab.calls().len(), 4);
+        lab.tree_after(2, &agent_7_left());
+        lab.fail("close-workspace", "busy");
+        let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "cmux could not close the empty workspace workspace:3: busy"
+        );
     }
 
     /// A join cmux refuses fails in `cmux-show.sh`'s words, with what cmux

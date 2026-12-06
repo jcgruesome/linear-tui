@@ -117,6 +117,7 @@ impl Lab {
              printf '%s\\n' \"${{CMUX_QUIET-unset}}\" >> \"$d/out/quiet\"\n\
              if [ -f \"$d/hang-$1\" ]; then exec sleep 30; fi\n\
              if [ -f \"$d/fail-$1\" ]; then cat \"$d/fail-$1\" >&2; exit 1; fi\n\
+             if [ -f \"$d/fail-after-$n-$1\" ]; then cat \"$d/fail-after-$n-$1\" >&2; exit 1; fi\n\
              if [ -f \"$d/tree-after-$n.json\" ]; then mv \"$d/tree-after-$n.json\" \"$d/tree.json\"; fi\n\
              if [ \"$1\" = tree ]; then cat \"$d/tree.json\"; fi\n\
              exit 0\n"
@@ -151,6 +152,12 @@ impl Lab {
     /// Make cmux's `subcommand` fail, printing `said` to stderr.
     pub fn fail(&self, subcommand: &str, said: &str) {
         fs::write(self.dir.join(format!("fail-{subcommand}")), said).unwrap();
+    }
+
+    /// Make cmux's `subcommand` fail when it is the stub's `n`-th call
+    /// (counting from 1), printing `said`.
+    pub fn fail_after(&self, n: usize, subcommand: &str, said: &str) {
+        fs::write(self.dir.join(format!("fail-after-{n}-{subcommand}")), said).unwrap();
     }
 
     /// Make cmux's `subcommand` hang.
