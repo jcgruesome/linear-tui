@@ -127,8 +127,11 @@ impl Drop for Running {
             });
             let mut bytes = hello.encode();
             bytes.extend(Frame::Stop.encode());
-            if stream.write_all(&bytes).is_ok() {
-                stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            // A host that has already closed its end makes the socket option
+            // fail (EINVAL on macOS): that is the connection closing, which
+            // is what the read below waits for, so there is nothing to wait
+            // for. The loop after this waits for the host thread itself.
+            if stream.write_all(&bytes).is_ok() && stream.set_read_timeout(Some(PATIENCE)).is_ok() {
                 let mut sink = Vec::new();
                 let _ = stream.read_to_end(&mut sink);
             }
