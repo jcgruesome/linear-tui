@@ -166,8 +166,10 @@ every key goes to the agent.
   linear-tui showing the same agent at another size, the agent takes that
   size and this pane shows its screen at it, cut or with room to spare, until
   you act on this pane: a key or a paste sent to it, or the pane taking the
-  keys, gives the agent this pane's size again first. Neither linear-tui
-  resizes the agent back on its own, so the two never take turns.
+  keys, gives the agent this pane's size again first, and so does this pane
+  changing size (the terminal resized, or the board beside it shown or
+  hidden). A size the other linear-tui gives is never answered with a resize,
+  so the two never take turns.
 - An agent that asks for the terminal's colours (OSC 10 and 11, as agents do to
   tell a light theme from a dark one) hears your terminal's foreground and
   background, which linear-tui asks your terminal for once at launch (keys
