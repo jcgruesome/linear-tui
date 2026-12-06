@@ -179,6 +179,7 @@ mod tests {
             rows,
             cells,
             cursor: None,
+            ..PaneScreen::default()
         }
     }
 

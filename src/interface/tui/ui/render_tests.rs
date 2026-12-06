@@ -244,6 +244,7 @@ fn with_pane(app: &mut App, text: &str) {
             rows,
             cells,
             cursor: None,
+            ..PaneScreen::default()
         },
         phase: PanePhase::Open,
         keys: Side::Board,
@@ -638,6 +639,7 @@ mod timings {
             rows,
             cells,
             cursor: Some((3, 4)),
+            ..PaneScreen::default()
         }
     }
 

@@ -222,6 +222,8 @@ impl App {
                 // Already ended: there is nothing more to lose.
                 PanePhase::Exited | PanePhase::Lost(_) => {}
             },
+            // Filled by the notes into the pane (plan task 5).
+            PaneEvent::PromptNotPasted(_) => {}
         }
     }
 
@@ -672,6 +674,7 @@ mod tests {
                 ..PaneCell::default()
             }],
             cursor: None,
+            ..PaneScreen::default()
         }
     }
 

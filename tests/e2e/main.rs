@@ -21,6 +21,7 @@
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
 //! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
+//! - `agent::scroll`: no Linear involved, and a pane of the TUI; the pane's engine and `src/runtime.rs` test it
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `settings::list`, `settings::change`: change the config file of the person
 //!   running the tests

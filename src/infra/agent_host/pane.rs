@@ -101,6 +101,7 @@ impl Reader {
             rows,
             cells,
             cursor,
+            ..PaneScreen::default()
         })
     }
 }
@@ -424,7 +425,14 @@ async fn closed(commands: &mut UnboundedReceiver<PaneCommand>) {
     loop {
         match commands.recv().await {
             None | Some(PaneCommand::Close) => return,
-            Some(PaneCommand::Key(_) | PaneCommand::Paste(_) | PaneCommand::Resize { .. }) => {}
+            Some(
+                PaneCommand::Key(_)
+                | PaneCommand::Paste(_)
+                | PaneCommand::Resize { .. }
+                | PaneCommand::Page { .. }
+                | PaneCommand::Wheel { .. }
+                | PaneCommand::Prompt(_),
+            ) => {}
         }
     }
 }
@@ -555,6 +563,12 @@ impl<'e> Mirror<'e> {
                             Sent::Failed(error) => return self.end(error),
                         }
                     }
+                    // Scrolling the mirror (plan task 2).
+                    Some(PaneCommand::Page { .. }) => {}
+                    // The wheel (plan task 3).
+                    Some(PaneCommand::Wheel { .. }) => {}
+                    // The notes into the pane (plan task 5).
+                    Some(PaneCommand::Prompt(_)) => {}
                 },
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }

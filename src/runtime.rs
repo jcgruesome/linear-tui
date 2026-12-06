@@ -1471,6 +1471,7 @@ mod tests {
                     })
                     .collect(),
                 cursor: None,
+                ..PaneScreen::default()
             }
         }
 
