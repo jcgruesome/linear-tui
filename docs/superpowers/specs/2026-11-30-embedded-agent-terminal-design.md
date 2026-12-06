@@ -365,6 +365,42 @@ the same actions through the palette.
 - Sending the notes while a pane is open is refused: it would paste
   into the agent.
 - Each refusal says that a person does this at the keyboard.
+- **While a pane has the keys, the control channel changes nothing on
+  screen.** `press`, `type`, `run`, `open` and `quit` are refused before
+  they do anything, a board command too, with one refusal that says a
+  person is using an agent's terminal (`usecase::agent::drive`). The pane
+  has the keys under an overlay too: the help or a picker over it would
+  otherwise be closed, or opened, by the control channel, and the person's
+  next keys would go where they did not mean them. `screen` still answers.
+- **The keys move into a pane only by a person's own action.** A command
+  that makes the pane cover the board (the sidebar shown, its width
+  changed) does not give the pane the keys, however many frames follow:
+  every command that acts marks the control channel as having acted last,
+  and only the person's own input (a key, a click, the wheel, a paste, a
+  resize of their terminal) clears that mark. While it is set, `fit_pane`
+  leaves the keys with the board (`usecase::agent::covering_pane_takes_the_keys`),
+  the status bar says the pane waits, and the person's next key press gives
+  it the keys and does nothing else; the leave key closes it.
+- A refused command changes nothing, a launch restore included: an action
+  runs with a restore still on its way set aside, and the restore ends only
+  once the action is carried out.
+
+Note (2026-12-05, UPR-175): the list of refusals above did not cover two
+indirect routes. A layout change from the control channel (`Ctrl+B` on a
+terminal near 120 columns of content) brought the pane over the board, and
+`fit_pane`, which runs after the frame and outside `Runtime::guarded`, gave
+it the keys, so the person's next board keys went to the agent. And `run`
+of a command that opens a picker or a text field, while the pane had the
+keys, put it over the pane, so the person's next keys for the agent went to
+it. The stricter rule closes both: refuse every acting command while the
+pane has the keys, and never let the control channel's layout give a pane
+the keys. Of the two ways to close the layout route (refuse a command that
+would make the pane cover the board, or leave the keys where they are), the
+second was taken: it does not depend on predicting the layout, so it also
+holds for a change that lands later (a saved sidebar width read back after
+the command), and no sequence of control commands, followed by any number
+of frames, ends with the keys in a pane that did not have them. The cost,
+accepted: an agent cannot drive the board while a person types in a pane.
 
 ### Rows
 

@@ -102,11 +102,23 @@ keys stops at the first such key, and the keys before it stay pressed.
 Should anything else put a key in front of the agent, ask to open or close a
 pane, or give it the keys, that is undone and refused the same way.
 
-While the pane has the keys, every key `tui press` or `tui type` sends is
-refused, board keys included, and only a person gives the keys back. `tui run`
-with a board command still runs then, and `tui quit` quits; `tui run` of *Go to
-the agent working on this issue* is refused like `g` `w`. A workspace switch is
-not refused, and it closes the pane: the agent runs on.
+While the pane has the keys, a person is using the agent's terminal, and the
+control channel changes nothing on screen: `tui press`, `tui type`, `tui run`,
+`tui open` and `tui quit` all fail before they do anything, board commands
+included, with `A person is using an agent's terminal in linear-tui: the
+control channel changes nothing on screen until they give the board the keys`,
+and exit non-zero. That holds under the help or a picker over the pane too, as
+closing it would hand the person's next keys to the agent. `tui screen` still
+answers. Only a person gives the board the keys back.
+
+While the board has the keys, the keys move into a pane only by a person's own
+action. When a command makes the pane cover the board (`Ctrl+B` showing the
+sidebar on a narrow terminal, say), the board keeps the keys, and the status
+bar says the pane waits for the person; their next key press gives it the keys
+and nothing else, and the [leave key](keybindings.md#in-an-agents-pane) closes
+it. A refused command changes nothing, a view being reopened at launch
+included. A workspace switch is not refused while the board has the keys, and
+it closes the pane: the agent runs on.
 
 The instance listens on a loopback port, and writes where with a token to
 `<pid>.control` beside its view snapshot, readable only by you. Set

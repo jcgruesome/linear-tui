@@ -358,7 +358,18 @@ impl Runtime {
 
     /// [`Runtime::carry_out`], with the control channel's hands on the app.
     /// A refusal stops a batch where it came, the rest of it unpressed.
+    ///
+    /// While a pane has the keys a command that acts is refused before it
+    /// does anything (`agent::drive`). One that goes ahead marks the control
+    /// channel as having acted last, so a pane it leaves over the board waits
+    /// for the person rather than take the keys after the next frame.
     fn carry_out_as_control(&mut self, command: Command) -> Result<(), Reply> {
+        let acts = command != Command::Screen;
+        agent::drive(acts, pane_has_the_keys(&self.app))
+            .map_err(|refusal| Reply::error(refusal.to_string()))?;
+        if acts {
+            self.app.control_acted_last = true;
+        }
         match command {
             Command::Screen => {}
             Command::Press { keys } => {
@@ -373,6 +384,9 @@ impl Runtime {
                 }
             }
             Command::Run { title } => {
+                // A title that names no single command here is turned down
+                // before anything is done, the launch restore left going.
+                palette::find_command(&self.app, &title).map_err(Reply::error)?;
                 self.guarded(|app| {
                     app.cancel_restore();
                     palette::run_command(app, &title)
@@ -382,10 +396,10 @@ impl Runtime {
             Command::Open { issue } => {
                 let key = crate::interface::cli::issue_key(&issue)
                     .map_err(|e| Reply::error(e.to_string()))?;
-                self.guarded(|app| {
-                    app.cancel_restore();
-                    app.open_issue_by_identifier(&key);
-                })?;
+                // Opening an issue reaches no pane, so the app never refuses
+                // it: the launch restore ends first, as for a person's key.
+                self.app.cancel_restore();
+                self.guarded(|app| app.open_issue_by_identifier(&key))?;
             }
             Command::Quit => {
                 self.app.quit();
@@ -407,11 +421,20 @@ impl Runtime {
     ///
     /// A refused action leaves what the person sees as it was: a key press
     /// ends the status line and cancels a pending restore before the key is
-    /// looked at, so both are noted first and put back on a refusal.
+    /// looked at, so both are noted first and put back on a refusal. A
+    /// restore still on its way to its destination would move the screen to
+    /// the team's issues as it ends, which cannot be put back, so the action
+    /// runs with it set aside, and it ends only once the action is carried
+    /// out: to the team's issues, unless the action went somewhere itself.
     fn guarded<R>(&mut self, action: impl FnOnce(&mut App) -> R) -> Result<R, Reply> {
         let before = Reach::of(&self.app);
         let status = self.app.view.status_message.clone();
         let restore = self.app.pending_restore();
+        let gives_way = self.app.restore_gives_way();
+        if gives_way {
+            self.app.put_back_restore(None);
+        }
+        let at = (self.app.nav.dest, self.app.nav.screen);
         let done = action(&mut self.app);
         let slipped = before.undo(&mut self.app);
         let refused = std::mem::take(&mut self.app.control_refused);
@@ -419,6 +442,10 @@ impl Runtime {
             self.app.view.status_message = status;
             self.app.put_back_restore(restore);
             return Err(Reply::error(KEYBOARD_ONLY));
+        }
+        if gives_way && (self.app.nav.dest, self.app.nav.screen) == at {
+            self.app.put_back_restore(restore);
+            self.app.cancel_restore();
         }
         Ok(done)
     }
@@ -1454,8 +1481,15 @@ mod tests {
             Command::Press { keys: keys.into() }
         }
 
+        /// Refused as reaching an agent's terminal, or as acting while a
+        /// person uses one.
         fn refused(reply: &Reply) -> bool {
-            reply.error.as_deref() == Some(KEYBOARD_ONLY)
+            reply.error.as_deref() == Some(KEYBOARD_ONLY) || at_the_pane(reply)
+        }
+
+        /// Refused because a person is using an agent's terminal.
+        fn at_the_pane(reply: &Reply) -> bool {
+            reply.error == Some(crate::core::usecase::Refusal::PersonAtThePane.to_string())
         }
 
         /// A screen of one row that reads `text`.
@@ -1876,9 +1910,10 @@ mod tests {
             assert!(runtime.held.is_empty());
         }
 
-        /// A frame drawn after a control command, which gives a pane that
-        /// came to cover the board the keys, is not the control channel
-        /// acting: it is not refused, however the hands are set.
+        /// A pane that comes to cover the board after the person's own
+        /// resize takes the keys, though the control channel acted before
+        /// it: the person acted last. A frame is not the control channel
+        /// acting, and is not refused, however the hands are set.
         #[tokio::test]
         async fn a_frame_drawn_after_a_control_command_is_not_the_control_channel_acting() {
             let (mut runtime, tx, mut terminal) = controlled();
@@ -1902,23 +1937,134 @@ mod tests {
             assert!(!runtime.app.control_refused);
         }
 
-        /// A palette command that reaches no agent's terminal still runs
-        /// while the pane has the keys: it acts on the board.
+        /// While the pane has the keys, every command that acts is refused
+        /// before it does anything, one that acts only on the board too, and
+        /// under an overlay as well; nothing on screen changes. Reading the
+        /// screen still works.
         #[tokio::test]
-        async fn run_with_a_board_command_still_runs_while_the_pane_has_the_keys() {
-            let (mut runtime, tx, mut terminal) = controlled();
-            opened(&mut runtime, &mut terminal);
-            let reply = asked(
-                &mut runtime,
-                &tx,
-                &mut terminal,
+        async fn every_command_that_acts_is_refused_while_the_pane_has_the_keys() {
+            let acting = [
+                press("j"),
+                Command::Type { text: "x".into() },
                 Command::Run {
                     title: "Show keyboard shortcuts".into(),
                 },
-            );
+                Command::Run {
+                    title: "Toggle sidebar".into(),
+                },
+                Command::Open {
+                    issue: "ENG-51".into(),
+                },
+                Command::Quit,
+            ];
+            for help in [false, true] {
+                for command in acting.clone() {
+                    let (mut runtime, tx, mut terminal) = controlled();
+                    opened(&mut runtime, &mut terminal);
+                    if help {
+                        runtime.app.open_help();
+                    }
+                    runtime.app.set_status("Saved");
+                    let at = (runtime.app.nav.dest, runtime.app.nav.screen);
+                    let reply = asked(&mut runtime, &tx, &mut terminal, command.clone());
+                    assert!(at_the_pane(&reply), "{command:?} help {help}: {reply:?}");
+                    assert_eq!(runtime.app.view.show_help, help, "{command:?}");
+                    assert!(runtime.app.view.sidebar.visible, "{command:?}");
+                    assert_eq!(runtime.app.selected_index(), 0, "{command:?}");
+                    assert_eq!((runtime.app.nav.dest, runtime.app.nav.screen), at);
+                    assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+                    assert!(runtime.app.outbox.requests.is_empty(), "{command:?}");
+                    assert!(!runtime.app.should_quit, "{command:?}");
+                    assert!(!runtime.app.control_acted_last, "{command:?}");
+                    assert_eq!(keys(&runtime), Side::Pane, "{command:?}");
+                }
+                let (mut runtime, tx, mut terminal) = controlled();
+                opened(&mut runtime, &mut terminal);
+                if help {
+                    runtime.app.open_help();
+                }
+                let reply = asked(&mut runtime, &tx, &mut terminal, Command::Screen);
+                assert_eq!(reply.error, None, "help {help}");
+            }
+        }
+
+        /// ENG-42's pane open beside the board, which has the keys, on a
+        /// terminal 140 columns wide with the sidebar hidden: showing the
+        /// sidebar would bring the pane over the whole board.
+        fn beside_on_the_edge() -> (Runtime, mpsc::UnboundedSender<Asked>, Terminal<TestBackend>) {
+            let (mut runtime, tx, _) = controlled();
+            runtime.app.view.sidebar.visible = false;
+            let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+            runtime.touch();
+            runtime.draw(&mut terminal).unwrap();
+            opened(&mut runtime, &mut terminal);
+            board_takes_the_keys(&mut runtime);
+            draw_settled(&mut runtime, &mut terminal);
+            assert!(!runtime.app.pane_covers_board());
+            (runtime, tx, terminal)
+        }
+
+        /// A control command that brings the pane over the whole board
+        /// leaves the keys with the board, however many frames follow, and
+        /// the status bar says the pane waits for the person.
+        #[tokio::test]
+        async fn a_pane_the_control_channel_brings_over_the_board_waits_for_the_person() {
+            let (mut runtime, tx, mut terminal) = beside_on_the_edge();
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("<C-b>"));
             assert_eq!(reply.error, None);
-            assert!(runtime.app.view.show_help);
-            assert!(runtime.app.outbox.pane.is_empty());
+            draw_settled(&mut runtime, &mut terminal);
+            assert!(runtime.app.pane_covers_board());
+            assert_eq!(keys(&runtime), Side::Board);
+            assert!(runtime.app.pane_waits());
+            let drawn = text_of(terminal.backend().buffer(), None).join("\n");
+            assert!(
+                drawn.contains("the agent's terminal waits for you"),
+                "{drawn}"
+            );
+        }
+
+        /// The person's next key press gives the waiting pane the keys and
+        /// does nothing else: it reaches neither the agent nor the board.
+        #[tokio::test]
+        async fn the_persons_next_key_gives_a_waiting_pane_the_keys_and_nothing_else() {
+            let (mut runtime, tx, mut terminal) = beside_on_the_edge();
+            asked(&mut runtime, &tx, &mut terminal, press("<C-b>"));
+            draw_settled(&mut runtime, &mut terminal);
+            runtime.app.outbox.pane.clear();
+            event::handle(&mut runtime.app, Event::Key(notation::char_key('j')));
+            assert_eq!(keys(&runtime), Side::Pane);
+            assert!(!typed_to_the_agent(&runtime.app));
+            assert_eq!(runtime.app.selected_index(), 0);
+            assert!(!runtime.app.control_acted_last);
+        }
+
+        /// The person's leave key closes a waiting pane, as it closes any
+        /// pane over the whole board.
+        #[tokio::test]
+        async fn the_leave_key_closes_a_waiting_pane() {
+            let (mut runtime, tx, mut terminal) = beside_on_the_edge();
+            asked(&mut runtime, &tx, &mut terminal, press("<C-b>"));
+            draw_settled(&mut runtime, &mut terminal);
+            let leave = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
+            event::handle(&mut runtime.app, Event::Key(leave));
+            assert_eq!(pane_requests(&runtime.app), 1);
+            assert_eq!(keys(&runtime), Side::Board);
+        }
+
+        /// The person's own input ends the wait: after a resize of their
+        /// terminal, a pane over the whole board takes the keys.
+        #[tokio::test]
+        async fn the_persons_resize_ends_the_wait() {
+            let (mut runtime, tx, mut terminal) = beside_on_the_edge();
+            asked(&mut runtime, &tx, &mut terminal, press("<C-b>"));
+            draw_settled(&mut runtime, &mut terminal);
+            assert_eq!(keys(&runtime), Side::Board);
+            terminal.backend_mut().resize(130, 40);
+            event::handle(&mut runtime.app, Event::Resize(130, 40));
+            runtime.touch();
+            draw_settled(&mut runtime, &mut terminal);
+            assert!(runtime.app.pane_covers_board());
+            assert_eq!(keys(&runtime), Side::Pane);
         }
 
         /// The `OpenPane` and `ClosePane` requests queued.
@@ -2122,9 +2268,9 @@ mod tests {
                     runtime.app = app_in(state);
                     runtime.waiting.clear();
                     let before = keys(&runtime);
-                    // Checked as the command leaves it, before a frame: what
-                    // a frame does after (`fit_pane`) is not the control
-                    // channel acting.
+                    // Checked as the command leaves it, before a frame;
+                    // `no_control_command_moves_the_keys_once_frames_are_drawn`
+                    // draws the frames after it too.
                     let (answer, _answered) = oneshot::channel();
                     tx.send((command.clone(), answer)).unwrap();
                     assert!(runtime.serve_control());
@@ -2144,6 +2290,195 @@ mod tests {
                     );
                 }
             }
+        }
+
+        /// The layouts a command can come in: the terminal's width and
+        /// height, and whether the sidebar is shown. At 140 columns the
+        /// pane is beside the board only while the sidebar is hidden.
+        const LAYOUTS: [(u16, u16, bool); 5] = [
+            (200, 40, true),
+            (200, 40, false),
+            (140, 40, false),
+            (140, 40, true),
+            (100, 30, true),
+        ];
+
+        /// Draw until a frame changes nothing more, as the main loop does.
+        fn draw_settled(runtime: &mut Runtime, terminal: &mut Terminal<TestBackend>) {
+            for _ in 0..4 {
+                runtime.draw(terminal).unwrap();
+            }
+            assert!(!runtime.will_draw(), "the frames did not settle");
+        }
+
+        /// Whether a key or a paste is queued for the agent.
+        fn typed_to_the_agent(app: &App) -> bool {
+            app.outbox
+                .pane
+                .iter()
+                .any(|command| matches!(command, PaneCommand::Key(_) | PaneCommand::Paste(_)))
+        }
+
+        /// No binding and no palette entry from the control channel moves
+        /// the keys to or from the agent's pane, puts anything in front of
+        /// the agent, or opens or closes a pane, even once the frames after
+        /// it are drawn: in every state of the pane, wide or narrow, with
+        /// the sidebar shown or hidden, the pane beside the board or over
+        /// it. Who has the keys is read both ways: the side that holds them,
+        /// and whether a key the person presses goes to the agent.
+        #[tokio::test]
+        async fn no_control_command_moves_the_keys_once_frames_are_drawn() {
+            let presses = bound_presses();
+            let mut runtime = runtime_on(app_with_issues());
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            for (width, height, sidebar) in LAYOUTS {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                for state in [
+                    State::BoardBeside,
+                    State::PaneHasKeys,
+                    State::Opening,
+                    State::DetailBeside,
+                    State::HelpOverPane,
+                    State::PickerOverPane,
+                ] {
+                    let titles = offered_titles(state);
+                    let commands = titles
+                        .iter()
+                        .map(|title| Command::Run {
+                            title: (*title).to_string(),
+                        })
+                        .chain(presses.iter().map(|keys| press(keys)));
+                    let layout = (width, height, sidebar);
+                    for command in commands {
+                        runtime.app = app_in(state);
+                        runtime.app.view.sidebar.visible = sidebar;
+                        runtime.waiting.clear();
+                        runtime.touch();
+                        draw_settled(&mut runtime, &mut terminal);
+                        let board_keys = matches!(state, State::BoardBeside | State::DetailBeside);
+                        if board_keys && keys(&runtime) == Side::Pane {
+                            // The pane covers the board here, so it took the
+                            // keys: the state cannot be had in this layout.
+                            break;
+                        }
+                        runtime.app.outbox.pane.clear();
+                        runtime.app.outbox.requests.clear();
+                        let before = (keys(&runtime), runtime.app.pane_has_keys());
+                        let (answer, _answered) = oneshot::channel();
+                        tx.send((command.clone(), answer)).unwrap();
+                        assert!(runtime.serve_control());
+                        draw_settled(&mut runtime, &mut terminal);
+                        assert!(
+                            !typed_to_the_agent(&runtime.app),
+                            "{layout:?} {state:?} {command:?} reached the agent"
+                        );
+                        assert_eq!(
+                            pane_requests(&runtime.app),
+                            0,
+                            "{layout:?} {state:?} {command:?} asked to open or close a pane"
+                        );
+                        assert_eq!(
+                            (keys(&runtime), runtime.app.pane_has_keys()),
+                            before,
+                            "{layout:?} {state:?} {command:?} moved the keys"
+                        );
+                    }
+                }
+            }
+        }
+
+        /// While the pane has the keys, a palette command that would open a
+        /// picker or a text field over it is refused, and nothing opens: the
+        /// person's next keys were meant for the agent.
+        #[tokio::test]
+        async fn run_cannot_open_a_picker_or_a_text_field_over_the_pane() {
+            for title in ["Change status\u{2026}", "Search in this list"] {
+                let (mut runtime, tx, mut terminal) = controlled();
+                opened(&mut runtime, &mut terminal);
+                let reply = asked(
+                    &mut runtime,
+                    &tx,
+                    &mut terminal,
+                    Command::Run {
+                        title: title.into(),
+                    },
+                );
+                assert!(at_the_pane(&reply), "{title}: {reply:?}");
+                assert_eq!(
+                    runtime.app.view.popup,
+                    crate::interface::tui::app::Popup::None,
+                    "{title}"
+                );
+                assert_eq!(
+                    runtime.app.view.input_mode,
+                    crate::interface::tui::app::InputMode::Normal,
+                    "{title}"
+                );
+                assert!(runtime.app.pane_has_keys(), "{title}");
+            }
+        }
+
+        /// A view to reopen on launch, still on its way to its destination.
+        fn restoring(runtime: &mut Runtime) {
+            let snapshot = serde_json::from_str(
+                r#"{"version":1,"workspace":"/repo","cwd":"/repo","pid":1,
+                    "updated_at":"2026-12-01T10:00:00Z","destination":{"kind":"my_issues"},
+                    "screen":"issue_list","group_by":"status"}"#,
+            )
+            .unwrap();
+            runtime.app.restore(snapshot);
+            runtime.app.outbox.requests.clear();
+        }
+
+        /// A command the app refuses during a launch restore leaves the
+        /// restore where it was: the screen does not move to the team's
+        /// issues, nothing is fetched, and the restore goes on.
+        #[tokio::test]
+        async fn a_refused_command_leaves_a_launch_restore_where_it_was() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            restoring(&mut runtime);
+            let at = (runtime.app.nav.dest, runtime.app.nav.screen);
+            let go = Command::Run {
+                title: "Go to the agent working on this issue".into(),
+            };
+            let reply = asked(&mut runtime, &tx, &mut terminal, go);
+            assert_eq!(reply.error.as_deref(), Some(KEYBOARD_ONLY), "{reply:?}");
+            assert!(runtime.app.pending_restore().is_some());
+            assert!(
+                runtime.app.outbox.requests.is_empty(),
+                "{:?}",
+                runtime.app.outbox.requests
+            );
+            assert_eq!((runtime.app.nav.dest, runtime.app.nav.screen), at);
+        }
+
+        /// A palette title that names no command, turned down during a
+        /// launch restore, leaves the restore where it was.
+        #[tokio::test]
+        async fn a_turned_down_title_leaves_a_launch_restore_where_it_was() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            restoring(&mut runtime);
+            let unknown = Command::Run {
+                title: "No such command".into(),
+            };
+            let reply = asked(&mut runtime, &tx, &mut terminal, unknown);
+            assert!(reply.error.is_some(), "{reply:?}");
+            assert!(runtime.app.pending_restore().is_some());
+            assert!(runtime.app.outbox.requests.is_empty());
+        }
+
+        /// A command carried out during a launch restore ends it, as a
+        /// person's key does: a restore still on its way goes to the
+        /// team's issues.
+        #[tokio::test]
+        async fn a_carried_out_command_ends_a_launch_restore() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            restoring(&mut runtime);
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("j"));
+            assert_eq!(reply.error, None);
+            assert!(runtime.app.pending_restore().is_none());
+            assert!(!runtime.app.outbox.requests.is_empty());
         }
     }
 

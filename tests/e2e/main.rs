@@ -20,6 +20,8 @@
 //!
 //! Not end to end:
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
+//! - `agent::covering_pane_takes_the_keys`, `agent::drive`: need an agent's pane
+//!   open in the TUI, which only a person at the keyboard opens
 //! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `settings::list`, `settings::change`: change the config file of the person
