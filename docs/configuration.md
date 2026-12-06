@@ -295,7 +295,9 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
 - **The hand-off** is the built-in one above, step for step (the look first,
   the same refusals, the launcher making the worktree and running `setup`),
   except where the agent runs: a new cmux workspace named after the issue
-  (`ENG-42`), opened in the repository, runs the launcher. No embedded
+  (`ENG-42`), opened in the repository, runs the launcher; the workspace is
+  told linear-tui's state directory (`LINEAR_TUI_STATE_DIR`, as cmux's
+  `--env`), so the launcher finds its file whatever set it. No embedded
   terminal is needed, so a `cargo install` build without
   `--features agent-terminal` hands off in cmux too. The cmux program
   (`agent.cmux`) is looked for in the same look as the agent's program, and
@@ -307,7 +309,16 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   (`linear-tui issue handoff`, which prints `The agent runs in the cmux
   workspace ENG-42.`), the workspace opens and nothing is docked: the status
   line adds `g w docks it`. linear-tui run in another terminal opens the
-  workspace without docking it. A dock that fails says so; the hand-off
+  workspace without docking it. A hand-off you pressed that is not docked
+  says why (`not docked: linear-tui is not running in a cmux terminal`, `not
+  docked: cmux did not show the new workspace`, and so on). Only a new
+  workspace named after the issue, with one terminal, is docked: one you
+  open meanwhile never is. When `new-workspace` does not answer in time,
+  linear-tui reads the tree again: if the workspace opened, the hand-off
+  stands, undocked; if not, it fails; if the tree cannot be read either,
+  it fails and says to check cmux before handing off again, and the
+  launcher's file is kept (cleared after a day) in case the workspace still
+  opens. A dock that fails says so; the hand-off
   stands.
 - **A failed step** leaves the workspace open: the launcher prints the step
   and the reason, names a worktree it left in place, then starts your
@@ -324,11 +335,24 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   read, so `vim pi` or `env claude` is not an agent. cmux reports no state,
   so every cmux agent reads `unknown`. An `agents` command left set beside
   `terminal = "cmux"` is still run, but a cmux agent comes first on its
-  issue.
-- **`g` `w`** on an issue with a cmux agent docks it beside linear-tui and
-  sends back the one docked there before, to a workspace named after its
-  issue; on an agent already beside linear-tui, it sends it back. The agent
-  keeps running throughout. Through the control channel it is refused, as
+  issue. When the listing fails (cmux not answering, a tree linear-tui
+  cannot read), no cmux agent is marked; the status bar says so once, and
+  once more when the listing works again.
+- **`g` `w`** on an issue with a cmux agent docks it beside linear-tui. The
+  agent this linear-tui docked last goes back first, to a workspace named
+  after its issue, but only when cmux's tree still shows it beside
+  linear-tui: nothing else beside linear-tui is ever moved (a split you
+  placed there yourself stays), and after linear-tui restarts nothing is
+  sent back until it has docked something. On an agent already beside
+  linear-tui, `g` `w` sends it back. linear-tui's own terminal is never
+  listed or docked, even when an agent shares it (one suspended in the
+  shell linear-tui runs in). A dock is made within linear-tui's own cmux
+  window, every move naming it (`--window`): an agent in another window is
+  refused, and so is any dock when cmux's tree does not name linear-tui's
+  window. The agent
+  keeps running throughout. The workspace the agent left is closed only when
+  cmux's tree, read again after the move, shows it empty; one that still
+  holds anything (your editor, another agent, a browser) is left alone. Through the control channel it is refused, as
   for the embedded pane.
 
 `g` `w` in cmux is refused, saying so, when:
@@ -337,6 +361,9 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
 | --- | --- |
 | linear-tui is not running in a cmux terminal | Run linear-tui in a cmux terminal |
 | The agent's terminal is gone | Nothing: the agent's terminal was closed |
+| The agent is in another cmux window | Move it to linear-tui's window |
+| cmux did not say which window linear-tui is in | Nothing linear-tui can set: report it with your cmux version |
+| The terminal is linear-tui's own | Nothing: an agent sharing linear-tui's terminal is not docked |
 
 cmux is run as a program with its arguments, never through a shell. The one
 thing cmux runs as shell text, the workspace's command, holds only
@@ -347,8 +374,10 @@ issue's title, branch and first message travel in the launcher's private
 file only. As in linear-tui's own terminal, no flag that skips an agent's
 trust or permission prompts is ever added: a prompt shows in the workspace.
 
-cmux runs on macOS. On Windows the settings load and save, and a cmux
-hand-off, listing or dock is refused with "cmux needs a Unix system".
+cmux runs on macOS. On Windows the settings load and save, a cmux hand-off
+or dock is refused with "cmux needs a Unix system", and the listing finds no
+agents: the status bar says once that "The agents in cmux could not be
+listed: cmux needs a Unix system", and the log notes each try.
 
 ### The hand-off command
 

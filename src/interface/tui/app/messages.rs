@@ -214,6 +214,11 @@ impl App {
                 self.outbox.agents_changed = true;
                 self.set_status("Moved the agent");
             }
+            Message::CmuxDocked(now) => {
+                self.cmux_docked = now;
+                self.outbox.agents_changed = true;
+                self.set_status("Moved the agent");
+            }
             Message::HostStarted(start) => {
                 self.outbox.agents_changed = true;
                 self.set_status(format!("{}: agent started", start.identifier));
@@ -246,7 +251,17 @@ impl App {
                         }
                         if matches!(launch.starter, crate::core::entity::Starter::Cmux(_)) {
                             match (done.dock, hands) {
+                                (None, Some(Hands::Keyboard)) => {
+                                    if let Some(why) = &done.undocked {
+                                        status.push_str(&format!("; not docked: {why}"));
+                                    }
+                                    status.push_str("; g w docks it");
+                                }
                                 (Some(dock), Some(Hands::Keyboard)) => {
+                                    let dock = crate::core::entity::Dock {
+                                        docked: self.cmux_docked.clone(),
+                                        ..dock
+                                    };
                                     self.request(usecase::agent::Request::Dock(dock))
                                 }
                                 _ => status.push_str("; g w docks it"),

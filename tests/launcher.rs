@@ -150,7 +150,11 @@ impl Lab {
         }
         // The user's shell, as `--keep-open` starts it: says where it started.
         let shell = self.shell();
-        fs::write(&shell, format!("#!/bin/sh\npwd -P > '{o}/shell-pwd'\n")).unwrap();
+        fs::write(
+            &shell,
+            format!("#!/bin/sh\npwd -P > '{o}/shell-pwd'\nenv > '{o}/shell-env'\n"),
+        )
+        .unwrap();
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -846,4 +850,35 @@ fn keep_open_after_the_file_is_a_usage_error() {
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
     assert_eq!(lab.shell_pwd(), None);
     assert!(!lab.agent_ran());
+}
+
+/// A kept-open shell is the user's own: the agent's profile variable,
+/// which reaches the agent alone, is not in it.
+#[test]
+fn with_keep_open_the_shell_does_not_see_the_profile() {
+    let lab = Lab::new("keep-profile");
+    let folder = lab.dir.join("p");
+    let file = lab.launch_file(
+        &lab.repo(),
+        json!({"kind": "none"}),
+        Some("exit 1"),
+        Some(("CLAUDE_CONFIG_DIR", folder)),
+    );
+    lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir)
+        .assert_ok();
+    let env = lab.read("shell-env");
+    assert!(!env.contains("CLAUDE_CONFIG_DIR"), "env was: {env}");
+}
+
+/// With `--keep-open` a failed launch still records its step, for the
+/// issue's row and `agent list`.
+#[test]
+fn with_keep_open_a_failed_launch_still_records_its_step() {
+    let lab = Lab::new("keep-records");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
+    lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir)
+        .assert_ok();
+    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let recorded: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(recorded["step"], "running setup");
 }

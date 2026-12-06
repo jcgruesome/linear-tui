@@ -128,6 +128,16 @@ impl App {
         }
         // The agent may have moved, or the hosts changed since the last look.
         self.outbox.agents_changed = true;
+        // A dock sends back only what this linear-tui docked last.
+        let outcome = outcome.map(|request| match request {
+            usecase::agent::Request::Dock(dock) => {
+                usecase::agent::Request::Dock(crate::core::entity::Dock {
+                    docked: self.cmux_docked.clone(),
+                    ..dock
+                })
+            }
+            other => other,
+        });
         self.run(outcome);
     }
 
@@ -1125,6 +1135,7 @@ mod tests {
             cwd: None,
             issue: Some(issue.into()),
             source,
+            window: Some("window:1".into()),
         }
     }
 
@@ -1295,7 +1306,13 @@ mod tests {
             .expect("a launch");
         app.outbox.requests.clear();
         if let crate::core::entity::Starter::Cmux(cmux) = &mut launch.starter {
-            cmux.opened = opened.map(String::from);
+            cmux.opened = Some(match opened {
+                Some(surface) => Ok(crate::core::entity::Opened {
+                    surface: surface.to_string(),
+                    window: "window:1".into(),
+                }),
+                None => Err("linear-tui is not running in a cmux terminal".into()),
+            });
         }
         app.handle_message(Message::HandedOff(Box::new(launch)));
         app
@@ -1335,6 +1352,39 @@ mod tests {
         let app = cmux_handed_off(Hands::Keyboard, None);
         assert!(!docks(&app));
         let status = app.view.status_message.clone().unwrap_or_default();
-        assert!(status.ends_with("; g w docks it"), "{status}");
+        assert!(
+            status.ends_with(
+                "; not docked: linear-tui is not running in a cmux terminal; g w docks it"
+            ),
+            "{status}"
+        );
+    }
+
+    /// `g w` asks the dock with what this linear-tui docked last, and the
+    /// answer becomes what it has docked now.
+    #[test]
+    fn g_w_sends_back_only_what_linear_tui_docked() {
+        let mut app = app_in_cmux();
+        press(&mut app, "gw");
+        let first = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(first.expect("a dock").docked, None);
+        let docked = crate::core::entity::Docked {
+            surface: "surface:7".into(),
+            identifier: "ENG-42".into(),
+        };
+        app.handle_message(Message::CmuxDocked(Some(docked.clone())));
+        assert_eq!(app.cmux_docked, Some(docked.clone()));
+        app.outbox.requests.clear();
+        press(&mut app, "gw");
+        let second = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(second.expect("a dock").docked, Some(docked));
+        app.handle_message(Message::CmuxDocked(None));
+        assert_eq!(app.cmux_docked, None);
     }
 }

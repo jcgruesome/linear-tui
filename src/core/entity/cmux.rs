@@ -4,9 +4,15 @@
 //!
 //! The tree's shape is taken from `examples/handoff/cmux-agents.sh`,
 //! `cmux-show.sh` and the stub in `tests/recipes.rs`, not from cmux's
-//! documentation: `{"windows":[{"workspaces":[{"ref","title","panes":
-//! [{"ref"?,"surfaces":[{"ref","type","tty"?}]}]}]}]}`. Other fields are
-//! ignored.
+//! documentation: `{"windows":[{"ref"?,"workspaces":[{"ref","title",
+//! "panes":[{"ref"?,"surfaces":[{"ref","type","tty"?}]}]}]}]}`. Other
+//! fields are ignored.
+//!
+//! cmux's help says every command that takes a workspace, pane or surface
+//! also takes `--window`, "Window context for workspace/pane/surface refs
+//! and indexes", so a ref may mean one thing in one window and another in
+//! the next. Every lookup that feeds a move is therefore made within one
+//! window, named by its ref, and every move names that window.
 
 use serde::Deserialize;
 
@@ -18,9 +24,11 @@ pub struct CmuxTree {
     pub windows: Vec<Window>,
 }
 
-/// A cmux window.
+/// A cmux window: `window:1`, when cmux gives its ref.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Window {
+    #[serde(rename = "ref", default)]
+    pub reference: Option<String>,
     pub workspaces: Vec<Workspace>,
 }
 
@@ -64,6 +72,8 @@ pub struct TreeTerminal {
     pub workspace: String,
     /// The workspace's name.
     pub title: String,
+    /// The window it is in, when cmux gives its ref.
+    pub window: Option<String>,
 }
 
 impl CmuxTree {
@@ -73,37 +83,103 @@ impl CmuxTree {
             .map_err(|e| format!("cmux printed a tree linear-tui cannot read: {e}"))
     }
 
-    fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
-        self.windows.iter().flat_map(|w| w.workspaces.iter())
+    /// The windows with a ref linear-tui may hand on, or none; a window
+    /// whose ref is odd is left out.
+    fn windows(&self) -> impl Iterator<Item = (&Window, Option<&str>)> {
+        self.windows
+            .iter()
+            .filter_map(|w| match w.reference.as_deref() {
+                None => Some((w, None)),
+                Some(r) if is_ref("window", r) => Some((w, Some(r))),
+                Some(_) => None,
+            })
     }
 
-    /// Every surface of type `terminal` with a tty, in tree order.
+    /// The workspaces of the window `window`, by its ref; a workspace whose
+    /// ref is odd is left out.
+    fn workspaces_in(&self, window: &str) -> std::vec::IntoIter<&Workspace> {
+        self.windows()
+            .filter(|(_, r)| *r == Some(window))
+            .flat_map(|(w, _)| w.workspaces.iter())
+            .filter(|ws| is_ref("workspace", &ws.reference))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// Every surface of type `terminal` with a tty, in tree order. A
+    /// terminal whose ref or tty is odd (empty, or more than letters,
+    /// digits and `/`), or in a workspace or window whose ref is odd, is
+    /// left out: nothing from the tree reaches another program unchecked.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "read only by the cmux of a Unix system")
     )]
     pub fn terminals(&self) -> Vec<TreeTerminal> {
-        self.workspaces()
-            .flat_map(|ws| {
+        self.windows()
+            .flat_map(|(w, window)| {
+                w.workspaces
+                    .iter()
+                    .filter(|ws| is_ref("workspace", &ws.reference))
+                    .map(move |ws| (window, ws))
+            })
+            .flat_map(|(window, ws)| {
                 ws.panes
                     .iter()
                     .flat_map(|p| p.surfaces.iter())
-                    .filter(|s| s.kind == "terminal")
+                    .filter(|s| s.kind == "terminal" && is_surface(&s.reference))
                     .filter_map(move |s| {
-                        s.tty.as_ref().map(|tty| TreeTerminal {
-                            surface: s.reference.clone(),
-                            tty: tty.clone(),
-                            workspace: ws.reference.clone(),
-                            title: ws.title.clone(),
-                        })
+                        s.tty
+                            .as_ref()
+                            .filter(|tty| is_tty(tty))
+                            .map(|tty| TreeTerminal {
+                                surface: s.reference.clone(),
+                                tty: tty.clone(),
+                                workspace: ws.reference.clone(),
+                                title: ws.title.clone(),
+                                window: window.map(String::from),
+                            })
                     })
             })
             .collect()
     }
 
-    /// The workspace `surface` is in, or `None` when it is in none.
-    pub fn workspace_of(&self, surface: &str) -> Option<&str> {
-        self.workspaces()
+    /// What the tree holds that linear-tui leaves out, each said in words
+    /// for the log: refs and ttys that are not what cmux prints.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
+    pub fn odd_items(&self) -> Vec<String> {
+        let mut odd = Vec::new();
+        for w in &self.windows {
+            if let Some(r) = w.reference.as_deref().filter(|r| !is_ref("window", r)) {
+                odd.push(format!("a window ref {r:?}"));
+            }
+            for ws in &w.workspaces {
+                if !is_ref("workspace", &ws.reference) {
+                    odd.push(format!("a workspace ref {:?}", ws.reference));
+                }
+                for p in &ws.panes {
+                    if let Some(r) = p.reference.as_deref().filter(|r| !is_ref("pane", r)) {
+                        odd.push(format!("a pane ref {r:?}"));
+                    }
+                    for sf in &p.surfaces {
+                        if !is_surface(&sf.reference) {
+                            odd.push(format!("a surface ref {:?}", sf.reference));
+                        }
+                        if let Some(t) = sf.tty.as_deref().filter(|t| !is_tty(t)) {
+                            odd.push(format!("a tty {t:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        odd
+    }
+
+    /// The workspace of `window` that `surface` is in, or `None`.
+    pub fn workspace_of(&self, window: &str, surface: &str) -> Option<&str> {
+        self.workspaces_in(window)
             .find(|ws| {
                 ws.panes
                     .iter()
@@ -112,44 +188,124 @@ impl CmuxTree {
             .map(|ws| ws.reference.as_str())
     }
 
-    /// The pane (when it has a ref) and workspace of the terminal on `tty`.
-    pub fn place_of_tty(&self, tty: &str) -> Option<(Option<&str>, &str)> {
-        self.workspaces().find_map(|ws| {
-            ws.panes.iter().find_map(|p| {
-                p.surfaces
-                    .iter()
-                    .any(|s| s.tty.as_deref().is_some_and(|t| same_tty(t, tty)))
-                    .then_some((p.reference.as_deref(), ws.reference.as_str()))
-            })
+    /// Where the terminal on `tty` is: its surface, its pane (when it has a
+    /// ref), its workspace, and its window (when it has a ref). An empty
+    /// tty is no terminal's.
+    pub fn place_of_tty(&self, tty: &str) -> Option<Place<'_>> {
+        if !is_tty(tty) {
+            return None;
+        }
+        self.windows().find_map(|(w, window)| {
+            w.workspaces
+                .iter()
+                .filter(|ws| is_ref("workspace", &ws.reference))
+                .find_map(|ws| {
+                    ws.panes.iter().find_map(|p| {
+                        p.surfaces
+                            .iter()
+                            .filter(|s| is_surface(&s.reference))
+                            .find(|s| {
+                                s.tty
+                                    .as_deref()
+                                    .is_some_and(|t| is_tty(t) && same_tty(t, tty))
+                            })
+                            .map(|s| Place {
+                                surface: s.reference.as_str(),
+                                pane: p.reference.as_deref().filter(|r| is_ref("pane", r)),
+                                workspace: ws.reference.as_str(),
+                                window,
+                            })
+                    })
+                })
         })
     }
 
-    /// Workspaces in `self` that `before` does not have, in tree order.
+    /// The name of `workspace` in `window`, when the tree has it.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "read only by the cmux of a Unix system")
     )]
-    pub fn new_workspaces(&self, before: &CmuxTree) -> Vec<&str> {
-        let old: Vec<&str> = before.workspaces().map(|w| w.reference.as_str()).collect();
-        self.workspaces()
+    pub fn title_of(&self, window: &str, workspace: &str) -> Option<&str> {
+        self.workspaces_in(window)
+            .find(|ws| ws.reference == workspace)
+            .map(|ws| ws.title.as_str())
+    }
+
+    /// Whether `workspace` of `window` is in the tree and holds no surface
+    /// of any kind: only then may linear-tui close it.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
+    pub fn is_empty_workspace(&self, window: &str, workspace: &str) -> bool {
+        self.workspaces_in(window)
+            .find(|ws| ws.reference == workspace)
+            .is_some_and(|ws| ws.panes.iter().all(|p| p.surfaces.is_empty()))
+    }
+
+    /// Whether a workspace named `title`, in any window, is in `self` and
+    /// not in `before`.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
+    pub fn has_new_named(&self, before: &CmuxTree, title: &str) -> bool {
+        let named = |tree: &CmuxTree| -> Vec<(Option<String>, String)> {
+            tree.windows
+                .iter()
+                .flat_map(|w| {
+                    w.workspaces
+                        .iter()
+                        .filter(|ws| ws.title == title)
+                        .map(move |ws| (w.reference.clone(), ws.reference.clone()))
+                })
+                .collect()
+        };
+        let old = named(before);
+        named(self).iter().any(|ws| !old.contains(ws))
+    }
+
+    /// Workspaces of `window` in `self` that `before` does not have there,
+    /// in tree order.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
+    pub fn new_workspaces(&self, window: &str, before: &CmuxTree) -> Vec<&str> {
+        let old: Vec<&str> = before
+            .workspaces_in(window)
+            .map(|w| w.reference.as_str())
+            .collect();
+        self.workspaces_in(window)
             .map(|w| w.reference.as_str())
             .filter(|w| !old.contains(w))
             .collect()
     }
 
-    /// The terminal surfaces of `workspace`, in tree order.
+    /// The terminal surfaces of `workspace` in `window`, in tree order.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "read only by the cmux of a Unix system")
     )]
-    pub fn terminals_of(&self, workspace: &str) -> Vec<&str> {
-        self.workspaces()
+    pub fn terminals_of(&self, window: &str, workspace: &str) -> Vec<&str> {
+        self.workspaces_in(window)
             .filter(|ws| ws.reference == workspace)
             .flat_map(|ws| ws.panes.iter().flat_map(|p| p.surfaces.iter()))
             .filter(|s| s.kind == "terminal")
             .map(|s| s.reference.as_str())
             .collect()
     }
+}
+
+/// Where a terminal is in the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place<'a> {
+    pub surface: &'a str,
+    /// `None` when cmux gives the pane no ref.
+    pub pane: Option<&'a str>,
+    pub workspace: &'a str,
+    /// `None` when cmux gives the window no ref.
+    pub window: Option<&'a str>,
 }
 
 /// Whether two ttys are one: equal once a leading `/dev/` is dropped from
@@ -193,8 +349,20 @@ pub fn issue_in_branch(branch: &str) -> Option<String> {
 
 /// `surface:` followed by one or more ASCII digits.
 pub fn is_surface(text: &str) -> bool {
-    text.strip_prefix("surface:")
+    is_ref("surface", text)
+}
+
+/// `<kind>:` followed by one or more ASCII digits, as cmux prints a ref.
+fn is_ref(kind: &str, text: &str) -> bool {
+    text.strip_prefix(kind)
+        .and_then(|rest| rest.strip_prefix(':'))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A tty as cmux and `ps` print one: ASCII letters, digits and `/`, not
+/// empty.
+fn is_tty(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
 }
 
 /// The text `new-workspace --command` runs: each word in single quotes,
@@ -233,13 +401,22 @@ pub struct Cmux {
 pub struct CmuxLaunch {
     pub cmux: Cmux,
     pub checkout: Embedded,
-    /// The new workspace's terminal, filled in once opened, when linear-tui
-    /// runs in cmux and found it.
-    pub opened: Option<String>,
+    /// Filled in once the workspace opened: its terminal and window, when
+    /// linear-tui runs in cmux and found it there, else why it is not
+    /// docked. `None` until then.
+    pub opened: Option<Result<Opened, String>>,
 }
 
-/// A dock asked for: the cmux it is made in, the issue, and the agent's
-/// terminal.
+/// The terminal of a hand-off's new workspace, in linear-tui's window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub surface: String,
+    pub window: String,
+}
+
+/// A dock asked for: the cmux it is made in, the issue, the agent's
+/// terminal, and the agent linear-tui itself docked last in this run, if
+/// any, which is the only one it ever sends back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dock {
     pub cmux: Cmux,
@@ -247,56 +424,82 @@ pub struct Dock {
     pub identifier: String,
     /// `surface:7`.
     pub surface: String,
+    /// The window the agent's terminal is in, as the tree gave it; `None`
+    /// when cmux gave none, which no dock accepts.
+    pub window: Option<String>,
+    /// What linear-tui docked last in this run; `None` after a restart,
+    /// and once that agent was sent back.
+    pub docked: Option<Docked>,
+}
+
+/// An agent linear-tui docked beside itself: its terminal, and its issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Docked {
+    pub surface: String,
+    pub identifier: String,
 }
 
 /// One move of a dock or a send-back.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Every move names the window it is made in (`--window`), linear-tui's.
 pub enum CmuxStep {
     BreakPane {
         surface: String,
         workspace: String,
+        window: String,
     },
-    /// After `surface` shows outside `from` in a fresh tree, name its
-    /// workspace `title`.
+    /// After `surface` shows outside `from` in a fresh tree of `window`,
+    /// name its workspace `title`.
     RenameWhenMoved {
         surface: String,
         from: String,
         title: String,
+        window: String,
     },
     JoinPane {
         target_pane: String,
         surface: String,
         workspace: String,
+        window: String,
     },
     SplitOff {
         surface: String,
         workspace: String,
+        window: String,
     },
-    /// Its failure is not an error: cmux refuses while anything else runs
-    /// there.
-    CloseWorkspace {
-        workspace: String,
-    },
+    /// Close the workspace the agent left, but only when a fresh tree,
+    /// read after the move, shows it still there and holding no surface of
+    /// any kind; a tree that cannot be read closes nothing.
+    CloseIfEmpty { workspace: String, window: String },
 }
 
 impl CmuxStep {
+    #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
     /// cmux's arguments, as `cmux-show.sh` gives them; for
     /// `RenameWhenMoved`, `moved_to` is the workspace found, which it must
     /// be given (the one name never given is linear-tui's own workspace).
     pub fn args(&self, moved_to: Option<&str>) -> Vec<String> {
         let words: Vec<&str> = match self {
-            Self::BreakPane { surface, workspace } => vec![
+            Self::BreakPane {
+                surface,
+                workspace,
+                window,
+            } => vec![
                 "break-pane",
                 "--surface",
                 surface,
                 "--workspace",
                 workspace,
+                "--window",
+                window,
                 "--no-focus",
             ],
-            Self::RenameWhenMoved { title, .. } => vec![
+            Self::RenameWhenMoved { title, window, .. } => vec![
                 "rename-workspace",
                 "--workspace",
                 moved_to.expect("a rename is given the workspace the agent moved to"),
+                "--window",
+                window,
                 "--",
                 title,
             ],
@@ -304,6 +507,7 @@ impl CmuxStep {
                 target_pane,
                 surface,
                 workspace,
+                window,
             } => vec![
                 "join-pane",
                 "--target-pane",
@@ -312,20 +516,34 @@ impl CmuxStep {
                 surface,
                 "--workspace",
                 workspace,
+                "--window",
+                window,
                 "--no-focus",
             ],
-            Self::SplitOff { surface, workspace } => vec![
+            Self::SplitOff {
+                surface,
+                workspace,
+                window,
+            } => vec![
                 "split-off",
                 "--surface",
                 surface,
                 "right",
                 "--workspace",
                 workspace,
+                "--window",
+                window,
                 "--focus",
                 "false",
             ],
-            Self::CloseWorkspace { workspace } => {
-                vec!["close-workspace", "--workspace", workspace]
+            Self::CloseIfEmpty { workspace, window } => {
+                vec![
+                    "close-workspace",
+                    "--workspace",
+                    workspace,
+                    "--window",
+                    window,
+                ]
             }
         };
         words.into_iter().map(String::from).collect()
@@ -343,7 +561,7 @@ mod tests {
     /// `workspace:1`, an agent on `ttys003` in `workspace:3`.
     fn two_workspaces() -> CmuxTree {
         CmuxTree::parse(
-            r#"{"windows":[{"workspaces":[
+            r#"{"windows":[{"ref":"window:1","workspaces":[
                 {"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:2","surfaces":[{"ref":"surface:1","type":"terminal","tty":"ttys001"}]}]},
                 {"ref":"workspace:3","title":"ENG-7","panes":[{"ref":"pane:4","surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys003"}]}]}
             ]}]}"#,
@@ -363,6 +581,7 @@ mod tests {
                 tty: "/dev/ttys000".into(),
                 workspace: "workspace:1".into(),
                 title: "w".into(),
+                window: None,
             }]
         );
     }
@@ -409,6 +628,40 @@ mod tests {
         assert!(CmuxTree::parse("{}").is_err());
     }
 
+    /// What is not a ref or a tty is never handed on: a terminal with an
+    /// empty or odd tty, or an odd ref, is skipped, and said to be.
+    #[test]
+    fn odd_refs_and_ttys_are_skipped_and_named() {
+        let tree = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[
+                {"ref":"workspace:1","panes":[{"ref":"pane:1","surfaces":[
+                    {"ref":"surface:1","type":"terminal","tty":""},
+                    {"ref":"surface:2","type":"terminal","tty":"tty s; x"},
+                    {"ref":"--surface","type":"terminal","tty":"ttys003"},
+                    {"ref":"surface:4","type":"terminal","tty":"/dev/ttys004"}]}]},
+                {"ref":"-x","panes":[{"ref":"pane:5","surfaces":[{"ref":"surface:5","type":"terminal","tty":"ttys005"}]}]},
+                {"ref":"workspace:6","panes":[{"ref":"pane 6","surfaces":[{"ref":"surface:6","type":"terminal","tty":"ttys006"}]}]}
+            ]},{"ref":"window;2","workspaces":[
+                {"ref":"workspace:7","panes":[{"ref":"pane:7","surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        let surfaces: Vec<String> = tree.terminals().into_iter().map(|t| t.surface).collect();
+        assert_eq!(surfaces, ["surface:4", "surface:6"]);
+        assert_eq!(tree.place_of_tty("ttys005"), None);
+        assert_eq!(tree.place_of_tty("ttys007"), None);
+        assert_eq!(
+            tree.place_of_tty("ttys006").map(|p| p.pane),
+            Some(None),
+            "an odd pane ref is no ref"
+        );
+        assert_eq!(tree.workspace_of("window:1", "surface:5"), None);
+        let odd = tree.odd_items();
+        for item in ["\"\"", "tty s; x", "--surface", "-x", "pane 6", "window;2"] {
+            assert!(odd.iter().any(|o| o.contains(item)), "{item}: {odd:?}");
+        }
+    }
+
     /// A tty matches with or without `/dev/`, either way round.
     #[test]
     fn a_tty_matches_with_or_without_dev() {
@@ -424,21 +677,57 @@ mod tests {
         let tree = two_workspaces();
         assert_eq!(
             tree.place_of_tty("/dev/ttys001"),
-            Some((Some("pane:2"), "workspace:1"))
+            Some(Place {
+                surface: "surface:1",
+                pane: Some("pane:2"),
+                workspace: "workspace:1",
+                window: Some("window:1"),
+            })
         );
+        assert_eq!(tree.place_of_tty(""), None);
         assert_eq!(tree.place_of_tty("ttys009"), None);
-        assert_eq!(tree.workspace_of("surface:7"), Some("workspace:3"));
-        assert_eq!(tree.workspace_of("surface:99"), None);
-        assert_eq!(tree.terminals_of("workspace:3"), ["surface:7"]);
+        assert_eq!(
+            tree.workspace_of("window:1", "surface:7"),
+            Some("workspace:3")
+        );
+        assert_eq!(tree.workspace_of("window:1", "surface:99"), None);
+        assert_eq!(tree.workspace_of("window:2", "surface:7"), None);
+        assert_eq!(tree.terminals_of("window:1", "workspace:3"), ["surface:7"]);
+        assert_eq!(tree.title_of("window:1", "workspace:3"), Some("ENG-7"));
+    }
+
+    /// A workspace is empty only when the tree has it and it holds no
+    /// surface of any kind.
+    #[test]
+    fn a_workspace_is_empty_only_with_no_surface_at_all() {
+        let tree = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[
+                {"ref":"workspace:1","panes":[]},
+                {"ref":"workspace:2","panes":[{"ref":"pane:2","surfaces":[]}]},
+                {"ref":"workspace:3","panes":[{"surfaces":[{"ref":"surface:3","type":"browser"}]}]},
+                {"ref":"workspace:4","panes":[{"surfaces":[{"ref":"surface:4","type":"terminal","tty":null}]}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert!(tree.is_empty_workspace("window:1", "workspace:1"));
+        assert!(tree.is_empty_workspace("window:1", "workspace:2"));
+        assert!(!tree.is_empty_workspace("window:1", "workspace:3"));
+        assert!(!tree.is_empty_workspace("window:1", "workspace:4"));
+        assert!(!tree.is_empty_workspace("window:1", "workspace:9"));
+        assert!(!tree.is_empty_workspace("window:2", "workspace:1"));
     }
 
     /// A new workspace is one the tree before lacked.
     #[test]
     fn a_new_workspace_is_one_the_old_tree_lacks() {
-        let before = CmuxTree::parse(RECIPES_TREE).unwrap();
+        let before = CmuxTree::parse(
+            &RECIPES_TREE.replace(r#"{"workspaces""#, r#"{"ref":"window:1","workspaces""#),
+        )
+        .unwrap();
         let after = two_workspaces();
-        assert_eq!(after.new_workspaces(&before), ["workspace:3"]);
-        assert!(before.new_workspaces(&after).is_empty());
+        assert_eq!(after.new_workspaces("window:1", &before), ["workspace:3"]);
+        assert!(before.new_workspaces("window:1", &after).is_empty());
+        assert!(after.new_workspaces("window:2", &before).is_empty());
     }
 
     /// The issue is the first identifier in the branch, upper case.
@@ -515,10 +804,12 @@ mod tests {
     #[test]
     fn each_step_has_cmux_show_shs_arguments() {
         let s = |v: &[&str]| v.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let w = || "window:1".to_string();
         assert_eq!(
             CmuxStep::BreakPane {
                 surface: "surface:5".into(),
-                workspace: "workspace:1".into()
+                workspace: "workspace:1".into(),
+                window: w(),
             }
             .args(None),
             s(&[
@@ -527,6 +818,8 @@ mod tests {
                 "surface:5",
                 "--workspace",
                 "workspace:1",
+                "--window",
+                "window:1",
                 "--no-focus"
             ])
         );
@@ -534,13 +827,16 @@ mod tests {
             CmuxStep::RenameWhenMoved {
                 surface: "surface:5".into(),
                 from: "workspace:1".into(),
-                title: "ENG-7".into()
+                title: "ENG-7".into(),
+                window: w(),
             }
             .args(Some("workspace:9")),
             s(&[
                 "rename-workspace",
                 "--workspace",
                 "workspace:9",
+                "--window",
+                "window:1",
                 "--",
                 "ENG-7"
             ])
@@ -549,7 +845,8 @@ mod tests {
             CmuxStep::JoinPane {
                 target_pane: "pane:1".into(),
                 surface: "surface:7".into(),
-                workspace: "workspace:3".into()
+                workspace: "workspace:3".into(),
+                window: w(),
             }
             .args(None),
             s(&[
@@ -560,13 +857,16 @@ mod tests {
                 "surface:7",
                 "--workspace",
                 "workspace:3",
+                "--window",
+                "window:1",
                 "--no-focus"
             ])
         );
         assert_eq!(
             CmuxStep::SplitOff {
                 surface: "surface:7".into(),
-                workspace: "workspace:1".into()
+                workspace: "workspace:1".into(),
+                window: w(),
             }
             .args(None),
             s(&[
@@ -576,16 +876,25 @@ mod tests {
                 "right",
                 "--workspace",
                 "workspace:1",
+                "--window",
+                "window:1",
                 "--focus",
                 "false"
             ])
         );
         assert_eq!(
-            CmuxStep::CloseWorkspace {
-                workspace: "workspace:3".into()
+            CmuxStep::CloseIfEmpty {
+                workspace: "workspace:3".into(),
+                window: w(),
             }
             .args(None),
-            s(&["close-workspace", "--workspace", "workspace:3"])
+            s(&[
+                "close-workspace",
+                "--workspace",
+                "workspace:3",
+                "--window",
+                "window:1"
+            ])
         );
     }
 }

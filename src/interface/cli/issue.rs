@@ -1291,7 +1291,10 @@ mod tests {
                     if !self.launch_fails =>
                 {
                     if let (true, Starter::Cmux(cmux)) = (self.opened, &mut launch.starter) {
-                        cmux.opened = Some("surface:9".into());
+                        cmux.opened = Some(Ok(crate::core::entity::Opened {
+                            surface: "surface:9".into(),
+                            window: "window:1".into(),
+                        }));
                     }
                     Message::HandedOff(Box::new(launch))
                 }

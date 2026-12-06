@@ -244,9 +244,12 @@ terminal = "cmux"                       # or "embedded", or "command"
   cmux workspace. It needs no embedded terminal, so a build without the
   feature hands off in cmux too. When you press `g` `h` in linear-tui running
   in a cmux terminal, the new workspace is docked to the right of linear-tui
-  at once; `g` `w` docks a cmux agent, or sends one already beside linear-tui
-  back. linear-tui lists the agents in cmux itself, with no script and no
-  `jq`. Set `agent.cmux` to cmux's full path when linear-tui starts outside a
+  at once; when it cannot be (cmux did not show the new workspace, say), the
+  status line says why. `g` `w` docks a cmux agent from linear-tui's own cmux
+  window and sends back the one this linear-tui docked last, never anything
+  you placed beside it yourself; on an agent already beside linear-tui, it
+  sends it back. linear-tui lists the agents in cmux itself, with no script
+  and no `jq`. Set `agent.cmux` to cmux's full path when linear-tui starts outside a
   shell. The details are in [configuration.md](configuration.md#in-cmux).
 - **`command`** runs your own `handoff` command, which opens a terminal and
   starts the agent there. None of the built-in hand-off's settings apply to
@@ -334,7 +337,8 @@ step that waits for input (an SSH passphrase on `git fetch`) waits there: `g`
 `w` opens its pane, or docks its cmux workspace. Hand the issue off again once the cause is fixed.
 
 **Who sees it start.** A hand-off you ask for with a key opens the agent's
-pane (or docks the cmux workspace), so a trust prompt is answered there. One
+pane (or, with linear-tui in a cmux terminal, docks the new cmux workspace),
+so a trust prompt is answered there. One
 asked through the control channel (`linear-tui tui press "g h"`) or from the
 command line (`linear-tui issue handoff`) opens no pane and docks nothing:
 the status line adds `g w opens its terminal` (or `g w docks it`). A second

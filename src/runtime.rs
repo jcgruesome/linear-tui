@@ -65,6 +65,9 @@ pub struct Runtime {
     /// The agents in cmux terminals, listed while the terminal is cmux, and
     /// the cmux they are listed from.
     cmux: Option<(crate::core::entity::Cmux, CmuxWatch)>,
+    /// How a watch on cmux is started: [`CmuxWatch::start`], but in tests,
+    /// where it is a stub's and the real cmux can never be reached.
+    start_cmux: StartCmux,
     /// The hosts linear-tui started, listed in the background; only once
     /// `watch_hosts` is called.
     #[cfg(all(unix, feature = "agent-terminal"))]
@@ -115,7 +118,8 @@ impl Runtime {
         // Only the herdr plugin writes the agents file.
         let agents = app.herdr.then(AgentWatch::new).flatten();
         let listed = command_watch(&app, &origin);
-        let cmux = cmux_watch(&app);
+        let start_cmux = default_start_cmux();
+        let cmux = cmux_watch(&app, &start_cmux);
         Self {
             app,
             cache: ui::Cache::default(),
@@ -128,6 +132,7 @@ impl Runtime {
             agents,
             listed,
             cmux,
+            start_cmux,
             #[cfg(all(unix, feature = "agent-terminal"))]
             hosts: None,
             hosted: Vec::new(),
@@ -165,7 +170,7 @@ impl Runtime {
         #[cfg(all(unix, feature = "agent-terminal"))]
         let answers = self.pane.take().map(Pane::close).unwrap_or_default();
         self.listed = command_watch(&app, &self.origin);
-        self.cmux = cmux_watch(&app);
+        self.cmux = cmux_watch(&app, &self.start_cmux);
         app.set_hosted(self.hosted.clone());
         self.app = app;
         #[cfg(all(unix, feature = "agent-terminal"))]
@@ -345,7 +350,7 @@ impl Runtime {
         }
         let place = self.app.cmux_place();
         if place.as_ref() != self.cmux.as_ref().map(|(cmux, _)| cmux) {
-            self.cmux = cmux_watch(&self.app);
+            self.cmux = cmux_watch(&self.app, &self.start_cmux);
             if self.cmux.is_none() {
                 self.app.set_cmux_agents(Vec::new());
             }
@@ -575,8 +580,13 @@ impl Runtime {
             if agents_changed {
                 watch.ask();
             }
-            if let Some(list) = watch.poll() {
-                self.app.set_cmux_agents(list);
+            if let Some(answer) = watch.poll() {
+                self.app.set_cmux_agents(answer.agents);
+                // A line in the status bar, once each way: not a popup that
+                // comes back every ten seconds.
+                if let Some(Ok(note) | Err(note)) = answer.note {
+                    self.app.set_status(note);
+                }
                 self.dirty = true;
             }
         }
@@ -832,19 +842,32 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
         })
 }
 
+/// How the runtime starts a watch on cmux.
+type StartCmux = Box<dyn Fn(crate::core::entity::Cmux) -> CmuxWatch>;
+
 /// The watch on the agents in cmux, while the terminal of the directory
 /// linear-tui runs in is cmux; none otherwise.
-#[cfg(not(test))]
-fn cmux_watch(app: &App) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
-    app.cmux_place()
-        .map(|cmux| (cmux.clone(), CmuxWatch::start(cmux)))
+fn cmux_watch(app: &App, start: &StartCmux) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
+    app.cmux_place().map(|cmux| (cmux.clone(), start(cmux)))
 }
 
-/// Tests never run the real cmux: no runtime of theirs watches it. The
-/// watch itself is tested against a stub in `infra::cmux::agents`.
+/// The real watch.
+#[cfg(not(test))]
+fn default_start_cmux() -> StartCmux {
+    Box::new(CmuxWatch::start)
+}
+
+/// Tests never run the real cmux: a runtime of theirs that would watch it
+/// stops the test. Each that wants a watch gives it a stub's
+/// (`Runtime::start_cmux`).
 #[cfg(test)]
-fn cmux_watch(_app: &App) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
-    None
+fn default_start_cmux() -> StartCmux {
+    Box::new(|cmux| {
+        panic!(
+            "a test would watch the real cmux ({}): give the runtime a stub watch",
+            cmux.program
+        )
+    })
 }
 
 /// For a request that acts outside linear-tui rather than on Linear: what
@@ -1047,6 +1070,8 @@ mod tests {
             },
             identifier: "ENG-42".into(),
             surface: "surface:7".into(),
+            window: None,
+            docked: None,
         }));
         for shown in [focus, show, deliver, dock] {
             let mut app = App::new(&Config::default());
@@ -1266,6 +1291,134 @@ mod tests {
         assert_eq!(runtime.app.theme, ocean);
         assert_eq!(runtime.app.view.sidebar.width, 40);
         assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+    }
+
+    /// A runtime in a scratch directory whose config.toml says `text`, its
+    /// watch on cmux started by a stub that lists `agents` and counts its
+    /// starts (and which cmux each was for).
+    fn runtime_watching_cmux(
+        name: &str,
+        text: &str,
+        agents: Vec<crate::core::entity::AgentLink>,
+    ) -> (
+        Runtime,
+        PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "linear-tui-runtime-cmux-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut app = App::new(&Config::default());
+        app.outbox.requests.clear();
+        app.directory = Some(crate::interface::tui::app::Directory {
+            workspace: dir.clone(),
+            cwd: dir.clone(),
+        });
+        let origin = Origin {
+            workspace: dir.clone(),
+            cwd: dir.clone(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
+        let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&started);
+        runtime.start_cmux = Box::new(move |cmux| {
+            seen.lock().unwrap().push(cmux.program.clone());
+            let agents = agents.clone();
+            CmuxWatch::from_lister(move || Ok(agents.clone()))
+        });
+        (runtime, path, started)
+    }
+
+    /// The config read back.
+    fn read_back(runtime: &mut Runtime) {
+        runtime
+            .tx
+            .send(Message::SettingsChanged(Default::default()))
+            .unwrap();
+        assert!(runtime.receive());
+    }
+
+    /// Settle until `cond` holds of the app, or fail after a while.
+    fn settle_for(runtime: &mut Runtime, what: &str, cond: impl Fn(&App) -> bool) {
+        let started = Instant::now();
+        while !cond(&runtime.app) {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            runtime.settle(false, Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The watch on cmux starts once the terminal becomes cmux, starts again
+    /// when the cmux program changes, and its answers mark the rows; once
+    /// the terminal leaves cmux, it stops and its agents are cleared.
+    #[tokio::test]
+    async fn the_cmux_watch_follows_the_settings() {
+        let agent = crate::core::entity::AgentLink {
+            pane: "surface:7".into(),
+            workspace: None,
+            workspace_label: None,
+            agent: "claude".into(),
+            status: crate::core::entity::AgentStatus::Unknown,
+            cwd: None,
+            issue: Some("ENG-42".into()),
+            source: crate::core::entity::AgentSource::Cmux,
+            window: Some("window:1".into()),
+        };
+        let (mut runtime, path, started) = runtime_watching_cmux("follows", "", vec![agent]);
+        assert!(runtime.cmux.is_none());
+        std::fs::write(
+            &path,
+            "[agent]\nterminal = \"cmux\"\ncmux = \"/nowhere/cmux\"\n",
+        )
+        .unwrap();
+        read_back(&mut runtime);
+        assert_eq!(*started.lock().unwrap(), ["/nowhere/cmux"]);
+        settle_for(&mut runtime, "the cmux agent marking its row", |app| {
+            app.agent_for("ENG-42").is_some()
+        });
+        std::fs::write(
+            &path,
+            "[agent]\nterminal = \"cmux\"\ncmux = \"/elsewhere/cmux\"\n",
+        )
+        .unwrap();
+        read_back(&mut runtime);
+        assert_eq!(
+            *started.lock().unwrap(),
+            ["/nowhere/cmux", "/elsewhere/cmux"]
+        );
+        read_back(&mut runtime);
+        assert_eq!(
+            started.lock().unwrap().len(),
+            2,
+            "unchanged settings keep the watch"
+        );
+        std::fs::write(&path, "[agent]\nterminal = \"embedded\"\n").unwrap();
+        read_back(&mut runtime);
+        assert!(runtime.cmux.is_none());
+        assert!(runtime.app.agent_for("ENG-42").is_none());
+    }
+
+    /// A listing that starts failing says so once in the status bar.
+    #[tokio::test]
+    async fn a_failing_cmux_listing_shows_once() {
+        let (mut runtime, path, _) = runtime_watching_cmux("failing", "", Vec::new());
+        runtime.start_cmux = Box::new(|_| {
+            CmuxWatch::from_lister(|| anyhow::bail!("cmux did not answer: no socket"))
+        });
+        std::fs::write(&path, "[agent]\nterminal = \"cmux\"\n").unwrap();
+        read_back(&mut runtime);
+        settle_for(&mut runtime, "the failure said", |app| {
+            app.view.status_message.as_deref()
+                == Some("The agents in cmux could not be listed: cmux did not answer: no socket")
+        });
     }
 
     /// A new session lists the agents with its own command.
@@ -2233,6 +2386,7 @@ mod tests {
                     cwd: None,
                     issue: Some("ENG-42".into()),
                     source: crate::core::entity::AgentSource::Cmux,
+                    window: Some("window:1".into()),
                 }]);
             let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
             assert_eq!(reply.error, Some(keyboard_only()));
@@ -2998,7 +3152,13 @@ mod tests {
         fn shown_by(
             route: Route,
         ) -> (Runtime, mpsc::UnboundedSender<Asked>, Terminal<TestBackend>) {
-            let mut runtime = runtime_on(app_by(route));
+            let mut app = app_by(route);
+            // No watch on cmux: the Cmux route's agent is set on the app, and
+            // a test never runs the real cmux. The settings go back once the
+            // runtime is built, so `g w` docks as with `terminal = "cmux"`.
+            let settings = app.handoff_settings.take();
+            let mut runtime = runtime_on(app);
+            runtime.app.handoff_settings = settings;
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
             let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
@@ -3391,6 +3551,8 @@ mod tests {
                         cmux: runtime.app.cmux_place().unwrap(),
                         identifier: "ENG-42".into(),
                         surface: "surface:7".into(),
+                        window: None,
+                        docked: None,
                     }),
                 };
                 assert_eq!(
