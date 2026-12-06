@@ -10,6 +10,7 @@
 //! Linear's GraphQL API uses, so decoding needs no second set of types.
 
 mod agent;
+pub mod cmux;
 mod cycle;
 mod favorite;
 mod harness;
@@ -29,6 +30,15 @@ pub mod timestamp;
 mod view;
 
 pub use agent::*;
+// The tree's parts (`cmux::Workspace`, …) stay under `cmux::`: `Workspace`
+// already names a Linear workspace here.
+#[allow(
+    unused_imports,
+    reason = "used by the cmux hand-off, listing and dock, plan tasks 4 to 7"
+)]
+pub use cmux::{
+    Cmux, CmuxStep, CmuxTree, TreeTerminal, command_text, is_surface, issue_in_branch, same_tty,
+};
 pub use cycle::*;
 pub use favorite::*;
 pub use harness::*;
