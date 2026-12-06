@@ -115,15 +115,27 @@ fn own_tty(_pid: u32, _path: &OsStr) -> Result<String> {
 /// as `infra::agents::CommandWatch` does for an `agents` command.
 #[derive(Debug)]
 pub struct CmuxWatch {
-    latest: Arc<Mutex<Option<Vec<AgentLink>>>>,
+    latest: Arc<Mutex<Option<CmuxAnswer>>>,
     ask: mpsc::Sender<()>,
+}
+
+/// What the watch has to say: the agents, and, once when the listing starts
+/// failing and once when it works again, a line for the status bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CmuxAnswer {
+    pub agents: Vec<AgentLink>,
+    /// `Err` the moment the listing starts failing (why), `Ok` the moment
+    /// it works again; `None` otherwise.
+    pub note: Option<Result<String, String>>,
 }
 
 impl CmuxWatch {
     /// Start listing the agents of `cmux`, every [`EVERY`] and [`SETTLE`]
-    /// after being asked, on the `PATH` of linear-tui's own environment.
-    /// It stops when this is dropped. A listing that fails is logged and
-    /// counts as no agents.
+    /// after being asked, on the `PATH` of linear-tui's own environment,
+    /// leaving out linear-tui's own terminal. It stops when this is
+    /// dropped. A listing that fails counts as no agents and is logged;
+    /// the answer says so once when it starts failing and once when it
+    /// works again, never on every look.
     #[cfg_attr(
         test,
         allow(dead_code, reason = "a test's runtime never watches the real cmux")
@@ -131,23 +143,42 @@ impl CmuxWatch {
     pub fn start(cmux: Cmux) -> Self {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let pid = std::process::id();
-        Self::start_with(move || list_with(&cmux, &path, &[], &own_tty(pid, &path)?))
+        Self::from_lister(move || list_with(&cmux, &path, &[], &own_tty(pid, &path)?))
     }
 
     /// [`CmuxWatch::start`], each listing made by `list`.
-    fn start_with(list: impl Fn() -> Result<Vec<AgentLink>> + Send + 'static) -> Self {
-        let latest = Arc::new(Mutex::new(None));
+    pub(crate) fn from_lister(list: impl Fn() -> Result<Vec<AgentLink>> + Send + 'static) -> Self {
+        let latest: Arc<Mutex<Option<CmuxAnswer>>> = Arc::new(Mutex::new(None));
         let (ask, asked) = mpsc::channel();
         let shared = Arc::clone(&latest);
         std::thread::spawn(move || {
             let mut last: Option<Vec<AgentLink>> = None;
+            let mut failing = false;
             loop {
-                let agents = list().unwrap_or_else(|error| {
-                    tracing::warn!("could not list the agents in cmux: {error:#}");
-                    Vec::new()
-                });
-                if last.as_ref() != Some(&agents) {
-                    *shared.lock().expect("cmux agents lock") = Some(agents.clone());
+                let (agents, note) = match list() {
+                    Ok(agents) => {
+                        let note =
+                            failing.then(|| Ok("The agents in cmux are listed again".to_string()));
+                        failing = false;
+                        (agents, note)
+                    }
+                    Err(error) => {
+                        tracing::warn!("could not list the agents in cmux: {error:#}");
+                        let note = (!failing).then(|| {
+                            Err(format!("The agents in cmux could not be listed: {error:#}"))
+                        });
+                        failing = true;
+                        (Vec::new(), note)
+                    }
+                };
+                if last.as_ref() != Some(&agents) || note.is_some() {
+                    let mut latest = shared.lock().expect("cmux agents lock");
+                    // A note not yet taken is kept until it is.
+                    let note = note.or_else(|| latest.take().and_then(|old| old.note));
+                    *latest = Some(CmuxAnswer {
+                        agents: agents.clone(),
+                        note,
+                    });
                     last = Some(agents);
                 }
                 match asked.recv_timeout(EVERY) {
@@ -160,8 +191,8 @@ impl CmuxWatch {
         Self { latest, ask }
     }
 
-    /// The agents, when the answer changed since the last look.
-    pub fn poll(&mut self) -> Option<Vec<AgentLink>> {
+    /// The answer, when it changed since the last look.
+    pub fn poll(&mut self) -> Option<CmuxAnswer> {
         self.latest.lock().expect("cmux agents lock").take()
     }
 
@@ -321,19 +352,68 @@ mod tests {
         lab.terminals(&[Term::new("claude x", "feat/eng-7-x")]);
         let (cmux, path) = (cmux(&lab), lab.path.clone());
         // Each listing starts the stubs once no stub is being written.
-        let mut watch = CmuxWatch::start_with(move || {
+        let mut watch = CmuxWatch::from_lister(move || {
             let _starting = STUBS.read().unwrap();
             list_with(&cmux, OsStr::new(&path), GIT_ENV, "ttys999")
         });
         let started = Instant::now();
         let first = loop {
-            if let Some(agents) = watch.poll() {
-                break agents;
+            if let Some(answer) = watch.poll() {
+                break answer;
             }
             assert!(started.elapsed() < Duration::from_secs(10), "no answer");
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert_eq!(first.len(), 1);
+        assert_eq!(first.agents.len(), 1);
+        assert_eq!(first.note, None);
         assert!(watch.poll().is_none());
+    }
+
+    /// Wait for the watch's next answer.
+    fn next_answer(watch: &mut CmuxWatch) -> CmuxAnswer {
+        let started = Instant::now();
+        loop {
+            if let Some(answer) = watch.poll() {
+                return answer;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A listing that starts failing is said once, and once when it works
+    /// again; a failure that goes on says nothing more.
+    #[test]
+    fn a_failing_listing_is_said_once_and_its_recovery_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let looks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&looks);
+        // Fails on the second and third looks, works on the others.
+        let mut watch =
+            CmuxWatch::from_lister(move || match counted.fetch_add(1, Ordering::SeqCst) {
+                1 | 2 => anyhow::bail!("cmux did not answer: no socket"),
+                _ => Ok(Vec::new()),
+            });
+        assert_eq!(next_answer(&mut watch).note, None);
+        watch.ask();
+        assert_eq!(
+            next_answer(&mut watch).note,
+            Some(Err(
+                "The agents in cmux could not be listed: cmux did not answer: no socket".into()
+            ))
+        );
+        watch.ask();
+        while looks.load(Ordering::SeqCst) < 3 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            watch.poll().is_none(),
+            "a failure that goes on says nothing more"
+        );
+        watch.ask();
+        assert_eq!(
+            next_answer(&mut watch).note,
+            Some(Ok("The agents in cmux are listed again".into()))
+        );
     }
 }
