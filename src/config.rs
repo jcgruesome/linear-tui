@@ -1,6 +1,8 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, is_full_path, is_team_key, plain_words};
-use crate::core::entity::{TERMINALS, Terminal, WORKTREES};
+use crate::core::entity::{
+    HandoffSettings, RepoSettings, TERMINALS, Terminal, WORKTREES, WorktreeKind,
+};
 use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -688,6 +690,62 @@ impl Config {
         }
     }
 
+    /// Everything a hand-off judges, for linear-tui run in `cwd` of the
+    /// repository `workspace`. `here` is `workspace`; it, each team's
+    /// repositories, and each directory's path are expanded from `~/` and
+    /// resolved as [`Config::workspace_key`] resolves them, a path that does
+    /// not exist kept as written so a refusal can name it. The values for
+    /// `terminal = "command"` are those of the accessors above.
+    #[allow(
+        dead_code,
+        reason = "read by the hand-off once it judges these settings"
+    )]
+    pub fn handoff_settings(&self, workspace: &Path, cwd: &Path) -> HandoffSettings {
+        HandoffSettings {
+            terminal: self.terminal(workspace, cwd),
+            handoff: self.handoff_command(workspace, cwd).map(String::from),
+            here_harness: self.harness(workspace, cwd).map(String::from),
+            here_profile: self.harness_profile(workspace, cwd),
+            harness_command: self.harness_command().map(String::from),
+            here: resolve(workspace.to_path_buf()),
+            teams: self
+                .teams
+                .iter()
+                .map(|(key, team)| {
+                    let paths = team
+                        .repositories
+                        .iter()
+                        .map(|path| resolve(expand_home(path)))
+                        .collect();
+                    (key.clone(), paths)
+                })
+                .collect(),
+            general: repo_settings(
+                &self.agent.harness,
+                &self.agent.harness_profile,
+                &self.agent.worktree,
+                &self.agent.worktree_dir,
+                &self.agent.worktree_command,
+                &self.agent.setup,
+            ),
+            repositories: self
+                .workspaces
+                .iter()
+                .map(|(path, entry)| {
+                    let settings = repo_settings(
+                        &entry.harness,
+                        &entry.harness_profile,
+                        &entry.worktree,
+                        &entry.worktree_dir,
+                        &entry.worktree_command,
+                        &entry.setup,
+                    );
+                    (resolve(expand_home(path)), settings)
+                })
+                .collect(),
+        }
+    }
+
     /// The coding agent a hand-off starts for `workspace` (or `cwd`): the
     /// directory's own, else the one under `[agent]`. A blank one counts as
     /// none.
@@ -740,6 +798,36 @@ impl Config {
 
     pub fn path() -> Result<PathBuf> {
         Ok(Self::config_dir()?.join("config.toml"))
+    }
+}
+
+/// The hand-off settings one entry sets, a blank value counting as none,
+/// the home directory expanded in its folders. A worktree value has passed
+/// the load's check ([`Config::parse`]), so one off the list is a bug.
+fn repo_settings(
+    harness: &Option<String>,
+    harness_profile: &Option<String>,
+    worktree: &Option<String>,
+    worktree_dir: &Option<String>,
+    worktree_command: &Option<String>,
+    setup: &Option<String>,
+) -> RepoSettings {
+    RepoSettings {
+        harness: set(harness).map(String::from),
+        harness_profile: set(harness_profile).map(|profile| {
+            let path = expand_home(profile);
+            ProfileFolder {
+                shown: home_relative(&path),
+                path,
+            }
+        }),
+        worktree: set(worktree).map(|id| {
+            WorktreeKind::from_id(id)
+                .unwrap_or_else(|| panic!("worktree {id:?} passed the load's check"))
+        }),
+        worktree_dir: set(worktree_dir).map(expand_home),
+        worktree_command: set(worktree_command).map(String::from),
+        setup: set(setup).map(String::from),
     }
 }
 
@@ -1648,6 +1736,128 @@ mod tests {
         )
         .unwrap();
         assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+
+    /// A fresh scratch folder under the temporary directory, holding the
+    /// folders `names`, each made; the scratch folder resolved.
+    fn scratch_folders(name: &str, names: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "linear-tui-handoff-settings-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        for name in names {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::canonicalize(&root).unwrap()
+    }
+
+    /// `path` as a TOML string, quoted by TOML's own rules, so a Windows
+    /// path is not read as escapes.
+    fn quoted(path: &Path) -> String {
+        toml::Value::String(path.display().to_string()).to_string()
+    }
+
+    /// The settings carry each team's repositories, `[agent]`'s settings
+    /// and each directory's, resolved.
+    #[test]
+    fn handoff_settings_carry_the_teams_and_entries() {
+        let root = scratch_folders("carry", &["app", "infra"]);
+        let (app, infra) = (root.join("app"), root.join("infra"));
+        let text = format!(
+            "[agent]\nworktree = \"none\"\nsetup = \"make\"\n\
+             [teams.ENG]\nrepositories = [{}, {}]\n\
+             [workspaces.{}]\nharness = \"codex\"\nworktree_dir = \"../lanes\"\n",
+            quoted(&infra),
+            quoted(&app),
+            quoted(&app),
+        );
+        let config = Config::parse(&text).unwrap();
+        let settings = config.handoff_settings(&app, &app);
+        assert_eq!(settings.here, app);
+        assert_eq!(settings.teams["ENG"], [infra.clone(), app.clone()]);
+        assert_eq!(settings.general.worktree, Some(WorktreeKind::None));
+        assert_eq!(settings.general.setup.as_deref(), Some("make"));
+        assert_eq!(settings.repositories.len(), 1);
+        let (path, entry) = &settings.repositories[0];
+        assert_eq!(path, &app);
+        assert_eq!(entry.harness.as_deref(), Some("codex"));
+        assert_eq!(entry.worktree_dir, Some(PathBuf::from("../lanes")));
+        let resolved = settings.resolve(&app);
+        assert_eq!(resolved.harness.as_deref(), Some("codex"));
+        assert_eq!(resolved.worktree, WorktreeKind::None);
+        assert_eq!(resolved.setup.as_deref(), Some("make"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A team's repository written through a symbolic link is still the
+    /// repository linear-tui runs in.
+    #[cfg(unix)]
+    #[test]
+    fn a_team_repository_through_a_symlink_is_still_here() {
+        use crate::core::entity::RepoFrom;
+        let root = scratch_folders("symlink", &["app"]);
+        let app = root.join("app");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        let text = format!(
+            "[teams.ENG]\nrepositories = [{}, {}]\n",
+            quoted(&root.join("other")),
+            quoted(&link)
+        );
+        let config = Config::parse(&text).unwrap();
+        let settings = config.handoff_settings(&app, &app);
+        assert_eq!(
+            settings.repository_for("ENG"),
+            (app.clone(), RepoFrom::Team)
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A repository with a space in its path is still the one linear-tui
+    /// runs in.
+    #[test]
+    fn a_repository_with_a_space_in_its_path_is_here() {
+        use crate::core::entity::RepoFrom;
+        let root = scratch_folders("space", &["acme app"]);
+        let app = root.join("acme app");
+        let text = format!(
+            "[teams.ENG]\nrepositories = [{}, {}]\n",
+            quoted(&root.join("other")),
+            quoted(&app)
+        );
+        let config = Config::parse(&text).unwrap();
+        let settings = config.handoff_settings(&app, &app);
+        assert_eq!(
+            settings.repository_for("ENG"),
+            (app.clone(), RepoFrom::Team)
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The values a command hand-off reads are today's, for the same
+    /// directory.
+    #[test]
+    fn the_command_mode_values_are_todays() {
+        let config = Config::parse(
+            "[agent]\nhandoff = \"run\"\nharness = \"claude\"\nharness_profile = \"/p\"\n\
+             [workspaces.\"/r\"]\nharness = \"pi\"\nharness_profile = \"/q\"\n",
+        )
+        .unwrap();
+        for dir in [Path::new("/r"), Path::new("/other")] {
+            let settings = config.handoff_settings(dir, dir);
+            assert_eq!(
+                settings.handoff.as_deref(),
+                config.handoff_command(dir, dir)
+            );
+            assert_eq!(settings.here_harness.as_deref(), config.harness(dir, dir));
+            assert_eq!(settings.here_profile, config.harness_profile(dir, dir));
+            assert_eq!(
+                settings.harness_command.as_deref(),
+                config.harness_command()
+            );
+            assert_eq!(settings.terminal, Terminal::Command);
+        }
     }
 
     #[test]

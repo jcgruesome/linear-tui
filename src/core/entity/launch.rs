@@ -7,6 +7,11 @@
 // Until the hand-off use case reads these (plan task 7), only tests do.
 #![allow(dead_code, reason = "read by agent::hand_off once it judges them")]
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::ProfileFolder;
+
 /// Where a hand-off starts its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
@@ -56,9 +61,300 @@ impl WorktreeKind {
     }
 }
 
+/// The longest a worktree's folder name (the slug) may be, in characters.
+pub const SLUG_LENGTH: usize = 48;
+
+/// The default folder git worktrees are made in, relative to the
+/// repository; `{repo}` is the repository's folder name.
+pub const DEFAULT_WORKTREE_DIR: &str = "../{repo}-worktrees";
+
+/// The hand-off settings one entry of config.toml sets (`[agent]`, or a
+/// repository's `[workspaces."<path>"]`): each `None` where the entry is
+/// silent. Every path in here is canonical where it exists.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RepoSettings {
+    pub harness: Option<String>,
+    /// The home directory expanded.
+    pub harness_profile: Option<ProfileFolder>,
+    pub worktree: Option<WorktreeKind>,
+    /// `~/` expanded; a relative folder is kept relative (to the repository).
+    pub worktree_dir: Option<PathBuf>,
+    pub worktree_command: Option<String>,
+    pub setup: Option<String>,
+}
+
+/// One repository's settings, each key from its own entry, else `[agent]`,
+/// else the default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolved {
+    pub harness: Option<String>,
+    pub harness_profile: Option<ProfileFolder>,
+    /// `Git` unless set.
+    pub worktree: WorktreeKind,
+    /// [`DEFAULT_WORKTREE_DIR`] unless set.
+    pub worktree_dir: PathBuf,
+    pub worktree_command: Option<String>,
+    pub setup: Option<String>,
+}
+
+/// Everything a hand-off judges, read from config.toml for the directory
+/// linear-tui runs in. Every path in here is canonical where it exists, and
+/// as written (the home directory expanded) where it does not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandoffSettings {
+    /// Where the hand-off starts its agent, for the directory linear-tui
+    /// runs in.
+    pub terminal: Terminal,
+    /// The hand-off command for that directory, for `Terminal::Command`.
+    pub handoff: Option<String>,
+    /// The agent for that directory, as `terminal = "command"` reads it.
+    pub here_harness: Option<String>,
+    /// The profile folder for that directory, as `terminal = "command"`
+    /// reads it.
+    pub here_profile: Option<ProfileFolder>,
+    /// The words of a `custom` agent, from `[agent]` only.
+    pub harness_command: Option<String>,
+    /// The repository linear-tui runs in.
+    pub here: PathBuf,
+    /// Each team's repositories, by the team's key, in the order written.
+    pub teams: BTreeMap<String, Vec<PathBuf>>,
+    /// What `[agent]` sets.
+    pub general: RepoSettings,
+    /// What each `[workspaces."<path>"]` entry sets, by its folder.
+    pub repositories: Vec<(PathBuf, RepoSettings)>,
+}
+
+/// Where a hand-off's repository came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoFrom {
+    /// The team's own list of repositories.
+    Team,
+    /// The repository linear-tui runs in, the team having no entry.
+    Here,
+}
+
+impl HandoffSettings {
+    /// The repository the team `team_key`'s issues are worked in: the one
+    /// linear-tui runs in when it is one of the team's, else the team's
+    /// first; the one linear-tui runs in for a team with no entry.
+    pub fn repository_for(&self, team_key: &str) -> (PathBuf, RepoFrom) {
+        match self.teams.get(team_key).filter(|list| !list.is_empty()) {
+            None => (self.here.clone(), RepoFrom::Here),
+            Some(list) if list.contains(&self.here) => (self.here.clone(), RepoFrom::Team),
+            Some(list) => (list[0].clone(), RepoFrom::Team),
+        }
+    }
+
+    /// The settings of `repository`: each key from the repository's own
+    /// entry, else from `[agent]`, else its default.
+    pub fn resolve(&self, repository: &Path) -> Resolved {
+        let empty = RepoSettings::default();
+        let own = self
+            .repositories
+            .iter()
+            .find(|(path, _)| path == repository)
+            .map_or(&empty, |(_, settings)| settings);
+        let general = &self.general;
+        Resolved {
+            harness: own.harness.clone().or_else(|| general.harness.clone()),
+            harness_profile: own
+                .harness_profile
+                .clone()
+                .or_else(|| general.harness_profile.clone()),
+            worktree: own
+                .worktree
+                .or(general.worktree)
+                .unwrap_or(WorktreeKind::Git),
+            worktree_dir: own
+                .worktree_dir
+                .clone()
+                .or_else(|| general.worktree_dir.clone())
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_WORKTREE_DIR)),
+            worktree_command: own
+                .worktree_command
+                .clone()
+                .or_else(|| general.worktree_command.clone()),
+            setup: own.setup.clone().or_else(|| general.setup.clone()),
+        }
+    }
+}
+
+/// Linear's branch name after its last `/`, cut to [`SLUG_LENGTH`]
+/// characters (never inside a character).
+pub fn slug(branch: &str) -> String {
+    let name = branch.rsplit('/').next().unwrap_or_default();
+    name.chars().take(SLUG_LENGTH).collect()
+}
+
+/// Where the worktree named `slug` is made: `worktree_dir` with `{repo}`
+/// replaced by the repository's folder name, taken from `repository` when
+/// it is relative, then `slug`.
+pub fn worktree_path(repository: &Path, worktree_dir: &Path, slug: &str) -> PathBuf {
+    let name = repository
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = PathBuf::from(worktree_dir.to_string_lossy().replace("{repo}", &name));
+    repository.join(dir).join(slug)
+}
+
+/// Whether `path` is a worktree of the issue `identifier`: whether it
+/// matches `[-/]<identifier>(-|$)`, in any case. A separator at the end
+/// of `path` is not counted.
+pub fn is_issue_worktree(path: &Path, identifier: &str) -> bool {
+    let text = path.to_string_lossy().to_lowercase();
+    let text = text.trim_end_matches(['/', '\\']);
+    let identifier = identifier.to_lowercase();
+    if identifier.is_empty() {
+        return false;
+    }
+    text.match_indices(&identifier).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + identifier.len()..].chars().next();
+        matches!(before, Some('-' | '/' | '\\')) && matches!(after, None | Some('-'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings with `here` as the repository linear-tui runs in, the team
+    /// `ENG` working in `eng`, and nothing else set.
+    fn settings(here: &str, eng: &[&str]) -> HandoffSettings {
+        HandoffSettings {
+            terminal: Terminal::Embedded,
+            handoff: None,
+            here_harness: None,
+            here_profile: None,
+            harness_command: None,
+            here: PathBuf::from(here),
+            teams: [("ENG".to_string(), eng.iter().map(PathBuf::from).collect())]
+                .into_iter()
+                .collect(),
+            general: RepoSettings::default(),
+            repositories: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_team_with_no_entry_uses_here() {
+        let settings = settings("/r/here", &["/r/a"]);
+        assert_eq!(
+            settings.repository_for("WEB"),
+            (PathBuf::from("/r/here"), RepoFrom::Here)
+        );
+    }
+
+    #[test]
+    fn here_is_used_when_it_is_one_of_the_teams() {
+        let settings = settings("/r/here", &["/r/a", "/r/here"]);
+        assert_eq!(
+            settings.repository_for("ENG"),
+            (PathBuf::from("/r/here"), RepoFrom::Team)
+        );
+    }
+
+    #[test]
+    fn otherwise_the_teams_first_repository_is_used() {
+        let settings = settings("/r/here", &["/r/a", "/r/b"]);
+        assert_eq!(
+            settings.repository_for("ENG"),
+            (PathBuf::from("/r/a"), RepoFrom::Team)
+        );
+    }
+
+    #[test]
+    fn a_repository_s_own_entry_wins_key_by_key() {
+        let mut settings = settings("/r/here", &[]);
+        settings.general = RepoSettings {
+            worktree_dir: Some(PathBuf::from("/w")),
+            setup: Some("make".into()),
+            ..RepoSettings::default()
+        };
+        settings.repositories = vec![(
+            PathBuf::from("/r/a"),
+            RepoSettings {
+                setup: Some("pnpm install".into()),
+                ..RepoSettings::default()
+            },
+        )];
+        let resolved = settings.resolve(Path::new("/r/a"));
+        assert_eq!(resolved.setup.as_deref(), Some("pnpm install"));
+        assert_eq!(resolved.worktree_dir, PathBuf::from("/w"));
+        assert_eq!(resolved.worktree, WorktreeKind::Git);
+        let elsewhere = settings.resolve(Path::new("/r/b"));
+        assert_eq!(elsewhere.setup.as_deref(), Some("make"));
+    }
+
+    #[test]
+    fn with_nothing_set_the_defaults_resolve() {
+        let resolved = settings("/r/here", &[]).resolve(Path::new("/r/here"));
+        assert_eq!(
+            resolved,
+            Resolved {
+                harness: None,
+                harness_profile: None,
+                worktree: WorktreeKind::Git,
+                worktree_dir: PathBuf::from("../{repo}-worktrees"),
+                worktree_command: None,
+                setup: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_slug_is_the_branch_after_its_last_slash() {
+        assert_eq!(slug("me/eng-42-fix"), "eng-42-fix");
+        assert_eq!(slug("a/b/eng-42-fix"), "eng-42-fix");
+        assert_eq!(slug("eng-42-fix"), "eng-42-fix");
+    }
+
+    #[test]
+    fn a_slug_is_cut_on_a_character_boundary() {
+        let long: String = std::iter::repeat_n('é', 60).collect();
+        let cut = slug(&format!("me/{long}"));
+        assert_eq!(cut.chars().count(), 48);
+        assert!(cut.chars().all(|c| c == 'é'));
+        let ascii = "x".repeat(48);
+        assert_eq!(slug(&format!("me/{ascii}")), ascii);
+        assert_eq!(slug(&"y".repeat(60)), "y".repeat(48));
+        assert!(!slug("me/a/b").contains('/'));
+        assert_eq!(slug(""), "");
+        assert_eq!(slug("me/"), "");
+    }
+
+    #[test]
+    fn the_worktree_folder_is_beside_the_repository_by_default() {
+        let path = worktree_path(
+            Path::new("/r/acme-app"),
+            Path::new("../{repo}-worktrees"),
+            "eng-42-fix",
+        );
+        assert_eq!(
+            path,
+            Path::new("/r/acme-app")
+                .join("../acme-app-worktrees")
+                .join("eng-42-fix")
+        );
+    }
+
+    #[test]
+    fn an_absolute_worktree_folder_is_kept() {
+        let root = std::env::temp_dir().join("lanes");
+        let path = worktree_path(Path::new("/r/acme-app"), &root.join("{repo}"), "eng-42");
+        assert_eq!(path, root.join("acme-app").join("eng-42"));
+    }
+
+    #[test]
+    fn a_worktree_is_the_issues_by_its_identifier() {
+        for yes in ["/w/eng-42", "/w/x-ENG-42-fix", "/w/eng-42/"] {
+            assert!(is_issue_worktree(Path::new(yes), "ENG-42"), "{yes}");
+        }
+        for no in ["/w/eng-420", "/w/beng-42", "/w/eng-4", "eng-42"] {
+            assert!(!is_issue_worktree(Path::new(no), "ENG-42"), "{no}");
+        }
+    }
 
     #[test]
     fn the_ids_read_back() {
