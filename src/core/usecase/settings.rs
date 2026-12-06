@@ -1,8 +1,12 @@
 //! linear-tui's own settings: seeing them all, and changing one.
 //!
 //! [`list`] shows every setting with its value and where the value is from;
-//! [`change`] judges one new value and answers the [`Change`] to write.
+//! [`change`] judges one new value and answers the [`Change`] to write;
+//! [`directory_entry`] says which directory's settings apply to a folder,
+//! and [`named_entry`] which one a change naming a folder's path goes to.
 //! Reading and writing config.toml is `infra::settings`'s.
+
+use std::path::{Path, PathBuf};
 
 use super::Refusal;
 use crate::core::entity::settings::Origin;
@@ -116,8 +120,21 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
+/// Only the setting's own line of config.toml changes, and no comment is
+/// lost. Unsetting removes the line; a comment beside the value stays where
+/// the line was, as a comment line of its own, and the comments above it and
+/// everywhere else stay as written. A new value keeps the comment beside the
+/// old one.
+///
 /// The change carries the reading of the file it was judged against, so a
-/// file edited in the meantime is noticed when it is written.
+/// file edited in the meantime is noticed when it is written. On the
+/// Settings screen, a change asked for while another is being written waits
+/// its turn, and is judged and written once that one is done; switching
+/// workspace or quitting waits until every change asked for is written, so
+/// none is dropped. Two programs changing config.toml at once (the screen
+/// and `linear-tui config`, or two linear-tuis) take turns, so neither loses
+/// the other's change; a change that cannot take its turn within a couple
+/// of seconds fails, saying so, and writes nothing.
 pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {
     let no_such = || Refusal::NoSuchSetting(key.to_string());
     let parsed = Key::parse(key).ok_or_else(no_such)?;
@@ -169,6 +186,72 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
         Kind::KeyPress => PaneKey::leave_key(text).map(|key| Value::Text(key.spelling())),
     }
+}
+
+/// A `[workspaces."<path>"]` entry of config.toml: the path as the file
+/// spells it, and the folder it names on disk, resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectoryEntry<'a> {
+    pub spelled: &'a str,
+    pub folder: PathBuf,
+}
+
+/// **Find a folder's directory settings**: which `[workspaces."<path>"]`
+/// entry applies to linear-tui run in `folder`, of the repository
+/// `repository` (the folder itself outside git).
+///
+/// The folder's own entry wins. Else the entry of the nearest folder above
+/// it applies, looking no higher than the repository's root: an entry for a
+/// folder that holds the repository, such as `~/dev`, never applies inside
+/// it. So from `~/dev/app/web/src`, `~/dev/app/web` wins over `~/dev/app`,
+/// the root. The entry that applies applies whole, and alone: a setting it
+/// leaves out is not taken from an entry further up, but from `[agent]` or
+/// the default as for a folder with no entry. So from `~/dev/app/docs/x`,
+/// with entries for `~/dev/app` (a team) and `~/dev/app/docs` (no team),
+/// `~/dev/app/docs` applies and there is no team. A folder outside the
+/// repository it is said to belong to (a subfolder of a git worktree kept
+/// outside the main checkout) looks at its own entry, then the
+/// repository's: an entry for the worktree's top folder does not apply in
+/// its subfolders. With no entry that applies, the
+/// answer is none, and a setting changed there is filed under a new entry
+/// for the repository's root. The Settings screen, `linear-tui config`, and
+/// the directory's commands all resolve a folder this way, so a subfolder
+/// reaches the same entry from each. This is how a folder is read, and how
+/// a change is filed when no path is named (the screen's "This directory",
+/// `.` on the command line); a path named outright is [`named_entry`]'s.
+pub fn directory_entry<'a>(
+    entries: &[DirectoryEntry<'a>],
+    repository: &Path,
+    folder: &Path,
+) -> Option<&'a str> {
+    let entry = |at: &Path| {
+        entries
+            .iter()
+            .find(|entry| entry.folder == at)
+            .map(|entry| entry.spelled)
+    };
+    if !folder.starts_with(repository) {
+        return entry(folder).or_else(|| entry(repository));
+    }
+    folder
+        .ancestors()
+        .take_while(|at| at.starts_with(repository))
+        .find_map(entry)
+}
+
+/// **Name a folder's directory settings**: the entry a change goes to when
+/// the key names the folder's path outright
+/// (`linear-tui config set 'workspaces."~/dev/app/web".team' WEB`).
+///
+/// It is exactly that folder's own entry, whatever applies to the folder
+/// when it is read: an entry of a folder above it is never set or unset in
+/// its place. With no entry of its own, a value set there makes one, and
+/// unsetting it changes nothing, as for any key the file does not hold.
+pub fn named_entry<'a>(entries: &[DirectoryEntry<'a>], folder: &Path) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|entry| entry.folder == folder)
+        .map(|entry| entry.spelled)
 }
 
 #[cfg(test)]
@@ -475,6 +558,71 @@ mod tests {
                 revision: 7
             }
         );
+    }
+
+    /// Entries for `/r` (a repository's root), `/r/web` (a folder inside
+    /// it), and `/dev` (a folder that holds it), spelled as written.
+    fn entries() -> Vec<DirectoryEntry<'static>> {
+        [("~/r", "/r"), ("/r/web", "/r/web"), ("~/dev", "/dev")]
+            .into_iter()
+            .map(|(spelled, folder)| DirectoryEntry {
+                spelled,
+                folder: PathBuf::from(folder),
+            })
+            .collect()
+    }
+
+    /// A folder's own entry wins over the repository's.
+    #[test]
+    fn a_folders_own_entry_wins() {
+        let found = directory_entry(&entries(), Path::new("/r"), Path::new("/r/web"));
+        assert_eq!(found, Some("/r/web"));
+        let found = directory_entry(&entries(), Path::new("/r"), Path::new("/r"));
+        assert_eq!(found, Some("~/r"));
+    }
+
+    /// Else the nearest folder above it with an entry applies.
+    #[test]
+    fn the_nearest_folder_above_with_an_entry_applies() {
+        let found = directory_entry(&entries(), Path::new("/r"), Path::new("/r/web/src/app"));
+        assert_eq!(found, Some("/r/web"));
+        let found = directory_entry(&entries(), Path::new("/r"), Path::new("/r/docs"));
+        assert_eq!(found, Some("~/r"), "the root is the nearest above /r/docs");
+    }
+
+    /// Nothing above the repository's root applies inside it.
+    #[test]
+    fn an_entry_above_the_repository_never_applies_inside_it() {
+        let found = directory_entry(&entries(), Path::new("/dev/app"), Path::new("/dev/app/x"));
+        assert_eq!(found, None);
+    }
+
+    /// A folder outside its repository looks at its own entry, then the
+    /// repository's.
+    #[test]
+    fn a_folder_outside_its_repository_looks_at_its_own_then_the_repositorys() {
+        let found = directory_entry(&entries(), Path::new("/r"), Path::new("/elsewhere"));
+        assert_eq!(found, Some("~/r"));
+        let found = directory_entry(&entries(), Path::new("/x"), Path::new("/r/web"));
+        assert_eq!(found, Some("/r/web"));
+    }
+
+    /// With no entry that applies, the answer is none.
+    #[test]
+    fn no_entry_applies_to_a_folder_nobody_configured() {
+        let found = directory_entry(&entries(), Path::new("/q"), Path::new("/q/s"));
+        assert_eq!(found, None);
+        assert_eq!(directory_entry(&[], Path::new("/r"), Path::new("/r")), None);
+    }
+
+    /// A path named outright is that folder's own entry, never the entry
+    /// of a folder above it.
+    #[test]
+    fn a_named_folder_is_its_own_entry_and_no_other() {
+        assert_eq!(named_entry(&entries(), Path::new("/r/web")), Some("/r/web"));
+        assert_eq!(named_entry(&entries(), Path::new("/r")), Some("~/r"));
+        assert_eq!(named_entry(&entries(), Path::new("/r/web/src")), None);
+        assert_eq!(named_entry(&entries(), Path::new("/r/docs")), None);
     }
 
     /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.

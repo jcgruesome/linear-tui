@@ -32,7 +32,9 @@ pub fn read(path: &Path) -> Result<Settings> {
 }
 
 /// Carry out a change. Refused when the file no longer matches
-/// `change.revision`. Returns the settings as they now are.
+/// `change.revision`. Returns the settings as they now are. Another write
+/// under way, from this process or another, is waited for a short while
+/// (`config::while_writing`).
 ///
 /// Refused too, with the file untouched, for a key linear-tui has no
 /// setting for (credentials among them), a value of the wrong kind, or a
@@ -42,25 +44,26 @@ pub fn read(path: &Path) -> Result<Settings> {
 pub fn write(path: &Path, change: &Change) -> Result<Settings> {
     let definition =
         definition(&change.key).with_context(|| format!("{} is not a setting", change.key))?;
-    let _writing = config::lock_for_writing()?;
-    let text = config::read_file(path)?;
-    let on_disk = text.as_deref().map_or(0, revision);
-    if on_disk != change.revision {
-        anyhow::bail!("config.toml changed on disk: reopen Settings");
-    }
-    let value = change
-        .value
-        .as_ref()
-        .map(|value| to_toml(&change.key, definition.kind, value))
-        .transpose()?;
-    let original = text.as_deref().unwrap_or_default();
-    let edited = config::edit(original, &change.key.0, value)?;
-    if edited == original {
-        return read(path);
-    }
-    Config::parse(&edited).context("The change would leave config.toml unreadable")?;
-    crate::private_file::write(path, edited.as_bytes())?;
-    read(path)
+    config::while_writing(path, || {
+        let text = config::read_file(path)?;
+        let on_disk = text.as_deref().map_or(0, revision);
+        if on_disk != change.revision {
+            anyhow::bail!("config.toml changed on disk: reopen Settings");
+        }
+        let value = change
+            .value
+            .as_ref()
+            .map(|value| to_toml(&change.key, definition.kind, value))
+            .transpose()?;
+        let original = text.as_deref().unwrap_or_default();
+        let edited = config::edit(original, &change.key.0, value)?;
+        if edited == original {
+            return read(path);
+        }
+        Config::parse(&edited).context("The change would leave config.toml unreadable")?;
+        crate::private_file::write(path, edited.as_bytes())?;
+        read(path)
+    })
 }
 
 /// Gather into `values` every setting under `table`, whose place in the
@@ -270,6 +273,21 @@ mod tests {
         );
     }
 
+    /// Unsetting a key keeps the comment beside its value, as a line of its
+    /// own where the key's line was (`usecase::settings::change`).
+    #[test]
+    fn unsetting_keeps_the_comment_beside_the_value() {
+        let path = scratch("unset-beside");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[ui]\ntheme = \"ocean\" # calm\nsidebar = true\n").unwrap();
+        let revision = read(&path).unwrap().revision;
+        write(&path, &change("ui.theme", None, revision)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\n# calm\nsidebar = true\n"
+        );
+    }
+
     /// Writes from two tasks of one process take turns: a write waits while
     /// another (here, `linear-tui auth`'s kind) holds config.toml, so the
     /// two never interleave their read, check, and write.
@@ -280,7 +298,21 @@ mod tests {
         fs::write(&path, "[ui]\ntheme = \"ocean\"\n").unwrap();
         let revision = read(&path).unwrap().revision;
 
-        let other = config::lock_for_writing().unwrap();
+        let other = {
+            let path = path.clone();
+            let (held, is_held) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                config::while_writing(&path, || {
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok(())
+                })
+                .unwrap();
+            });
+            is_held.recv().unwrap();
+            release
+        };
         let writer = {
             let path = path.clone();
             std::thread::spawn(move || {

@@ -1,5 +1,6 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, plain_words};
+use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ratatui::style::Color;
@@ -473,34 +474,52 @@ impl Config {
         Ok(())
     }
 
-    /// The entry for `workspace` — the repository — or for `cwd` itself,
-    /// the more specific one first.
+    /// The entry that applies to `cwd`, of the repository `workspace`: see
+    /// [`settings::directory_entry`].
     pub fn workspace(&self, workspace: &Path, cwd: &Path) -> Option<&WorkspaceConfig> {
         self.workspace_key(workspace, cwd)
             .and_then(|key| self.workspaces.get(key))
     }
 
     /// The path [`Config::workspace`]'s entry is filed under, as the file
-    /// spells it (`~/dev/storefront`).
+    /// spells it (`~/dev/storefront`). Every path is resolved first, so `~`,
+    /// a symbolic link, or another spelling of one folder is that folder.
     pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
-        let expand = expand_home;
-        let matches = |dir: &Path| {
-            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            self.workspaces.keys().find_map(|key| {
-                let path = expand(key);
-                let path = fs::canonicalize(&path).unwrap_or(path);
-                (path == dir).then_some(key.as_str())
-            })
-        };
-        matches(cwd).or_else(|| matches(workspace))
+        settings::directory_entry(
+            &self.directory_entries(),
+            &resolve(workspace.to_path_buf()),
+            &resolve(cwd.to_path_buf()),
+        )
     }
 
-    /// The key the settings for `workspace` (or `cwd`) are filed under: the
-    /// spelling the file already has for the directory
-    /// ([`Config::workspace_key`]), else `workspace` from `~` when it is
-    /// under the home directory, else `workspace` as an absolute path. The
-    /// Settings screen and `linear-tui config` both file a directory's
-    /// settings here, so neither makes a second entry for one directory.
+    /// The key a change to the folder `folder` names outright is filed
+    /// under ([`settings::named_entry`]): the spelling the file has for that
+    /// folder's own entry, else `folder` from `~` when it is under the home
+    /// directory, else `folder` as an absolute path.
+    pub fn named_key(&self, folder: &Path) -> String {
+        settings::named_entry(&self.directory_entries(), &resolve(folder.to_path_buf()))
+            .map_or_else(|| home_relative(folder), String::from)
+    }
+
+    /// Every `[workspaces."<path>"]` entry, its folder resolved.
+    fn directory_entries(&self) -> Vec<settings::DirectoryEntry<'_>> {
+        self.workspaces
+            .keys()
+            .map(|key| settings::DirectoryEntry {
+                spelled: key,
+                folder: resolve(expand_home(key)),
+            })
+            .collect()
+    }
+
+    /// The key the settings for `cwd`, of the repository `workspace`, are
+    /// filed under: the spelling the file already has for the entry that
+    /// applies ([`Config::workspace_key`]), else `workspace` from `~` when
+    /// it is under the home directory, else `workspace` as an absolute path.
+    /// The Settings screen and `linear-tui config` both file a directory's
+    /// settings here, given the folder and its repository alike, so they
+    /// reach one entry from any subfolder and neither makes a second entry
+    /// for one directory.
     pub fn settings_key(&self, workspace: &Path, cwd: &Path) -> String {
         self.workspace_key(workspace, cwd)
             .map_or_else(|| home_relative(workspace), String::from)
@@ -569,6 +588,12 @@ impl Config {
     }
 }
 
+/// `path` resolved to the real folder when it exists (so `~`, a symbolic
+/// link, or another spelling of one folder is that folder), else as given.
+fn resolve(path: PathBuf) -> PathBuf {
+    fs::canonicalize(&path).unwrap_or(path)
+}
+
 /// `path` as a person writes it: under the home directory, from `~/` as
 /// config.toml spells it (the rest keeps the platform's separators, so
 /// `~/dev\app` on Windows), else as it is.
@@ -615,47 +640,100 @@ pub fn read_file(path: &Path) -> Result<Option<String>> {
 
 /// Held while config.toml is read, checked, and written back, so two tasks
 /// of one process never interleave and one's change never drops the
-/// other's. (Another process is not held off.)
+/// other's. Another process is held off by the lock file (see
+/// [`while_writing`]).
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Hold off every other write of config.toml from this process until the
-/// guard is dropped.
-pub fn lock_for_writing() -> Result<std::sync::MutexGuard<'static, ()>> {
-    WRITING
+/// How long a write of config.toml waits for another process's write to
+/// finish before it gives up. A write takes milliseconds, so a lock held
+/// longer is a process stuck or gone astray, not one about to let go.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run `work`, a read, check, and write back of the config file at `path`,
+/// with every other write of it held off: another task of this process
+/// waits its turn, and another process is kept out by an advisory lock on
+/// `<path>.lock` beside it (created owner-only, and never removed, so two
+/// processes always lock the same file). When `path` is a symbolic link,
+/// the lock is beside the file it points to, the one the write replaces. The lock is never taken on
+/// config.toml itself: on Windows a lock is mandatory and would stop the
+/// file being read or replaced.
+///
+/// A lock another process holds is waited for a short while
+/// ([`LOCK_PATIENCE`]), then the write fails, saying so: it never waits
+/// forever, and `work` never runs without the lock.
+pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _this_process = WRITING
         .lock()
-        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))
+        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))?;
+    // Beside the real file, the one the write replaces: a symbolic link is
+    // followed as `private_file::write` follows it.
+    let real = if path.exists() {
+        fs::canonicalize(path).with_context(|| format!("Failed to resolve {}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
+    let name = real
+        .file_name()
+        .with_context(|| format!("{} has no file name", real.display()))?;
+    let lock_path = real.with_file_name(format!("{}.lock", name.to_string_lossy()));
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    }
+    let file = crate::private_file::open_for_lock(&lock_path)
+        .with_context(|| format!("Failed to open {}", lock_path.display()))?;
+    let mut lock = fd_lock::RwLock::new(file);
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    let _other_processes = loop {
+        match lock.try_write() {
+            Ok(guard) => break guard,
+            Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => {
+                return Err(e).with_context(|| format!("Failed to lock {}", lock_path.display()));
+            }
+            Err(_) if std::time::Instant::now() >= deadline => anyhow::bail!(
+                "config.toml is being changed by another linear-tui ({} has been locked for \
+                 over {}s): nothing was written, try again",
+                lock_path.display(),
+                LOCK_PATIENCE.as_secs()
+            ),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    work()
 }
 
 /// Set or remove each key of `changes` in the config file at `path`, keep
 /// everything else, and write the file back owner-only: it can hold an API
 /// key and a client secret. Refused, with the file untouched, when the
 /// result no longer parses as a config. Changes that leave the text as it
-/// was write nothing, so an absent file stays absent.
+/// was write nothing, so an absent file stays absent. Held off while
+/// another write is under way ([`while_writing`]).
 pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -> Result<()> {
-    let _writing = lock_for_writing()?;
-    let original = read_file(path)?.unwrap_or_default();
-    let mut text = original.clone();
-    for (key, value) in changes {
-        let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
-        text = edit(&text, &key, value.clone())?;
-    }
-    if text == original {
-        return Ok(());
-    }
-    Config::parse(&text).context("The change would leave config.toml unreadable")?;
-    crate::private_file::write(path, text.as_bytes())
+    while_writing(path, || {
+        let original = read_file(path)?.unwrap_or_default();
+        let mut text = original.clone();
+        for (key, value) in changes {
+            let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
+            text = edit(&text, &key, value.clone())?;
+        }
+        if text == original {
+            return Ok(());
+        }
+        Config::parse(&text).context("The change would leave config.toml unreadable")?;
+        crate::private_file::write(path, text.as_bytes())
+    })
 }
 
 /// `text` with one key set or removed, everything else as it was.
 /// Tables on the way to the key are created when missing.
 ///
 /// A replaced value keeps the spacing and the comment that followed the old
-/// one. A key whose way runs through something other than a table is
+/// one. A file whose lines end in CRLF keeps CRLF on every line. A key whose way runs through something other than a table is
 /// refused, and so is replacing a table with a value.
 ///
 /// A removal never deletes a comment. The comment above a removed key moves
 /// to what follows it: the next key of its table, else the end of the
-/// table. A table the removal left empty is removed too, unless a comment
+/// table. So does the comment beside the removed value, as a comment line of
+/// its own at the key's indentation, so it reads where the line was. A table the removal left empty is removed too, unless a comment
 /// belongs to it: above or beside its header, or between its header and the
 /// next one (or the end of the file). That table keeps its empty header.
 pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Result<String> {
@@ -665,7 +743,13 @@ pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Res
         Some(value) => set_key(document.as_table_mut(), tables, name, value)?,
         None => remove_key(&mut document, tables, name)?,
     }
-    Ok(document.to_string())
+    let edited = document.to_string();
+    // `toml_edit` prints every line with LF; a file written with CRLF keeps
+    // CRLF on every line, the comment kept from an unset key's line too.
+    if text.contains("\r\n") {
+        return Ok(edited.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    Ok(edited)
 }
 
 /// Set `name` in the table `tables` leads to, creating the tables.
@@ -714,9 +798,17 @@ fn remove_key(document: &mut toml_edit::DocumentMut, tables: &[String], name: &s
     };
     let above = match table.get(name) {
         None => return Ok(()),
-        Some(toml_edit::Item::Value(_)) => {
+        Some(toml_edit::Item::Value(value)) => {
             let key = table.key(name).context("a key without its name")?;
-            Some(raw_text(key.leaf_decor().prefix())?.to_string()).filter(|text| text.contains('#'))
+            let prefix = raw_text(key.leaf_decor().prefix())?;
+            // The comment beside the value becomes a line of its own, at
+            // the key's indentation: the prefix ends with it.
+            let beside = raw_text(value.decor().suffix())?.trim();
+            if beside.starts_with('#') {
+                Some(format!("{prefix}{beside}\n"))
+            } else {
+                Some(prefix.to_string()).filter(|text| text.contains('#'))
+            }
         }
         Some(_) => anyhow::bail!(
             "`{}` in config.toml is a table, not a value",
@@ -1388,13 +1480,21 @@ mod tests {
         assert_eq!(after.trim(), "");
     }
 
-    /// The lines of `text` that are a comment, trimmed and sorted, so two
-    /// texts can be compared for having lost or gained one.
+    /// The comments of `text`, trimmed and sorted, so two texts can be
+    /// compared for having lost or gained one: a line that is a comment, and
+    /// the comment beside a value (from a `#` after a space; the texts
+    /// compared hold no `#` inside a string).
     fn comment_lines(text: &str) -> Vec<&str> {
         let mut lines: Vec<&str> = text
             .lines()
             .map(str::trim)
-            .filter(|line| line.starts_with('#'))
+            .filter_map(|line| {
+                if line.starts_with('#') {
+                    Some(line)
+                } else {
+                    line.find(" #").map(|at| line[at..].trim())
+                }
+            })
             .collect();
         lines.sort_unstable();
         lines
@@ -1505,6 +1605,80 @@ mod tests {
         assert_eq!(after, "[workspaces]\n# here\n# there\n");
     }
 
+    /// The comment beside a removed value stays where the line was, as a
+    /// comment line of its own at the key's indentation; the comment above
+    /// the key stays above it.
+    #[test]
+    fn unsetting_a_key_keeps_the_comment_beside_it_as_its_own_line() {
+        let before = "[ui]\ntheme = \"light\"   # the look\nsidebar = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\nsidebar = true\n");
+
+        // Above and beside at once, the last key of a table before the next.
+        let before = "[ui]\nsidebar = true\n# above\n  theme = \"light\" # beside\n\n[agent]\ncontrol = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(
+            after,
+            "[ui]\nsidebar = true\n# above\n  # beside\n\n[agent]\ncontrol = true\n"
+        );
+        assert_eq!(comment_lines(&after), comment_lines(before));
+
+        // The last key of the file, whose table then keeps its header.
+        let before = "[ui]\ntheme = \"light\" # beside\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# beside\n");
+        Config::parse(&after).unwrap();
+
+        // Written with dotted keys, beside a value of a dotted table.
+        let before = "[workspaces]\n\"~/a\".team = \"A\" # a's\n\"~/b\".team = \"B\"\n";
+        let path = vec!["workspaces".into(), "~/a".into(), "team".into()];
+        let after = edit(before, &path, None).unwrap();
+        assert_eq!(after, "[workspaces]\n# a's\n\"~/b\".team = \"B\"\n");
+    }
+
+    /// In a file whose lines end in CRLF, every line still ends in CRLF
+    /// after an edit, the comment kept from beside an unset value too.
+    #[test]
+    fn a_kept_comment_ends_its_line_as_the_file_does() {
+        let before = "[ui]\r\ntheme = \"light\" # beside\r\nsidebar = true\r\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\r\n# beside\r\nsidebar = true\r\n");
+        let after = edit(before, &key("ui.sidebar"), Some(false.into())).unwrap();
+        assert_eq!(after, before.replace("true", "false"));
+    }
+
+    /// The nearest entry applies whole: from `app/docs/x`, with entries for
+    /// `app` (a team) and `app/docs` (no team), `app/docs` applies and there
+    /// is no team. Nothing is taken from the entry further up.
+    #[test]
+    fn the_nearest_entry_applies_whole_and_nothing_is_inherited() {
+        let root = std::env::temp_dir().join(format!("linear-tui-whole-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let docs = app.join("docs");
+        let here = docs.join("x");
+        fs::create_dir_all(&here).unwrap();
+        let (app, docs, here) = (
+            fs::canonicalize(&app).unwrap(),
+            fs::canonicalize(&docs).unwrap(),
+            fs::canonicalize(&here).unwrap(),
+        );
+        // Literal strings, so a Windows path's backslashes stay as written.
+        let config = Config::parse(&format!(
+            "[workspaces.'{}']\nteam = \"WEB\"\n\n[workspaces.'{}']\nhandoff = \"run\"\n",
+            app.display(),
+            docs.display()
+        ))
+        .unwrap();
+        let entry = config.workspace(&app, &here).unwrap();
+        assert_eq!(entry.handoff.as_deref(), Some("run"));
+        assert_eq!(entry.team, None, "the team is not inherited from app");
+        assert_eq!(
+            config.workspace_key(&app, &here),
+            Some(docs.display().to_string().as_str())
+        );
+    }
+
     /// A directory is filed under the spelling the file already has for it,
     /// however it is named: from `~` or as an absolute path.
     #[test]
@@ -1587,7 +1761,7 @@ mod tests {
             std::env::temp_dir().join(format!("linear-tui-config-turns-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
-        let other = lock_for_writing().unwrap();
+        let other = held_here(&path);
         let writer = {
             let path = path.clone();
             std::thread::spawn(move || {
@@ -1602,6 +1776,121 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "[auth]\napi_key = \"k\"\n"
+        );
+    }
+
+    /// Hold config.toml at `path` for writing from another task of this
+    /// process, until the returned sender is dropped. Returns once it is
+    /// held.
+    fn held_here(path: &Path) -> std::sync::mpsc::Sender<()> {
+        let path = path.to_path_buf();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            while_writing(&path, || {
+                held.send(()).unwrap();
+                let _ = released.recv();
+                Ok(())
+            })
+            .unwrap();
+        });
+        is_held.recv().unwrap();
+        release
+    }
+
+    /// A config file path in a fresh temporary directory, holding `text`.
+    fn config_in(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Hold config.toml's lock file as another process would, through a
+    /// handle of its own, until something is sent on the returned channel
+    /// (or it is dropped). Returns once the lock is held.
+    fn held_elsewhere(path: &Path) -> std::sync::mpsc::Sender<()> {
+        let lock_path = path.with_file_name("config.toml.lock");
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let file = crate::private_file::open_for_lock(&lock_path).unwrap();
+            let mut lock = fd_lock::RwLock::new(file);
+            let _guard = lock.write().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_held.recv().unwrap();
+        release
+    }
+
+    /// While another process holds config.toml, a write waits only a short
+    /// while, then fails saying so and leaves the file as it was: it never
+    /// waits forever, and never writes without the lock.
+    #[test]
+    fn a_write_while_another_process_holds_the_file_fails_and_writes_nothing() {
+        let before = "[ui]\ntheme = \"ocean\"\n";
+        let path = config_in("held", before);
+        let _other = held_elsewhere(&path);
+        let started = std::time::Instant::now();
+        let error = edit_file(&path, &[(&["ui", "theme"], Some("light".into()))]).unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "it waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("another linear-tui"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// Through a symbolic link, the lock is taken beside the real file,
+    /// the one the write replaces, so a program writing the real file by
+    /// its own path takes turns with it.
+    #[cfg(unix)]
+    #[test]
+    fn through_a_symbolic_link_the_lock_is_beside_the_real_file() {
+        let real = config_in("link-real", "[ui]\ntheme = \"ocean\"\n");
+        let link_dir =
+            std::env::temp_dir().join(format!("linear-tui-config-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&link_dir);
+        fs::create_dir_all(&link_dir).unwrap();
+        let link = link_dir.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        edit_file(&link, &[(&["ui", "theme"], Some("light".into()))]).unwrap();
+        assert!(real.with_file_name("config.toml.lock").exists());
+        assert!(!link_dir.join("config.toml.lock").exists());
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            "[ui]\ntheme = \"light\"\n"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    /// A lock another process lets go of soon is waited for, and the write
+    /// then lands.
+    #[test]
+    fn a_write_waits_briefly_for_another_process_to_finish() {
+        let path = config_in("released", "[ui]\ntheme = \"ocean\"\n");
+        let other = held_elsewhere(&path);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            other.send(()).unwrap();
+        });
+        edit_file(&path, &[(&["ui", "theme"], Some("light".into()))]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"light\"\n"
         );
     }
 
