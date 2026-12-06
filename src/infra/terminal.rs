@@ -414,6 +414,81 @@ mod tests {
             .expect("the colour query did not return within 5 s")
     }
 
+    /// Play the terminal on `theirs`: take the whole query, then write each
+    /// of `pieces` in turn.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn answering(mut theirs: std::fs::File, pieces: &'static [&'static [u8]]) {
+        use std::io::{Read as _, Write as _};
+        std::thread::spawn(move || {
+            let mut query = vec![0; COLOUR_QUERY.len()];
+            theirs.read_exact(&mut query).unwrap();
+            assert_eq!(query, COLOUR_QUERY);
+            for piece in pieces {
+                theirs.write_all(piece).unwrap();
+                theirs.flush().unwrap();
+            }
+            // Kept open until the asker is done with it.
+            let _ = theirs.read(&mut [0; 1]);
+        });
+    }
+
+    /// Answers that come in one write give both colours.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[test]
+    fn answers_in_one_write_give_both_colours() {
+        let (ours, theirs) = terminal_pair();
+        answering(
+            theirs,
+            &[b"\x1b]10;rgb:ffff/0000/0000\x07\x1b]11;rgb:00/00/ff\x1b\\\x1b[?62c"],
+        );
+        let (colours, _) = asked(ours, std::time::Duration::from_secs(3));
+        assert_eq!(
+            colours,
+            OuterColours {
+                fg: Some((255, 0, 0)),
+                bg: Some((0, 0, 255)),
+            }
+        );
+    }
+
+    /// Answers that come in pieces, cut inside an answer and inside DA1's,
+    /// are put together before they are read. (The pieces are separate
+    /// writes, but whether reads take them apart is the terminal driver's,
+    /// and nothing a test can see says so: it may well read them as one.)
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[test]
+    fn answers_in_pieces_are_put_together() {
+        let (ours, theirs) = terminal_pair();
+        answering(
+            theirs,
+            &[
+                b"\x1b]10;rgb:ff",
+                b"/ff/ff\x07\x1b]11;rgb:0/0/0\x07\x1b[",
+                b"?1;2c",
+            ],
+        );
+        let (colours, _) = asked(ours, std::time::Duration::from_secs(3));
+        assert_eq!(
+            colours,
+            OuterColours {
+                fg: Some((255, 255, 255)),
+                bg: Some((0, 0, 0)),
+            }
+        );
+    }
+
+    /// A terminal that answers DA1 alone gives no colours, at once.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[test]
+    fn a_terminal_that_answers_da1_alone_gives_no_colours_at_once() {
+        let (ours, theirs) = terminal_pair();
+        answering(theirs, &[b"\x1b[?62;22c"]);
+        let limit = std::time::Duration::from_secs(3);
+        let (colours, took) = asked(ours, limit);
+        assert_eq!(colours, OuterColours::default());
+        assert!(took < limit, "{took:?}");
+    }
+
     /// A terminal that answers nothing gives no colours, at the deadline.
     #[cfg(all(unix, feature = "agent-terminal"))]
     #[test]
