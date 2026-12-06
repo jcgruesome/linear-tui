@@ -152,10 +152,11 @@ pub fn jump(
     })
 }
 
-/// Whether the agent tracks the mouse in a mode that reports the wheel: not
-/// X10's mode 9 alone, which reports only presses of the three buttons.
+/// Whether the agent tracks the mouse in a mode that reports the wheel (not
+/// X10's mode 9 alone, which reports only presses of the three buttons), in
+/// a form the pane can place exactly (not in pixels, mode 1016).
 fn hears_the_wheel(modes: PaneModes) -> bool {
-    modes.mouse_tracking && !modes.mouse_x10_only
+    modes.mouse_tracking && !modes.mouse_x10_only && !modes.mouse_pixels
 }
 
 /// How many rows a turn of the wheel scrolls.
@@ -194,7 +195,9 @@ pub enum Scrolled {
 /// The wheel goes to an agent that tracks the mouse, on either screen: the
 /// agent scrolls itself. One that tracks it only in X10's mode 9 hears
 /// presses of the three buttons and never the wheel, so for the wheel it
-/// tracks nothing. Otherwise the wheel scrolls the pane's scrollback by
+/// tracks nothing; so does one that asks for the mouse in pixels (mode
+/// 1016), since the pane knows cells, not the pixels of the person's
+/// terminal, and would tell it a made-up place. Otherwise the wheel scrolls the pane's scrollback by
 /// three rows ([`WHEEL_ROWS`]). The alternate screen, where a full-screen
 /// program draws, has no scrollback: the wheel there does nothing unless the
 /// agent tracks the mouse, and a page key does nothing. A page key scrolls
@@ -1618,6 +1621,20 @@ mod tests {
             alternate_screen: alternate,
             ..PaneModes::default()
         }
+    }
+
+    /// An agent that asks for the mouse in pixels (mode 1016) is not sent the
+    /// wheel, as the pane does not know its pixels: the scrollback scrolls.
+    #[test]
+    fn an_agent_that_asks_for_the_mouse_in_pixels_is_not_sent_the_wheel() {
+        let pixels = PaneModes {
+            mouse_pixels: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: false }, pixels, false, 30),
+            Scrolled::Scrollback(3)
+        );
     }
 
     /// An agent that tracks the mouse only in X10's mode 9 hears no wheel,

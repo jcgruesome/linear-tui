@@ -127,6 +127,7 @@ fn modes(term: &Terminal) -> Result<PaneModes> {
             && !term.mode(Mode::NORMAL_MOUSE)?
             && !term.mode(Mode::BUTTON_MOUSE)?
             && !term.mode(Mode::ANY_MOUSE)?,
+        mouse_pixels: term.mode(Mode::SGR_PIXELS_MOUSE)?,
         alternate_screen: term.active_screen()? == Screen::Alternate,
     })
 }
@@ -2267,6 +2268,28 @@ mod tests {
         until(&mut pane, "x", |_, text| text.contains('x')).await;
         assert!(!pane.newest.contains("^["), "{}", pane.newest);
         assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// The wheel over an agent that asks for the mouse in pixels (mode 1016)
+    /// scrolls its scrollback and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_over_an_agent_that_wants_pixels_scrolls_the_scrollback() {
+        let (host, mut pane) = printed_200(
+            "psb-z",
+            "printf '\\033[?1000h\\033[?1016h'; seq 1 200; cat -v",
+        )
+        .await;
+        until(&mut pane, "pixels asked for", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_pixels)
+        })
+        .await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
     }
 
     /// The wheel over an agent that tracks the mouse only in X10's mode 9,

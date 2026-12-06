@@ -66,6 +66,8 @@ pub struct PaneModes {
     /// Mode 9 is the only tracking mode on: X10's, which reports presses of
     /// the three buttons and never the wheel.
     pub mouse_x10_only: bool,
+    /// Mode 1016: the agent asks for the mouse's place in pixels.
+    pub mouse_pixels: bool,
     /// The alternate screen is the active one: it has no scrollback.
     pub alternate_screen: bool,
 }
