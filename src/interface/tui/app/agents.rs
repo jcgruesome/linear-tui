@@ -21,7 +21,10 @@ impl App {
     /// any case) takes it at once, so its row and the pane say the same
     /// thing without waiting for the watcher. The watcher's next answer
     /// replaces the whole list as ever. A host the watcher has not listed is
-    /// not added: the watcher alone says which hosts exist, and whose.
+    /// not added: the watcher alone says which hosts exist, and whose. An
+    /// answer the watcher read before the pane heard this state, landing
+    /// after it, puts the older state back on the row until its next answer
+    /// (at most 10 seconds): left so, since the pane does not repeat a state.
     pub(super) fn follow_pane_status(&mut self, identifier: &str, status: AgentStatus) {
         let mut changed = false;
         for host in self
