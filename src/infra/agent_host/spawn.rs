@@ -5,10 +5,12 @@
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::task::JoinSet;
 
 use super::EMULATOR;
 use super::client;
@@ -47,32 +49,50 @@ pub async fn list() -> Result<Vec<Hosted>> {
 }
 
 /// [`list`], in the state directory `state_dir`, giving each host `limit`
-/// to answer.
+/// to answer. Every host is asked at once, so the whole takes at most about
+/// `limit`, however many hosts are slow; they are listed in order of
+/// identifier.
 pub(super) async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hosted>> {
-    let agents = Agents::open(state_dir)?;
-    let mut found = Vec::new();
-    for identifier in agents.sockets()? {
-        let socket = agents.socket(&identifier)?;
-        let error = match client::ask(&socket, limit).await {
-            Ok(hello) => {
-                found.push(hosted(identifier, hello));
-                continue;
-            }
-            Err(error) => error,
-        };
-        // A dead host's socket: cleared, as nobody holds its lock.
-        if agents.clear_if_dead(&identifier)? {
-            continue;
-        }
-        // A host is starting: its lock is taken, its socket not yet bound
-        // (or still the dead one's).
-        if refused(&error) {
-            continue;
-        }
-        tracing::warn!("the host of {identifier} holds its lock but cannot be asked: {error:#}");
-        found.push(unknown(identifier));
+    let agents = Arc::new(Agents::open(state_dir)?);
+    let mut identifiers = agents.sockets()?;
+    identifiers.sort();
+    // Dropped on an early return, which aborts the asks still running.
+    let mut asks = JoinSet::new();
+    for (index, identifier) in identifiers.into_iter().enumerate() {
+        let agents = Arc::clone(&agents);
+        asks.spawn(async move { (index, look(&agents, identifier, limit).await) });
     }
-    Ok(found)
+    let mut found = Vec::new();
+    while let Some(joined) = asks.join_next().await {
+        let (index, looked) = joined.context("asking a host")?;
+        if let Some(hosted) = looked? {
+            found.push((index, hosted));
+        }
+    }
+    found.sort_by_key(|(index, _)| *index);
+    Ok(found.into_iter().map(|(_, hosted)| hosted).collect())
+}
+
+/// What the host of `identifier` says it runs, `Unknown` when it holds its
+/// lock but cannot be asked, or `None` when nobody hosts it (a dead host's
+/// socket is cleared).
+async fn look(agents: &Agents, identifier: String, limit: Duration) -> Result<Option<Hosted>> {
+    let socket = agents.socket(&identifier)?;
+    let error = match client::ask(&socket, limit).await {
+        Ok(hello) => return Ok(Some(hosted(identifier, hello))),
+        Err(error) => error,
+    };
+    // A dead host's socket: cleared, as nobody holds its lock.
+    if agents.clear_if_dead(&identifier)? {
+        return Ok(None);
+    }
+    // A host is starting: its lock is taken, its socket not yet bound (or
+    // still the dead one's).
+    if refused(&error) {
+        return Ok(None);
+    }
+    tracing::warn!("the host of {identifier} holds its lock but cannot be asked: {error:#}");
+    Ok(Some(unknown(identifier)))
 }
 
 /// Start a host for `start` as a process of its own, and return once it
@@ -456,6 +476,29 @@ mod tests {
         let listed = list_in(&state, Duration::from_millis(100)).await.unwrap();
         assert_eq!(listed, [unknown("ENG-1".into())]);
         assert!(socket.exists());
+    }
+
+    /// Hosts are asked all at once: five that never answer take one wait
+    /// together, not five in turn, and are listed in order of identifier.
+    #[tokio::test(flavor = "current_thread")]
+    async fn hosts_are_asked_at_once_and_listed_in_order() {
+        let state = scratch("list-together");
+        let agents = Agents::open(&state).unwrap();
+        let mut held = Vec::new();
+        for identifier in ["ENG-5", "ENG-1", "ABC-3", "ENG-10", "ENG-2"] {
+            let claim = agents.claim(identifier).unwrap().unwrap();
+            let socket = agents.socket(identifier).unwrap();
+            // Bound, never accepted: each ask waits out its limit.
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            held.push((claim, listener));
+        }
+        let limit = Duration::from_millis(400);
+        let started = Instant::now();
+        let listed = list_in(&state, limit).await.unwrap();
+        let took = started.elapsed();
+        assert!(took < limit * 2, "five slow hosts took {took:?}");
+        let identifiers: Vec<&str> = listed.iter().map(|h| h.identifier.as_str()).collect();
+        assert_eq!(identifiers, ["ABC-3", "ENG-1", "ENG-10", "ENG-2", "ENG-5"]);
     }
 
     /// A host that holds its lock but closes the connection without
