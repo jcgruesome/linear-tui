@@ -16,7 +16,7 @@ use crate::core::entity::{Checkout, Inspect, Remote};
 pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
     let inspect = inspect.clone();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    tokio::task::spawn_blocking(move || inspect_with(&inspect, &path))
+    tokio::task::spawn_blocking(move || inspect_with(&inspect, &path, &[]))
         .await
         .context("Looking at the repository stopped")?
 }
@@ -25,8 +25,10 @@ pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
 ///
 /// A folder that is not in a git repository (or does not exist) is
 /// `is_git: false`, and nothing else is asked of git. `git` that cannot be
-/// run at all is an error.
-pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
+/// run at all is an error. `git_env` is set for every git call: nothing in
+/// production, the person's own git configuration shut out in tests.
+pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -> Result<Checkout> {
+    let git = |repository: &Path, args: &[&str]| git(repository, args, git_env);
     let program_found = on_path(&inspect.program, path);
     let repository = &inspect.repository;
     let mut checkout = Checkout {
@@ -112,13 +114,14 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// `git -C <repository> <args>`, its output captured. Failing to run git
-/// at all is an error; git answering with a failure is not.
-fn git(repository: &Path, args: &[&str]) -> Result<Output> {
+/// `git -C <repository> <args>`, `env` set, its output captured. Failing to
+/// run git at all is an error; git answering with a failure is not.
+fn git(repository: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Output> {
     Command::new("git")
         .arg("-C")
         .arg(repository)
         .args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .context("Failed to run git")
@@ -153,6 +156,17 @@ mod tests {
     use crate::core::entity::IssueId;
     use std::fs;
 
+    /// Every git call of a test, the lab's and `inspect_with`'s alike, shuts
+    /// out the person's own git configuration.
+    const GIT_ENV: &[(&str, &str)] = &[
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "Test"),
+        ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+        ("GIT_COMMITTER_NAME", "Test"),
+        ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ];
+
     /// A scratch folder for one test, with a bare remote `remote.git` (its
     /// default branch `main`, one commit) and a clone of it, `repo`.
     struct Lab {
@@ -185,12 +199,7 @@ mod tests {
             let output = Command::new("git")
                 .args(args)
                 .current_dir(&self.dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .envs(GIT_ENV.iter().copied())
                 .output()
                 .unwrap();
             assert!(
@@ -207,7 +216,7 @@ mod tests {
                 branch: branch.to_string(),
                 program: "claude".to_string(),
             };
-            inspect_with(&inspect, OsStr::new(&self.dir.join("bin"))).unwrap()
+            inspect_with(&inspect, OsStr::new(&self.dir.join("bin")), GIT_ENV).unwrap()
         }
     }
 
