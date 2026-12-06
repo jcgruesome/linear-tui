@@ -4,9 +4,6 @@
 //! Pure description: the choices the settings offer, as values the core can
 //! judge. Reading them from config.toml belongs to the outer layers.
 
-// Until the hand-off use case reads these (plan task 7), only tests do.
-#![allow(dead_code, reason = "read by agent::hand_off once it judges them")]
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -192,12 +189,17 @@ pub struct Inspect {
     pub program: String,
 }
 
-/// What was found when a repository was looked at, for the issue and the
-/// repository the [`Inspect`] named.
+/// What was found when a repository was looked at, for the issue, the
+/// repository, the branch and the program the [`Inspect`] named, which it
+/// repeats so an answer to another question is told apart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checkout {
     pub issue_id: IssueId,
     pub repository: PathBuf,
+    /// The branch looked up, as the [`Inspect`] named it.
+    pub branch: String,
+    /// The program looked for, as the [`Inspect`] named it.
+    pub program: String,
     pub is_git: bool,
     /// The repository's worktrees, its own left out, each resolved.
     pub worktrees: Vec<PathBuf>,
@@ -256,13 +258,30 @@ pub fn slug(branch: &str) -> String {
 /// Where the worktree named `slug` is made: `worktree_dir` with `{repo}`
 /// replaced by the repository's folder name, taken from `repository` when
 /// it is relative, then `slug`.
+///
+/// Each `..` that leads a relative `worktree_dir` steps out of
+/// `repository` in the path itself, so `../{repo}-worktrees` beside
+/// `/r/acme-app` is `/r/acme-app-worktrees/<slug>`. That is only right
+/// because `repository` is canonical (the settings resolve it), so none of
+/// its folders is a link; a `..` later in `worktree_dir`, after a folder of
+/// the user's that may be a link, is kept as written.
 pub fn worktree_path(repository: &Path, worktree_dir: &Path, slug: &str) -> PathBuf {
+    use std::path::Component;
     let name = repository
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let dir = PathBuf::from(worktree_dir.to_string_lossy().replace("{repo}", &name));
-    repository.join(dir).join(slug)
+    if dir.is_absolute() {
+        return dir.join(slug);
+    }
+    let mut base = repository.to_path_buf();
+    let mut rest = dir.components().peekable();
+    while rest.peek() == Some(&Component::ParentDir) && base.parent().is_some() {
+        base.pop();
+        rest.next();
+    }
+    base.join(rest.collect::<PathBuf>()).join(slug)
 }
 
 /// Whether `path` is a worktree of the issue `identifier`: whether it
@@ -400,10 +419,23 @@ mod tests {
         );
         assert_eq!(
             path,
-            Path::new("/r/acme-app")
-                .join("../acme-app-worktrees")
+            Path::new("/r")
+                .join("acme-app-worktrees")
                 .join("eng-42-fix")
         );
+    }
+
+    /// Only the `..` that lead the folder step out of the repository; one
+    /// after a folder of the user's is kept, as that folder may be a link.
+    #[test]
+    fn only_a_leading_dot_dot_steps_out_of_the_repository() {
+        let path = worktree_path(Path::new("/r/acme-app"), Path::new("../../w/x/../y"), "s");
+        assert_eq!(path, Path::new("/w/x/../y/s"));
+        let inside = worktree_path(Path::new("/r/acme-app"), Path::new(".worktrees"), "s");
+        assert_eq!(inside, Path::new("/r/acme-app/.worktrees/s"));
+        // Past the root nothing is taken away: `/..` is `/` to the system.
+        let past_the_root = worktree_path(Path::new("/r"), Path::new("../../w"), "s");
+        assert_eq!(past_the_root, Path::new("/").join("../w").join("s"));
     }
 
     #[test]

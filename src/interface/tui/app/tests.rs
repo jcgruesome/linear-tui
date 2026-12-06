@@ -1799,7 +1799,8 @@ fn the_directorys_own_settings_win_over_the_general_ones() {
     app.apply_config(&config);
 
     assert_eq!(app.default_team.as_deref(), Some("OPS"));
-    assert_eq!(app.handoff.as_deref(), Some("run-here"));
+    let settings = app.handoff_settings.as_ref().unwrap();
+    assert_eq!(settings.handoff.as_deref(), Some("run-here"));
     assert_eq!(app.agents_command.as_deref(), Some("list-here"));
     assert_eq!(app.show.as_deref(), Some("dock"));
 }
@@ -1841,10 +1842,11 @@ fn a_directorys_agent_and_profile_are_taken() {
     .unwrap();
     app.apply_config(&config);
 
-    assert_eq!(app.harness.as_deref(), Some("codex"));
-    assert_eq!(app.harness_command.as_deref(), Some("mine -x"));
+    let settings = app.handoff_settings.clone().unwrap();
+    assert_eq!(settings.here_harness.as_deref(), Some("codex"));
+    assert_eq!(app.harness_command(), Some("mine -x"));
     assert_eq!(
-        app.harness_profile.map(|p| p.path),
+        settings.here_profile.map(|p| p.path),
         Some(std::path::PathBuf::from("/here"))
     );
 }

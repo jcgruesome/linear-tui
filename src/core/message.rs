@@ -94,8 +94,11 @@ pub enum Message {
         issue_id: IssueId,
         comment: Box<Comment>,
     },
-    /// The hand-off command ran: an agent is starting on the issue.
+    /// The hand-off command ran, or the agent's host started: an agent is
+    /// starting on the issue.
     HandedOff(Box<Launch>),
+    /// A repository was looked at before a hand-off.
+    Inspected(Box<Checkout>),
     /// The host started an agent.
     HostStarted(Box<HostStart>),
     /// The host stopped the agent on this issue.
@@ -171,6 +174,7 @@ pub fn failure(request: &Request) -> &'static str {
         Request::Notes(notes::Request::Deliver(_))
         | Request::Agent(agent::Request::Focus { .. }) => "Failed to reach herdr",
         Request::Agent(agent::Request::Launch(_)) => "Failed to hand off",
+        Request::Agent(agent::Request::Inspect(_)) => "Failed to look at the repository",
         Request::Agent(agent::Request::Show(_)) => "Failed to show the agent",
         Request::Agent(agent::Request::StartHost(_)) => "Failed to start the agent",
         Request::Agent(agent::Request::StopHost { .. }) => "Failed to stop the agent",

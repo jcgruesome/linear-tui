@@ -84,8 +84,10 @@ impl App {
         self.run(outcome);
     }
 
-    /// `g h`: hand the focused issue off to a coding agent, with the
-    /// configured command. One at a time: a second waits for the first.
+    /// `g h`: hand the focused issue off to a coding agent. One at a time:
+    /// a second waits for the first. In linear-tui's own terminal the
+    /// repository is looked at first, and the hand-off goes on when what was
+    /// found comes back ([`App::inspected`]).
     pub fn hand_off(&mut self) {
         let Some(issue) = self.focused_issue() else {
             return;
@@ -100,36 +102,91 @@ impl App {
             self.set_status(format!("A hand-off of {under_way} is under way"));
             return;
         }
+        let Some(asked) = self.judge_hand_off(&id, None) else {
+            return;
+        };
+        // The team's states are wanted when the agent has started. Asked
+        // for first, so they usually arrive before it has.
+        if let Some(team_id) = team_id {
+            self.ensure_team_context(team_id);
+        }
+        self.request(asked);
+    }
+
+    /// What was found when the repository of the hand-off under way was
+    /// looked at: the hand-off goes on with it. An answer about any other
+    /// issue is ignored.
+    pub fn inspected(&mut self, checkout: &crate::core::entity::Checkout) {
+        if self.handing_off.as_ref() != Some(&checkout.issue_id) {
+            return;
+        }
+        let id = checkout.issue_id.clone();
+        if let Some(asked) = self.judge_hand_off(&id, Some(checkout)) {
+            self.request(asked);
+        }
+    }
+
+    /// What the hand-off of `id` asks for, with what was found of its
+    /// repository if anything: the hand-off is then under way, and the
+    /// status says what it does. A refusal ends it, and says why.
+    fn judge_hand_off(
+        &mut self,
+        id: &IssueId,
+        looked: Option<&crate::core::entity::Checkout>,
+    ) -> Option<usecase::agent::Request> {
+        let Some(settings) = self.handoff_settings.as_ref() else {
+            self.handing_off = None;
+            self.set_status("Where linear-tui runs is not known yet");
+            return None;
+        };
         let outcome = usecase::agent::hand_off(
             &self.store,
             &self.agents,
             &self.notes,
-            &id,
-            self.handoff.as_deref(),
-            &usecase::agent::Chosen {
-                harness: self.harness.as_deref(),
-                command: self.harness_command.as_deref(),
-                profile: self.harness_profile.as_ref(),
-            },
+            id,
+            settings,
+            self.panes,
+            looked,
         );
-        let launch = match outcome {
-            Ok(launch) => launch,
-            Err(refusal) => return self.set_status(refusal.to_string()),
+        let status = match &outcome {
+            Ok(usecase::agent::Request::Inspect(inspect)) => {
+                format!("Looking at {}…", inspect.repository.display())
+            }
+            Ok(usecase::agent::Request::Launch(launch)) => {
+                format!("Handing {} off…", launch.identifier)
+            }
+            Ok(other) => unreachable!("a hand-off asks for nothing else: {other:?}"),
+            Err(refusal) => {
+                self.handing_off = None;
+                self.set_status(refusal.to_string());
+                return None;
+            }
         };
-        // The team's states are wanted when the command answers. Asked for
-        // first, so they usually arrive before it does.
-        if let Some(team_id) = team_id {
-            self.ensure_team_context(team_id);
-        }
-        self.request(launch);
-        self.handing_off = Some(id);
-        self.set_status(format!("Handing {identifier} off…"));
+        self.handing_off = Some(id.clone());
+        self.set_status(status);
+        outcome.ok()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings for `terminal = "command"` with the hand-off command
+    /// `command`, and nothing else set.
+    fn command_settings(command: Option<&str>) -> crate::core::entity::HandoffSettings {
+        crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Command,
+            handoff: command.map(String::from),
+            here_harness: None,
+            here_profile: None,
+            harness_command: None,
+            here: "/r/here".into(),
+            teams: Default::default(),
+            general: Default::default(),
+            repositories: Vec::new(),
+        }
+    }
 
     fn app() -> App {
         let mut app = App::new(&Config::default());
@@ -357,7 +414,7 @@ mod tests {
     #[test]
     fn g_h_asks_for_the_teams_states_before_running_the_command() {
         let mut app = app_with_todo_issue(false);
-        app.handoff = Some("run".into());
+        app.handoff_settings = Some(command_settings(Some("run")));
         press(&mut app, "gh");
         let kinds: Vec<&str> = app
             .outbox
@@ -586,7 +643,7 @@ mod tests {
     /// who the user is.
     fn app_with_command() -> App {
         let mut app = app();
-        app.handoff = Some("run".into());
+        app.handoff_settings = Some(command_settings(Some("run")));
         app.store.viewer_id = Some("me".into());
         app
     }
@@ -636,7 +693,7 @@ mod tests {
     #[test]
     fn g_h_without_a_command_says_how_to_set_one() {
         let mut app = app_with_command();
-        app.handoff = None;
+        app.handoff_settings = Some(command_settings(None));
         press(&mut app, "gh");
         assert_eq!(launches(&app), 0);
         assert!(app.handing_off.is_none());
@@ -692,5 +749,151 @@ mod tests {
         );
         press(&mut app, "gh");
         assert_eq!(launches(&app), 1);
+    }
+
+    /// Settings for linear-tui's own terminal: Claude Code, in `/r/acme-app`
+    /// for ENG, with no worktree.
+    fn embedded_settings() -> crate::core::entity::HandoffSettings {
+        crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Embedded,
+            teams: [("ENG".to_string(), vec!["/r/acme-app".into()])]
+                .into_iter()
+                .collect(),
+            general: crate::core::entity::RepoSettings {
+                harness: Some("claude".into()),
+                worktree: Some(crate::core::entity::WorktreeKind::None),
+                ..Default::default()
+            },
+            ..command_settings(None)
+        }
+    }
+
+    /// An app that hands ENG-42 (`i1`) off in linear-tui's own terminal.
+    fn app_embedded() -> App {
+        let mut app = app();
+        app.panes = true;
+        app.store.viewer_id = Some("me".into());
+        app.handoff_settings = Some(embedded_settings());
+        app
+    }
+
+    /// What looking at `/r/acme-app` for `issue_id` found: a git repository
+    /// with Claude Code on `PATH`; `is_git` as given.
+    fn found(issue_id: &str, is_git: bool) -> crate::core::entity::Checkout {
+        crate::core::entity::Checkout {
+            issue_id: issue_id.into(),
+            repository: "/r/acme-app".into(),
+            branch: String::new(),
+            program: "claude".into(),
+            is_git,
+            worktrees: Vec::new(),
+            remotes: Vec::new(),
+            branch_exists: false,
+            program_found: true,
+        }
+    }
+
+    fn inspects(app: &App) -> usize {
+        app.outbox
+            .requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Agent(crate::core::usecase::agent::Request::Inspect(_))
+                )
+            })
+            .count()
+    }
+
+    /// In linear-tui's own terminal, `g h` first asks to look at the
+    /// repository, and says so; the hand-off is under way.
+    #[test]
+    fn g_h_in_the_embedded_terminal_asks_to_look_first() {
+        let mut app = app_embedded();
+        press(&mut app, "gh");
+        assert_eq!(inspects(&app), 1);
+        assert_eq!(launches(&app), 0);
+        assert!(app.handing_off.is_some());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Looking at /r/acme-app…")
+        );
+    }
+
+    /// What was found hands the issue off in linear-tui's own terminal.
+    #[test]
+    fn what_was_found_hands_the_issue_off() {
+        let mut app = app_embedded();
+        press(&mut app, "gh");
+        app.outbox.requests.clear();
+        app.handle_message(Message::Inspected(Box::new(found("i1", true))));
+        let launch = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                launch.map(|l| &l.starter),
+                Some(crate::core::entity::Starter::Embedded(_))
+            ),
+            "{:?}",
+            app.outbox.requests
+        );
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Handing ENG-42 off…")
+        );
+    }
+
+    /// A refusal once the repository was looked at ends the hand-off, in
+    /// the refusal's words.
+    #[test]
+    fn a_refusal_after_the_look_ends_the_hand_off() {
+        let mut app = app_embedded();
+        press(&mut app, "gh");
+        app.outbox.requests.clear();
+        app.handle_message(Message::Inspected(Box::new(found("i1", false))));
+        assert_eq!(launches(&app), 0);
+        assert!(app.handing_off.is_none());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("/r/acme-app is not a git repository")
+        );
+    }
+
+    /// What was found for another issue than the one being handed off is
+    /// ignored.
+    #[test]
+    fn an_answer_for_another_issue_is_ignored() {
+        let mut app = app_embedded();
+        press(&mut app, "gh");
+        app.outbox.requests.clear();
+        app.handle_message(Message::Inspected(Box::new(found("other", true))));
+        assert!(app.outbox.requests.is_empty());
+        assert!(app.handing_off.is_some());
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some("Looking at /r/acme-app…")
+        );
+    }
+
+    /// A terminal chosen in Settings applies to the next `g h` at once.
+    #[test]
+    fn changing_the_terminal_in_settings_takes_effect_at_once() {
+        let mut app = app_embedded();
+        app.directory = Some(Directory {
+            workspace: "/nowhere/repo".into(),
+            cwd: "/nowhere/repo".into(),
+        });
+        app.apply_config(
+            &Config::parse("[agent]\nterminal = \"command\"\nhandoff = \"run\"\n").unwrap(),
+        );
+        press(&mut app, "gh");
+        assert!(app.outbox.requests.iter().any(|r| matches!(
+            r,
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l))
+                if l.starter == crate::core::entity::Starter::Command("run".into())
+        )));
     }
 }

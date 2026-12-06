@@ -103,6 +103,10 @@ async fn run_request(
             }
             Ok(Message::HandedOff(Box::new(launch.clone())))
         }
+        Request::Agent(agent::Request::Inspect(inspect)) => {
+            let checkout = crate::infra::launch::inspect::inspect(inspect).await?;
+            Ok(Message::Inspected(Box::new(checkout)))
+        }
         Request::Agent(agent::Request::Show(show)) => {
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)

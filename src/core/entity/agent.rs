@@ -186,7 +186,6 @@ pub enum Starter {
     Command(String),
     /// linear-tui's own terminal: a hosted agent running linear-tui's
     /// launcher, which makes the worktree and becomes the agent.
-    #[allow(dead_code, reason = "built by agent::hand_off from plan task 7")]
     Embedded(Box<Embedded>),
 }
 

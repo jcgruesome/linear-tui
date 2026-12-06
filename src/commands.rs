@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::core::entity::{AgentLink, Hosted, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase::settings::Change;
 use crate::core::usecase::{Request, agent};
@@ -21,7 +21,7 @@ use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
 use crate::infra::{dispatch, herdr, settings};
-use crate::interface::cli::{self, ChosenAgent, Host, Linear, USAGE};
+use crate::interface::cli::{self, Host, Linear, USAGE};
 
 /// Run the subcommand `args` names.
 pub async fn run(args: &[String]) -> Result<()> {
@@ -85,12 +85,12 @@ impl Host for Infra {
         snapshot::unix_now()
     }
 
-    fn handoff_command(&self, cwd: &Path) -> Result<Option<String>> {
-        handoff_command_in(&Config::path()?, cwd)
+    fn handoff_settings(&self, cwd: &Path) -> Result<HandoffSettings> {
+        handoff_settings_in(&Config::path()?, cwd)
     }
 
-    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent> {
-        chosen_agent_in(&Config::path()?, cwd)
+    fn panes(&self) -> bool {
+        crate::infra::agent_host::PANES
     }
 
     fn settings(&self) -> Result<Settings> {
@@ -143,26 +143,12 @@ impl Host for Infra {
     }
 }
 
-/// The hand-off command the config file at `config_path` gives `cwd`. A
-/// file that cannot be read or parsed is an error, never "no command": the
-/// file can break between this load and the one in `linear()`.
-fn handoff_command_in(config_path: &Path, cwd: &Path) -> Result<Option<String>> {
+/// What a hand-off judges, as the config file at `config_path` gives it for
+/// `cwd`. A file that cannot be read or parsed is an error, never "nothing
+/// set": the file can break between this load and the one in `linear()`.
+fn handoff_settings_in(config_path: &Path, cwd: &Path) -> Result<HandoffSettings> {
     let config = Config::load_from(config_path)?;
-    Ok(config
-        .handoff_command(&snapshot::workspace_of(cwd), cwd)
-        .map(String::from))
-}
-
-/// The coding agent the config file at `config_path` chooses for `cwd`. A
-/// file that cannot be read or parsed is an error.
-fn chosen_agent_in(config_path: &Path, cwd: &Path) -> Result<ChosenAgent> {
-    let config = Config::load_from(config_path)?;
-    let workspace = snapshot::workspace_of(cwd);
-    Ok((
-        config.harness(&workspace, cwd).map(String::from),
-        config.harness_command().map(String::from),
-        config.harness_profile(&workspace, cwd),
-    ))
+    Ok(config.handoff_settings(&snapshot::workspace_of(cwd), cwd))
 }
 
 /// herdr's agents, inside herdr; none anywhere else.
@@ -450,11 +436,11 @@ mod tests {
     const BROKEN: &str = "[agent\nhandoff = \"run\"\n";
 
     /// A config file that cannot be parsed fails with the load error, not
-    /// with "no hand-off command".
+    /// with "nothing set".
     #[test]
-    fn a_broken_config_fails_the_hand_off_command_with_its_load_error() {
+    fn a_broken_config_fails_the_hand_off_settings_with_its_load_error() {
         let (dir, path) = config_file("handoff-broken", BROKEN);
-        let error = handoff_command_in(&path, &dir).unwrap_err();
+        let error = handoff_settings_in(&path, &dir).unwrap_err();
         assert!(
             format!("{error:#}").contains("Failed to parse config"),
             "{error:#}"
@@ -462,36 +448,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A config file that reads gives its hand-off command.
+    /// A config file that reads gives its hand-off command and agent.
     #[test]
-    fn a_config_that_reads_gives_its_hand_off_command() {
-        let (dir, path) = config_file("handoff-ok", "[agent]\nhandoff = \"run\"\n");
-        assert_eq!(
-            handoff_command_in(&path, &dir).unwrap().as_deref(),
-            Some("run")
+    fn a_config_that_reads_gives_its_hand_off_settings() {
+        let (dir, path) = config_file(
+            "handoff-ok",
+            "[agent]\nhandoff = \"run\"\nharness = \"claude\"\n",
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A config file that cannot be parsed fails the chosen agent with the
-    /// load error.
-    #[test]
-    fn a_broken_config_fails_the_chosen_agent_with_its_load_error() {
-        let (dir, path) = config_file("agent-broken", BROKEN);
-        let error = chosen_agent_in(&path, &dir).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("Failed to parse config"),
-            "{error:#}"
-        );
+        let settings = handoff_settings_in(&path, &dir).unwrap();
+        assert_eq!(settings.handoff.as_deref(), Some("run"));
+        assert_eq!(settings.here_harness.as_deref(), Some("claude"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A config file that cannot be read at all (here, a directory) fails
-    /// the chosen agent too.
+    /// the hand-off settings too.
     #[test]
-    fn an_unreadable_config_fails_the_chosen_agent() {
+    fn an_unreadable_config_fails_the_hand_off_settings() {
         let (dir, _) = config_file("agent-unreadable", "");
-        let error = chosen_agent_in(&dir, &dir).unwrap_err();
+        let error = handoff_settings_in(&dir, &dir).unwrap_err();
         assert!(
             format!("{error:#}").contains("Failed to read config"),
             "{error:#}"

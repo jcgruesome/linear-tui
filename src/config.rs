@@ -676,7 +676,6 @@ impl Config {
     /// directory's own `terminal`, else `[agent]`'s, else the rule: the
     /// hand-off command when one is set for the directory, else linear-tui's
     /// own terminal. A blank value counts as none.
-    #[allow(dead_code, reason = "read by the hand-off once it judges the terminal")]
     pub fn terminal(&self, workspace: &Path, cwd: &Path) -> Terminal {
         let set_here = self
             .workspace(workspace, cwd)
@@ -696,10 +695,6 @@ impl Config {
     /// resolved as [`Config::workspace_key`] resolves them, a path that does
     /// not exist kept as written so a refusal can name it. The values for
     /// `terminal = "command"` are those of the accessors above.
-    #[allow(
-        dead_code,
-        reason = "read by the hand-off once it judges these settings"
-    )]
     pub fn handoff_settings(&self, workspace: &Path, cwd: &Path) -> HandoffSettings {
         HandoffSettings {
             terminal: self.terminal(workspace, cwd),

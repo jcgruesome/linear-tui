@@ -3,8 +3,6 @@
 //! whether the agent's program can be found. Nothing is changed, and
 //! nothing is fetched.
 
-#![allow(dead_code, reason = "run by dispatch once the hand-off asks for it")]
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -34,6 +32,8 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr) -> Result<Checkout> {
     let mut checkout = Checkout {
         issue_id: inspect.issue_id.clone(),
         repository: repository.clone(),
+        branch: inspect.branch.clone(),
+        program: inspect.program.clone(),
         is_git: false,
         worktrees: Vec::new(),
         remotes: Vec::new(),

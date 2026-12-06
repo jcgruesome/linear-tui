@@ -306,11 +306,11 @@ mod tests {
         fn now(&self) -> u64 {
             unreachable!()
         }
-        fn handoff_command(&self, _: &Path) -> Result<Option<String>> {
-            unreachable!()
+        fn handoff_settings(&self, _: &Path) -> Result<crate::core::entity::HandoffSettings> {
+            unreachable!("no hand-off is run here")
         }
-        fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
-            unreachable!()
+        fn panes(&self) -> bool {
+            unreachable!("no hand-off is run here")
         }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!()

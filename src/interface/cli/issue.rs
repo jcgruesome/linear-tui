@@ -6,12 +6,14 @@ use serde_json::{Value, json};
 
 use super::args::{Args, text_or_stdin};
 use super::resolve;
-use super::{ChosenAgent, Host, Linear};
+use super::{Host, Linear};
 use crate::core::entity::{
     AgentLink, IssueId, ProjectId, User, UserId, WorkflowState, is_identifier,
 };
+use crate::core::entity::{
+    Checkout, HandoffSettings, Notes, Organization, Starter, Subject, Terminal,
+};
 use crate::core::entity::{Comment, Issue, IssueFilter, Milestone, Page, Preset, Priority};
-use crate::core::entity::{Notes, Subject};
 use crate::core::message::Message;
 use crate::core::store::IssueSource;
 use crate::core::store::Store;
@@ -33,9 +35,12 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         "status" => status(&linear, rest).await?,
         "handoff" => {
             let cwd = std::env::current_dir()?;
-            let command = host.handoff_command(&cwd)?;
-            let chosen = host.chosen_agent(&cwd)?;
-            handoff(&linear, rest, command, chosen, host.agents().await?).await?
+            let way = HandoffWay {
+                settings: host.handoff_settings(&cwd)?,
+                panes: host.panes(),
+                organization: host.acting_organization(),
+            };
+            handoff(&linear, rest, way, host.agents().await?).await?
         }
         other => bail!("unknown command: issue {other}"),
     };
@@ -722,23 +727,47 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
 
 const HANDOFF_USAGE: &str = "linear-tui issue handoff <ID> [--note <text>]";
 
-/// `issue handoff`: start a coding agent on an issue with the command
-/// configured for this directory, then assign the issue to me and start it.
-/// A `--note` stands in for the notes a person writes in the TUI.
+/// What `issue handoff` starts its agent with: the settings for the
+/// directory it runs in, whether this build has linear-tui's own terminal,
+/// and the workspace it acts in.
+struct HandoffWay {
+    settings: HandoffSettings,
+    panes: bool,
+    organization: Option<Organization>,
+}
+
+/// What `issue handoff` adds when the agent runs in linear-tui's own
+/// terminal, where nothing is on the person's screen yet.
+const EMBEDDED_LINE: &str = "The agent runs in linear-tui's own terminal: linear-tui agent list shows it, and g w in linear-tui opens it.";
+
+/// `issue handoff`: start a coding agent on an issue, with the hand-off
+/// command configured for this directory or in linear-tui's own terminal
+/// (after looking at the repository), then assign the issue to me and start
+/// it. A `--note` stands in for the notes a person writes in the TUI.
 ///
 /// Covers: agent::hand_off, agent::handed_off
 async fn handoff(
     linear: &impl Linear,
     args: &[String],
-    command: Option<String>,
-    (harness, harness_command, harness_profile): ChosenAgent,
+    way: HandoffWay,
     agents: Vec<AgentLink>,
 ) -> Result<String> {
     let args = Args::parse(args, &["json"], &["note"])?;
     let [key] = args.positionals::<1>(HANDOFF_USAGE)?;
     let note = args.value("note").map(text_or_stdin).transpose()?;
+    let HandoffWay {
+        settings,
+        panes,
+        organization,
+    } = way;
     // Asked before Linear is, so a missing setting costs no round trip.
-    let command = command.ok_or(usecase::Refusal::NoHandoffCommand)?;
+    match settings.terminal {
+        Terminal::Command if settings.handoff.is_none() => {
+            return Err(usecase::Refusal::NoHandoffCommand.into());
+        }
+        Terminal::Embedded if !panes => return Err(usecase::Refusal::NoEmbeddedTerminal.into()),
+        _ => {}
+    }
     let issue = fetch(linear, key).await?;
     let viewer_id = viewer(linear).await?;
     let team_id = issue
@@ -759,6 +788,7 @@ async fn handoff(
     let mut store = Store {
         current_issue: Some(issue.clone()),
         viewer_id: Some(viewer_id),
+        organization,
         ..Store::default()
     };
     usecase::team::context_arrived(&mut store, team_id, states, members);
@@ -770,18 +800,39 @@ async fn handoff(
         };
         usecase::notes::add(&mut notes, Some(about), &note);
     }
-    let request = usecase::agent::hand_off(
-        &store,
-        &agents,
-        &notes,
-        &issue.id,
-        Some(&command),
-        &usecase::agent::Chosen {
-            harness: harness.as_deref(),
-            command: harness_command.as_deref(),
-            profile: harness_profile.as_ref(),
-        },
-    )?;
+    // Looked at once at most: nothing changes the settings in between.
+    let mut looked: Option<Checkout> = None;
+    let request = loop {
+        let request = usecase::agent::hand_off(
+            &store,
+            &agents,
+            &notes,
+            &issue.id,
+            &settings,
+            panes,
+            looked.as_ref(),
+        )?;
+        match request {
+            usecase::agent::Request::Inspect(_) if looked.is_none() => {
+                let answer = linear
+                    .run(request)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error}. Linear was not changed."))?;
+                let Message::Inspected(checkout) = answer else {
+                    bail!("unexpected answer to looking at a repository");
+                };
+                looked = Some(*checkout);
+            }
+            usecase::agent::Request::Inspect(_) => {
+                bail!("the hand-off asked to look at the repository twice")
+            }
+            launch => break launch,
+        }
+    };
+    let embedded = matches!(
+        &request,
+        usecase::agent::Request::Launch(launch) if matches!(launch.starter, Starter::Embedded(_))
+    );
     let answer = linear
         .run(request)
         .await
@@ -815,9 +866,14 @@ async fn handoff(
             missed.join(", and ")
         );
     }
+    let mut said = done.summary();
+    if embedded {
+        said.push('\n');
+        said.push_str(EMBEDDED_LINE);
+    }
     Ok(output(
         &args,
-        done.summary(),
+        said,
         json!({
             "issue": issue.identifier,
             "assigned": done.assigned,
@@ -825,6 +881,7 @@ async fn handoff(
             "to": done.to,
             "agent": done.agent,
             "profile": done.profile,
+            "terminal": if embedded { "embedded" } else { "command" },
         }),
     ))
 }
@@ -1120,6 +1177,8 @@ mod tests {
         launch_fails: bool,
         /// Whether Linear refuses to assign an issue.
         assign_fails: bool,
+        /// Whether a repository looked at is found not to be git.
+        not_git: bool,
     }
 
     impl Linear for FakeLinear {
@@ -1188,6 +1247,22 @@ mod tests {
                         .unwrap(),
                     ),
                 },
+                Request::Agent(usecase::agent::Request::Inspect(inspect)) => {
+                    Message::Inspected(Box::new(Checkout {
+                        issue_id: inspect.issue_id,
+                        repository: inspect.repository,
+                        branch: inspect.branch,
+                        program: inspect.program,
+                        is_git: !self.not_git,
+                        worktrees: Vec::new(),
+                        remotes: vec![crate::core::entity::Remote {
+                            name: "origin".into(),
+                            head: Some("main".into()),
+                        }],
+                        branch_exists: false,
+                        program_found: true,
+                    }))
+                }
                 Request::Agent(usecase::agent::Request::Launch(launch)) if !self.launch_fails => {
                     Message::HandedOff(Box::new(launch))
                 }
@@ -1419,6 +1494,124 @@ mod tests {
 
     // --------------------------------------------------------- handoff
 
+    /// How a hand-off with `terminal = "command"` starts: the hand-off
+    /// command `command`, and the agent, its words and its profile folder
+    /// for the directory, in a build with linear-tui's own terminal.
+    fn way(
+        command: Option<&str>,
+        (harness, harness_command, profile): (
+            Option<String>,
+            Option<String>,
+            Option<crate::core::entity::ProfileFolder>,
+        ),
+    ) -> HandoffWay {
+        HandoffWay {
+            settings: HandoffSettings {
+                terminal: Terminal::Command,
+                handoff: command.map(String::from),
+                here_harness: harness,
+                here_profile: profile,
+                harness_command,
+                here: std::path::PathBuf::from("/r/here"),
+                teams: Default::default(),
+                general: Default::default(),
+                repositories: Vec::new(),
+            },
+            panes: true,
+            organization: None,
+        }
+    }
+
+    /// How a hand-off in linear-tui's own terminal starts: Claude Code in
+    /// `/r/here`, with no worktree, when this build has that terminal
+    /// (`panes`).
+    fn embedded_way(panes: bool) -> HandoffWay {
+        let mut way = way(None, Default::default());
+        way.settings.terminal = Terminal::Embedded;
+        way.settings.general = crate::core::entity::RepoSettings {
+            harness: Some("claude".into()),
+            worktree: Some(crate::core::entity::WorktreeKind::None),
+            ..Default::default()
+        };
+        way.panes = panes;
+        way
+    }
+
+    /// In linear-tui's own terminal, the hand-off looks at the repository,
+    /// then starts the agent there, picks the issue up, and says where the
+    /// agent runs.
+    #[tokio::test]
+    async fn handoff_looks_then_starts_the_agent_in_linear_tuis_terminal() {
+        let linear = FakeLinear::default();
+        let out = handoff(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
+            .await
+            .unwrap();
+        assert!(
+            out.ends_with(
+                "\nThe agent runs in linear-tui's own terminal: linear-tui agent list shows it, \
+                 and g w in linear-tui opens it."
+            ),
+            "{out}"
+        );
+        assert!(out.starts_with("WEB-7: handed off to Claude Code"), "{out}");
+        let acts = acts(&linear);
+        assert!(
+            matches!(&acts[0], Request::Agent(usecase::agent::Request::Inspect(i)) if i.program == "claude"),
+            "{acts:?}"
+        );
+        let launch = launched(&linear).unwrap();
+        assert!(matches!(launch.starter, Starter::Embedded(_)), "{launch:?}");
+        let json: Value = serde_json::from_str(
+            &handoff(
+                &FakeLinear::default(),
+                &args(&["web-7", "--json"]),
+                embedded_way(true),
+                Vec::new(),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["terminal"], "embedded");
+    }
+
+    /// A hand-off refused once the repository was looked at starts nothing
+    /// and changes nothing in Linear.
+    #[tokio::test]
+    async fn handoff_refused_after_the_look_sends_nothing_to_linear() {
+        let linear = FakeLinear {
+            not_git: true,
+            ..FakeLinear::default()
+        };
+        let err = handoff(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("is not a git repository"), "{err}");
+        let acts = acts(&linear);
+        assert!(
+            matches!(
+                acts[..],
+                [Request::Agent(usecase::agent::Request::Inspect(_))]
+            ),
+            "{acts:?}"
+        );
+    }
+
+    /// Without linear-tui's own terminal, the hand-off says how to get one,
+    /// before Linear is asked anything.
+    #[tokio::test]
+    async fn handoff_without_the_embedded_terminal_says_no_terminal() {
+        let linear = FakeLinear::default();
+        let err = handoff(&linear, &args(&["web-7"]), embedded_way(false), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            usecase::Refusal::NoEmbeddedTerminal.to_string()
+        );
+        assert!(linear.sent.borrow().is_empty());
+    }
+
     /// The hand-off command, if one was asked for.
     fn launched(linear: &FakeLinear) -> Option<Launch> {
         linear.sent.borrow().iter().find_map(|r| match r {
@@ -1455,8 +1648,7 @@ mod tests {
         let out = handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             Vec::new(),
         )
         .await
@@ -1495,8 +1687,7 @@ mod tests {
         handoff(
             &linear,
             &args(&["web-7", "--note", "start with the coupon"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             Vec::new(),
         )
         .await
@@ -1517,8 +1708,7 @@ mod tests {
         let err = handoff(
             &linear,
             &args(&["web-7"]),
-            None,
-            Default::default(),
+            way(None, Default::default()),
             Vec::new(),
         )
         .await
@@ -1538,8 +1728,7 @@ mod tests {
         handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            chosen,
+            way(Some("run"), chosen),
             Vec::new(),
         )
         .await
@@ -1560,8 +1749,7 @@ mod tests {
         let out = handoff(
             &FakeLinear::default(),
             &args(&["web-7"]),
-            Some("run".into()),
-            chosen(),
+            way(Some("run"), chosen()),
             Vec::new(),
         )
         .await
@@ -1574,8 +1762,7 @@ mod tests {
         let out = handoff(
             &FakeLinear::default(),
             &args(&["web-7", "--json"]),
-            Some("run".into()),
-            chosen(),
+            way(Some("run"), chosen()),
             Vec::new(),
         )
         .await
@@ -1597,8 +1784,7 @@ mod tests {
         let err = handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            chosen,
+            way(Some("run"), chosen),
             Vec::new(),
         )
         .await
@@ -1620,8 +1806,7 @@ mod tests {
         let err = handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             Vec::new(),
         )
         .await
@@ -1644,8 +1829,7 @@ mod tests {
         let err = handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             Vec::new(),
         )
         .await
@@ -1671,8 +1855,7 @@ mod tests {
         let out = handoff(
             &linear,
             &args(&["web-7", "--json"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             Vec::new(),
         )
         .await
@@ -1682,7 +1865,7 @@ mod tests {
             json,
             json!({
                 "issue": "WEB-7", "assigned": true, "from": "Todo", "to": "In Progress",
-                "agent": null, "profile": null
+                "agent": null, "profile": null, "terminal": "command"
             })
         );
     }
@@ -1698,8 +1881,7 @@ mod tests {
         let err = handoff(
             &linear,
             &args(&["web-7"]),
-            Some("run".into()),
-            Default::default(),
+            way(Some("run"), Default::default()),
             agents,
         )
         .await

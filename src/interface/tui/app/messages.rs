@@ -222,6 +222,7 @@ impl App {
                 self.outbox.agents_changed = true;
                 self.set_status(format!("{identifier}: agent stopped"));
             }
+            Message::Inspected(checkout) => self.inspected(&checkout),
             Message::HandedOff(launch) => {
                 self.handing_off = None;
                 self.outbox.agents_changed = true;

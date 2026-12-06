@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{AgentLink, Hosted, Instance, Organization, ProfileFolder, Settings};
+use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase;
 use crate::core::usecase::settings::Change;
@@ -66,10 +66,6 @@ mod tui;
 
 pub use headless::Linear;
 pub use issue::issue_key;
-
-/// The coding agent a hand-off starts, as the settings give it: the agent,
-/// the words of a custom one, and the profile folder.
-pub type ChosenAgent = (Option<String>, Option<String>, Option<ProfileFolder>);
 
 /// What the subcommands need from the world outside linear-tui.
 pub trait Host {
@@ -98,14 +94,13 @@ pub trait Host {
     /// Seconds since the Unix epoch, now.
     fn now(&self) -> u64;
 
-    /// The hand-off command configured for `cwd`, if any. A config file
-    /// that cannot be read is an error, not "no command".
-    fn handoff_command(&self, cwd: &Path) -> Result<Option<String>>;
+    /// Everything a hand-off judges, for linear-tui run in `cwd`. A config
+    /// file that cannot be read is an error, not "nothing set".
+    fn handoff_settings(&self, cwd: &Path) -> Result<HandoffSettings>;
 
-    /// The coding agent chosen for `cwd`, as the hand-off takes it: the
-    /// agent, the words of a custom one, and the profile folder. A config
-    /// file that cannot be read is an error.
-    fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent>;
+    /// Whether this build has linear-tui's own terminal, which an embedded
+    /// hand-off starts its agent in.
+    fn panes(&self) -> bool;
 
     /// The coding agents known to work on issues: herdr's, inside herdr,
     /// and the running agents hosted by linear-tui in the acting workspace.

@@ -240,11 +240,11 @@ mod tests {
         fn now(&self) -> u64 {
             0
         }
-        fn handoff_command(&self, _cwd: &Path) -> Result<Option<String>> {
-            unreachable!("the agent commands run no hand-off")
+        fn handoff_settings(&self, _: &Path) -> Result<crate::core::entity::HandoffSettings> {
+            unreachable!("no hand-off is run here")
         }
-        fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
-            unreachable!()
+        fn panes(&self) -> bool {
+            unreachable!("no hand-off is run here")
         }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!("the agent commands read hosted agents alone")

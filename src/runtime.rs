@@ -321,10 +321,15 @@ impl Runtime {
         };
         let watched = (
             self.app.agents_command.clone(),
-            self.app.harness_command.clone(),
+            self.app.harness_command().map(String::from),
         );
         self.app.apply_config(&config);
-        if (&watched.0, &watched.1) != (&self.app.agents_command, &self.app.harness_command) {
+        if (watched.0.as_deref(), watched.1.as_deref())
+            != (
+                self.app.agents_command.as_deref(),
+                self.app.harness_command(),
+            )
+        {
             self.listed = command_watch(&self.app, &self.origin);
         }
     }
@@ -724,7 +729,7 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
         .then(|| app.agents_command.clone())
         .flatten()
         .map(|command| {
-            let commands = crate::core::entity::commands(app.harness_command.as_deref());
+            let commands = crate::core::entity::commands(app.harness_command());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
 }
@@ -1067,6 +1072,12 @@ mod tests {
             herdr_pane: None,
         };
         let mut app = App::new(&Config::default());
+        // The custom agent's words are read for the directory linear-tui
+        // runs in, as every hand-off setting is.
+        app.directory = Some(crate::interface::tui::app::Directory {
+            workspace: origin.workspace.clone(),
+            cwd: origin.cwd.clone(),
+        });
         app.agents_command = Some(Config::load_from(&path).unwrap().agent.agents.unwrap());
         let client = LinearClient::with_header("unused".into());
         let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
@@ -1078,7 +1089,7 @@ mod tests {
         )
         .unwrap();
         runtime.apply_read_config(true);
-        assert_eq!(runtime.app.harness_command.as_deref(), Some("mine -x"));
+        assert_eq!(runtime.app.harness_command(), Some("mine -x"));
 
         let mut seen = Vec::new();
         for _ in 0..300 {
