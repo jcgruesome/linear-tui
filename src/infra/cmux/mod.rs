@@ -77,7 +77,11 @@ pub async fn start(launch: &Launch) -> Result<Option<String>> {
 /// launcher's words (`<exe> agent launch --keep-open <file> -- <agent
 /// words>`), a word holding `'`, `\` or a control character failing,
 /// naming it; then `new-workspace --name <identifier> --cwd <repository>
-/// --command <text>`, within [`OPEN_LIMIT`]. Every failure until then
+/// --env LINEAR_TUI_STATE_DIR=<state dir> --command <text>`, within
+/// [`OPEN_LIMIT`]. The state directory is always passed, as an argument:
+/// the new terminal does not inherit linear-tui's environment, and its
+/// launcher must find the launch file where it was written. Every failure
+/// until then
 /// removes the launch file, which holds the prompt.
 ///
 /// Once `new-workspace` succeeded the hand-off has started, and nothing
@@ -138,6 +142,11 @@ pub fn start_with(
             launch.identifier.clone(),
             "--cwd".to_string(),
             utf8(&cmux.checkout.repository)?,
+            // The new terminal does not inherit linear-tui's environment:
+            // its launcher must look for the launch file where it was
+            // written, whatever set the state directory.
+            "--env".to_string(),
+            format!("LINEAR_TUI_STATE_DIR={}", utf8(state_dir)?),
             "--command".to_string(),
             text,
         ];
@@ -429,7 +438,8 @@ mod tests {
     }
 
     /// A hand-off opens one workspace named after the issue, in the
-    /// repository, with cmux told to be quiet.
+    /// repository, telling its terminal the state directory the launch file
+    /// is in (always, set or not), with cmux told to be quiet.
     #[test]
     fn a_hand_off_opens_a_workspace_named_after_the_issue() {
         let lab = Lab::new("cmux-open");
@@ -450,6 +460,8 @@ mod tests {
                 "ENG-42".into(),
                 "--cwd".into(),
                 lab.repo().display().to_string(),
+                "--env".into(),
+                format!("LINEAR_TUI_STATE_DIR={}", lab.state().display()),
                 "--command".into(),
                 text,
             ]]

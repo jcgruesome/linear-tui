@@ -291,7 +291,9 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
 - **The hand-off** is the built-in one above, step for step (the look first,
   the same refusals, the launcher making the worktree and running `setup`),
   except where the agent runs: a new cmux workspace named after the issue
-  (`ENG-42`), opened in the repository, runs the launcher. No embedded
+  (`ENG-42`), opened in the repository, runs the launcher; the workspace is
+  told linear-tui's state directory (`LINEAR_TUI_STATE_DIR`, as cmux's
+  `--env`), so the launcher finds its file whatever set it. No embedded
   terminal is needed, so a `cargo install` build without
   `--features agent-terminal` hands off in cmux too. The cmux program
   (`agent.cmux`) is looked for in the same look as the agent's program, and
