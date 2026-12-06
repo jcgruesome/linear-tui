@@ -83,41 +83,94 @@ impl CmuxTree {
             .map_err(|e| format!("cmux printed a tree linear-tui cannot read: {e}"))
     }
 
-    /// The workspaces of the window `window`, by its ref.
-    fn workspaces_in(&self, window: &str) -> std::vec::IntoIter<&Workspace> {
+    /// The windows with a ref linear-tui may hand on, or none; a window
+    /// whose ref is odd is left out.
+    fn windows(&self) -> impl Iterator<Item = (&Window, Option<&str>)> {
         self.windows
             .iter()
-            .filter(|w| w.reference.as_deref() == Some(window))
-            .flat_map(|w| w.workspaces.iter())
+            .filter_map(|w| match w.reference.as_deref() {
+                None => Some((w, None)),
+                Some(r) if is_ref("window", r) => Some((w, Some(r))),
+                Some(_) => None,
+            })
+    }
+
+    /// The workspaces of the window `window`, by its ref; a workspace whose
+    /// ref is odd is left out.
+    fn workspaces_in(&self, window: &str) -> std::vec::IntoIter<&Workspace> {
+        self.windows()
+            .filter(|(_, r)| *r == Some(window))
+            .flat_map(|(w, _)| w.workspaces.iter())
+            .filter(|ws| is_ref("workspace", &ws.reference))
             .collect::<Vec<_>>()
             .into_iter()
     }
 
-    /// Every surface of type `terminal` with a tty, in tree order.
+    /// Every surface of type `terminal` with a tty, in tree order. A
+    /// terminal whose ref or tty is odd (empty, or more than letters,
+    /// digits and `/`), or in a workspace or window whose ref is odd, is
+    /// left out: nothing from the tree reaches another program unchecked.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "read only by the cmux of a Unix system")
     )]
     pub fn terminals(&self) -> Vec<TreeTerminal> {
-        self.windows
-            .iter()
-            .flat_map(|w| w.workspaces.iter().map(move |ws| (w, ws)))
-            .flat_map(|(w, ws)| {
+        self.windows()
+            .flat_map(|(w, window)| {
+                w.workspaces
+                    .iter()
+                    .filter(|ws| is_ref("workspace", &ws.reference))
+                    .map(move |ws| (window, ws))
+            })
+            .flat_map(|(window, ws)| {
                 ws.panes
                     .iter()
                     .flat_map(|p| p.surfaces.iter())
-                    .filter(|s| s.kind == "terminal")
+                    .filter(|s| s.kind == "terminal" && is_surface(&s.reference))
                     .filter_map(move |s| {
-                        s.tty.as_ref().map(|tty| TreeTerminal {
-                            surface: s.reference.clone(),
-                            tty: tty.clone(),
-                            workspace: ws.reference.clone(),
-                            title: ws.title.clone(),
-                            window: w.reference.clone(),
-                        })
+                        s.tty
+                            .as_ref()
+                            .filter(|tty| is_tty(tty))
+                            .map(|tty| TreeTerminal {
+                                surface: s.reference.clone(),
+                                tty: tty.clone(),
+                                workspace: ws.reference.clone(),
+                                title: ws.title.clone(),
+                                window: window.map(String::from),
+                            })
                     })
             })
             .collect()
+    }
+
+    /// What the tree holds that linear-tui leaves out, each said in words
+    /// for the log: refs and ttys that are not what cmux prints.
+    pub fn odd_items(&self) -> Vec<String> {
+        let mut odd = Vec::new();
+        for w in &self.windows {
+            if let Some(r) = w.reference.as_deref().filter(|r| !is_ref("window", r)) {
+                odd.push(format!("a window ref {r:?}"));
+            }
+            for ws in &w.workspaces {
+                if !is_ref("workspace", &ws.reference) {
+                    odd.push(format!("a workspace ref {:?}", ws.reference));
+                }
+                for p in &ws.panes {
+                    if let Some(r) = p.reference.as_deref().filter(|r| !is_ref("pane", r)) {
+                        odd.push(format!("a pane ref {r:?}"));
+                    }
+                    for sf in &p.surfaces {
+                        if !is_surface(&sf.reference) {
+                            odd.push(format!("a surface ref {:?}", sf.reference));
+                        }
+                        if let Some(t) = sf.tty.as_deref().filter(|t| !is_tty(t)) {
+                            odd.push(format!("a tty {t:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        odd
     }
 
     /// The workspace of `window` that `surface` is in, or `None`.
@@ -135,27 +188,31 @@ impl CmuxTree {
     /// ref), its workspace, and its window (when it has a ref). An empty
     /// tty is no terminal's.
     pub fn place_of_tty(&self, tty: &str) -> Option<Place<'_>> {
-        if tty.is_empty() {
+        if !is_tty(tty) {
             return None;
         }
-        self.windows.iter().find_map(|w| {
-            w.workspaces.iter().find_map(|ws| {
-                ws.panes.iter().find_map(|p| {
-                    p.surfaces
-                        .iter()
-                        .find(|s| {
-                            s.tty
-                                .as_deref()
-                                .is_some_and(|t| !t.is_empty() && same_tty(t, tty))
-                        })
-                        .map(|s| Place {
-                            surface: s.reference.as_str(),
-                            pane: p.reference.as_deref(),
-                            workspace: ws.reference.as_str(),
-                            window: w.reference.as_deref(),
-                        })
+        self.windows().find_map(|(w, window)| {
+            w.workspaces
+                .iter()
+                .filter(|ws| is_ref("workspace", &ws.reference))
+                .find_map(|ws| {
+                    ws.panes.iter().find_map(|p| {
+                        p.surfaces
+                            .iter()
+                            .filter(|s| is_surface(&s.reference))
+                            .find(|s| {
+                                s.tty
+                                    .as_deref()
+                                    .is_some_and(|t| is_tty(t) && same_tty(t, tty))
+                            })
+                            .map(|s| Place {
+                                surface: s.reference.as_str(),
+                                pane: p.reference.as_deref().filter(|r| is_ref("pane", r)),
+                                workspace: ws.reference.as_str(),
+                                window,
+                            })
+                    })
                 })
-            })
         })
     }
 
@@ -258,8 +315,20 @@ pub fn issue_in_branch(branch: &str) -> Option<String> {
 
 /// `surface:` followed by one or more ASCII digits.
 pub fn is_surface(text: &str) -> bool {
-    text.strip_prefix("surface:")
+    is_ref("surface", text)
+}
+
+/// `<kind>:` followed by one or more ASCII digits, as cmux prints a ref.
+fn is_ref(kind: &str, text: &str) -> bool {
+    text.strip_prefix(kind)
+        .and_then(|rest| rest.strip_prefix(':'))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A tty as cmux and `ps` print one: ASCII letters, digits and `/`, not
+/// empty.
+fn is_tty(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
 }
 
 /// The text `new-workspace --command` runs: each word in single quotes,
@@ -370,6 +439,7 @@ pub enum CmuxStep {
 }
 
 impl CmuxStep {
+    #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
     /// cmux's arguments, as `cmux-show.sh` gives them; for
     /// `RenameWhenMoved`, `moved_to` is the workspace found, which it must
     /// be given (the one name never given is linear-tui's own workspace).
@@ -521,6 +591,40 @@ mod tests {
     fn a_tree_that_is_not_json_is_an_error() {
         assert!(CmuxTree::parse("not json").is_err());
         assert!(CmuxTree::parse("{}").is_err());
+    }
+
+    /// What is not a ref or a tty is never handed on: a terminal with an
+    /// empty or odd tty, or an odd ref, is skipped, and said to be.
+    #[test]
+    fn odd_refs_and_ttys_are_skipped_and_named() {
+        let tree = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[
+                {"ref":"workspace:1","panes":[{"ref":"pane:1","surfaces":[
+                    {"ref":"surface:1","type":"terminal","tty":""},
+                    {"ref":"surface:2","type":"terminal","tty":"tty s; x"},
+                    {"ref":"--surface","type":"terminal","tty":"ttys003"},
+                    {"ref":"surface:4","type":"terminal","tty":"/dev/ttys004"}]}]},
+                {"ref":"-x","panes":[{"ref":"pane:5","surfaces":[{"ref":"surface:5","type":"terminal","tty":"ttys005"}]}]},
+                {"ref":"workspace:6","panes":[{"ref":"pane 6","surfaces":[{"ref":"surface:6","type":"terminal","tty":"ttys006"}]}]}
+            ]},{"ref":"window;2","workspaces":[
+                {"ref":"workspace:7","panes":[{"ref":"pane:7","surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        let surfaces: Vec<String> = tree.terminals().into_iter().map(|t| t.surface).collect();
+        assert_eq!(surfaces, ["surface:4", "surface:6"]);
+        assert_eq!(tree.place_of_tty("ttys005"), None);
+        assert_eq!(tree.place_of_tty("ttys007"), None);
+        assert_eq!(
+            tree.place_of_tty("ttys006").map(|p| p.pane),
+            Some(None),
+            "an odd pane ref is no ref"
+        );
+        assert_eq!(tree.workspace_of("window:1", "surface:5"), None);
+        let odd = tree.odd_items();
+        for item in ["\"\"", "tty s; x", "--surface", "-x", "pane 6", "window;2"] {
+            assert!(odd.iter().any(|o| o.contains(item)), "{item}: {odd:?}");
+        }
     }
 
     /// A tty matches with or without `/dev/`, either way round.

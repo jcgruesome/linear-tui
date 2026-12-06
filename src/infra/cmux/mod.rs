@@ -260,7 +260,12 @@ pub(crate) fn tree_with(program: &str, path: &OsStr) -> Result<crate::core::enti
         CALL_LIMIT,
     )
     .map_err(|error| anyhow::anyhow!("cmux did not answer: {error:#}"))?;
-    crate::core::entity::CmuxTree::parse(&json).map_err(|error| anyhow::anyhow!(error))
+    let tree =
+        crate::core::entity::CmuxTree::parse(&json).map_err(|error| anyhow::anyhow!(error))?;
+    for odd in tree.odd_items() {
+        tracing::warn!("cmux's tree holds {odd}, which linear-tui leaves out");
+    }
+    Ok(tree)
 }
 
 /// linear-tui's own tty: `ps -o tty= -p <pid>`, trimmed; within
