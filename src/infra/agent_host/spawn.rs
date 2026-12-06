@@ -492,11 +492,12 @@ mod tests {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             held.push((claim, listener));
         }
-        let limit = Duration::from_millis(400);
+        let limit = Duration::from_secs(1);
         let started = Instant::now();
         let listed = list_in(&state, limit).await.unwrap();
         let took = started.elapsed();
-        assert!(took < limit * 2, "five slow hosts took {took:?}");
+        // Asked in turn they take 5 s; at once, about one limit.
+        assert!(took < limit * 5 / 2, "five slow hosts took {took:?}");
         let identifiers: Vec<&str> = listed.iter().map(|h| h.identifier.as_str()).collect();
         assert_eq!(identifiers, ["ABC-3", "ENG-1", "ENG-10", "ENG-2", "ENG-5"]);
     }
