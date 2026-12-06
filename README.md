@@ -130,17 +130,24 @@ checkout, `cargo install --path .` needs only a Rust toolchain.
 
 **With the embedded terminal.** The pane that shows an agent's terminal, and
 the host processes that keep agents running, are behind the `agent-terminal`
-feature. Neither the default install nor the release binaries have it:
+feature, which works on Linux and macOS only. A plain `cargo install` does
+not turn it on; this does:
 
 ```sh
 cargo install linear-tui --features agent-terminal
 ```
 
-It needs Rust 1.96 or newer and a Unix system (Linux or macOS; on Windows the
-feature has no effect), and the network on the first build: macOS downloads a
-prebuilt terminal emulator library, and Linux builds it from source with
-[Zig](https://ziglang.org/) 0.17 on `PATH`. Without it, everything else works,
-including hand-offs to cmux or your own command; see
+It needs Rust 1.96 or newer, and the network on the first build: while
+compiling, a macOS build downloads a prebuilt copy of the terminal emulator
+library it links (ghostty-vt), and a Linux build downloads that library's
+source and builds it with [Zig](https://ziglang.org/) 0.17, which must be on
+`PATH`. On Windows the feature has no effect.
+
+The release binaries for Linux and macOS (`linear-tui-<target>.tar.gz`) are
+built with the feature from the first release after 0.13.1; those of 0.13.1
+and earlier, and the Windows one (`linear-tui-x86_64-pc-windows-msvc.zip`),
+are not. Without it, everything else works, including hand-offs to cmux or
+your own command; see
 [agents.md](docs/agents.md#install-with-the-embedded-terminal).
 
 ## Get started

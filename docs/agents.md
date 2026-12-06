@@ -42,13 +42,18 @@ same. The build with the feature needs more than the default one:
 - **A Unix system**: Linux or macOS. The feature's dependencies are declared
   for Unix only, and on Windows the flag has no effect: there is no embedded
   terminal there.
-- **The network on the first build.** On macOS the build downloads a
-  prebuilt emulator library. On Linux it downloads the emulator's source and
-  builds it with [Zig](https://ziglang.org/) 0.17, which must be on `PATH`.
+- **The network on the first build.** While compiling, a macOS build
+  downloads a prebuilt copy of the emulator library. A Linux build downloads
+  the emulator's source and builds it with [Zig](https://ziglang.org/) 0.17,
+  which must be on `PATH`.
 
-The pre-built binaries on the
-[Releases](https://github.com/k1-c/linear-tui/releases) page are built
-without the feature, so they have no embedded terminal either. What a build
+**Release binaries.** A release attaches one archive per target to its
+GitHub release: `linear-tui-<target>.tar.gz` for
+`x86_64-unknown-linux-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`,
+and `linear-tui-x86_64-pc-windows-msvc.zip`, each with a `.sha256` file.
+From the first release after 0.13.1, the three Linux and macOS archives are
+built with the feature and have the embedded terminal. The Windows archive
+never has it, and neither do the archives of 0.13.1 and earlier. What a build
 without it can and cannot do is in
 [A build without the embedded terminal](#a-build-without-the-embedded-terminal).
 
@@ -470,24 +475,23 @@ and comes first on its issue.
 
 ## A build without the embedded terminal
 
-A build without `--features agent-terminal` (the default `cargo install`, the
-pre-built release binaries, and any build on Windows) has no pane and no
-hosted agents. In it:
+A build without the feature (a plain `cargo install`, the Windows release
+binary, the release binaries of 0.13.1 and earlier, and any build on Windows)
+has no pane and no hosted agents. In it:
 
 - a hand-off with `terminal = "embedded"`, which is the default when no
   `handoff` command is set, is refused with "this build has no embedded
-  terminal (install a release binary, or build with `--features
-  agent-terminal`)", and is never switched to another terminal;
+  terminal, which needs Linux or macOS: install a Linux or macOS release
+  binary newer than 0.13.1, or build with `--features agent-terminal`", and
+  is never switched to another terminal;
 - `linear-tui agent list`, `start` and `stop` fail with the same message, and
   agents hosted by a build that has the feature are neither listed, marked on
   rows, nor shown;
 - `terminal = "cmux"` (on a Unix system) and `terminal = "command"` work as
   in any build, and so do sections 1 to 5, 12 and 13.
 
-Note that the message's "install a release binary" does not help today,
-since the release binaries are built without the feature: build with
-`--features agent-terminal` ([Install with the embedded
-terminal](#install-with-the-embedded-terminal)).
+To get the embedded terminal, see
+[Install with the embedded terminal](#install-with-the-embedded-terminal).
 
 ## What the control channel may and may not do
 
