@@ -215,6 +215,37 @@ pub struct Remote {
     pub head: Option<String>,
 }
 
+/// How an embedded hand-off starts, beside the agent it starts
+/// (`Launch::agent`): the repository, the checkout made in it, and the
+/// command run there before the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Embedded {
+    pub repository: PathBuf,
+    pub worktree: WorktreePlan,
+    /// The user's `setup`, shell text run in the worktree before the agent.
+    pub setup: Option<String>,
+    /// The organisation the hosted agent is listed under.
+    pub organization: Option<String>,
+}
+
+/// The checkout an embedded hand-off makes before its agent starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorktreePlan {
+    /// `git worktree add --no-track -b <branch> <path> <remote>/<head>`,
+    /// after `git fetch <remote>`.
+    Git {
+        path: PathBuf,
+        branch: String,
+        remote: String,
+        head: String,
+    },
+    /// `sh -c <command>` in the repository; it must add exactly one
+    /// worktree.
+    Command(String),
+    /// No worktree: the agent works in the repository itself.
+    None,
+}
+
 /// Linear's branch name after its last `/`, cut to [`SLUG_LENGTH`]
 /// characters (never inside a character).
 pub fn slug(branch: &str) -> String {

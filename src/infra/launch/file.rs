@@ -1,0 +1,266 @@
+//! The launch file: what `linear-tui agent launch` is told about one
+//! embedded hand-off, written by the hand-off and taken by the launcher.
+//!
+//! JSON, readable by its owner alone, since it holds the prompt. The
+//! launcher deletes it as soon as it has read it. A file of another
+//! `version` is refused, never guessed at: a binary replaced mid-session
+//! may read a file an older one wrote.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::core::entity::WorktreePlan;
+
+/// The version of the launch file this build writes and reads.
+pub const VERSION: u32 = 1;
+
+/// One embedded hand-off, as the launcher reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchFile {
+    /// Always [`VERSION`].
+    pub version: u32,
+    /// `ENG-42`.
+    pub identifier: String,
+    pub title: String,
+    /// Linear's branch name, or empty when it gave none.
+    pub branch: String,
+    pub repository: PathBuf,
+    pub worktree: WorktreePlanFile,
+    /// The user's `setup`, shell text run in the worktree.
+    pub setup: Option<String>,
+    /// The variable that names the agent's profile folder, and the folder.
+    pub profile: Option<(String, PathBuf)>,
+    /// The agent's first message, given as its last argument.
+    pub prompt: String,
+}
+
+/// A [`WorktreePlan`] as the launch file holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WorktreePlanFile {
+    Git {
+        path: PathBuf,
+        branch: String,
+        remote: String,
+        head: String,
+    },
+    Command {
+        command: String,
+    },
+    None,
+}
+
+impl From<&WorktreePlan> for WorktreePlanFile {
+    fn from(plan: &WorktreePlan) -> Self {
+        match plan {
+            WorktreePlan::Git {
+                path,
+                branch,
+                remote,
+                head,
+            } => WorktreePlanFile::Git {
+                path: path.clone(),
+                branch: branch.clone(),
+                remote: remote.clone(),
+                head: head.clone(),
+            },
+            WorktreePlan::Command(command) => WorktreePlanFile::Command {
+                command: command.clone(),
+            },
+            WorktreePlan::None => WorktreePlanFile::None,
+        }
+    }
+}
+
+impl From<WorktreePlanFile> for WorktreePlan {
+    fn from(plan: WorktreePlanFile) -> Self {
+        match plan {
+            WorktreePlanFile::Git {
+                path,
+                branch,
+                remote,
+                head,
+            } => WorktreePlan::Git {
+                path,
+                branch,
+                remote,
+                head,
+            },
+            WorktreePlanFile::Command { command } => WorktreePlan::Command(command),
+            WorktreePlanFile::None => WorktreePlan::None,
+        }
+    }
+}
+
+/// Write `file` to `<dir>/<identifier>-<milliseconds>.json`, owner-only,
+/// and say where.
+#[allow(dead_code, reason = "written by the embedded hand-off (plan task 6)")]
+pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
+    if file.version != VERSION {
+        bail!(
+            "a launch file of version {} cannot be written; this linear-tui writes version {VERSION}",
+            file.version
+        );
+    }
+    let identifier = &file.identifier;
+    if identifier.is_empty() || identifier.contains(['/', '\\']) || identifier.contains("..") {
+        bail!("{identifier:?} cannot name a launch file");
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("the clock is before 1970")?
+        .as_millis();
+    let path = dir.join(format!("{identifier}-{millis}.json"));
+    let json = serde_json::to_vec_pretty(file).context("could not encode the launch file")?;
+    crate::private_file::write(&path, &json)?;
+    Ok(path)
+}
+
+/// Read the launch file at `path` and delete it, before anything else is
+/// done with it. A file of another version is refused, deleted all the
+/// same.
+pub fn take(path: &Path) -> Result<LaunchFile> {
+    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    fs::remove_file(path).with_context(|| format!("could not delete {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} is not a launch file", path.display()))?;
+    match value.get("version").and_then(serde_json::Value::as_u64) {
+        Some(version) if version == u64::from(VERSION) => {}
+        Some(version) => bail!(
+            "{} is a launch file of version {version}; this linear-tui reads version {VERSION}",
+            path.display()
+        ),
+        None => bail!("{} holds no launch file version", path.display()),
+    }
+    serde_json::from_value(value)
+        .with_context(|| format!("{} is not a launch file", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "linear-tui-launch-file-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn sample() -> LaunchFile {
+        LaunchFile {
+            version: VERSION,
+            identifier: "ENG-42".into(),
+            title: "Fix the \"login\" page".into(),
+            branch: "me/eng-42-fix".into(),
+            repository: PathBuf::from("/dev/acme app"),
+            worktree: WorktreePlanFile::Git {
+                path: PathBuf::from("/dev/acme app/../acme app-worktrees/eng-42-fix"),
+                branch: "me/eng-42-fix".into(),
+                remote: "origin".into(),
+                head: "main".into(),
+            },
+            setup: Some("pnpm install".into()),
+            profile: Some(("CLAUDE_CONFIG_DIR".into(), PathBuf::from("/h/.claude-acme"))),
+            prompt: "first 'line'\nsecond \"line\" $HOME * `x`".into(),
+        }
+    }
+
+    /// What is written is what the launcher reads back, every plan alike,
+    /// and the file is gone once read.
+    #[test]
+    fn a_launch_file_round_trips() {
+        let dir = scratch("round-trip");
+        for worktree in [
+            sample().worktree,
+            WorktreePlanFile::Command {
+                command: "git worktree add \"../w/$LINEAR_TUI_SLUG\"".into(),
+            },
+            WorktreePlanFile::None,
+        ] {
+            let file = LaunchFile {
+                worktree,
+                ..sample()
+            };
+            let path = write(&dir, &file).unwrap();
+            assert_eq!(path.parent(), Some(dir.as_path()));
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.starts_with("ENG-42-") && name.ends_with(".json"),
+                "{name}"
+            );
+            assert_eq!(take(&path).unwrap(), file);
+            assert!(!path.exists(), "the launch file was left");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The plan a hand-off makes survives the file unchanged.
+    #[test]
+    fn a_plan_round_trips_through_its_file_form() {
+        for plan in [
+            WorktreePlan::Git {
+                path: PathBuf::from("/w/eng-42"),
+                branch: "me/eng-42".into(),
+                remote: "origin".into(),
+                head: "main".into(),
+            },
+            WorktreePlan::Command("make-worktree".into()),
+            WorktreePlan::None,
+        ] {
+            assert_eq!(WorktreePlan::from(WorktreePlanFile::from(&plan)), plan);
+        }
+    }
+
+    /// The file holds the prompt, so only its owner may read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("owner-only");
+        let path = write(&dir, &sample()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file of another version is refused, naming both versions, and
+    /// deleted all the same.
+    #[test]
+    fn a_launch_file_of_another_version_is_refused_and_deleted() {
+        let dir = scratch("version");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ENG-42-1.json");
+        let mut json = serde_json::to_value(sample()).unwrap();
+        json["version"] = 2.into();
+        fs::write(&path, json.to_string()).unwrap();
+        let error = format!("{:#}", take(&path).unwrap_err());
+        assert!(
+            error.contains("version 2") && error.contains("version 1"),
+            "{error}"
+        );
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A name that would put the file elsewhere is refused before anything
+    /// is written.
+    #[test]
+    fn an_identifier_that_is_not_a_file_name_is_refused() {
+        let dir = scratch("bad-name");
+        for identifier in ["", "../x", "a/b"] {
+            let file = LaunchFile {
+                identifier: identifier.into(),
+                ..sample()
+            };
+            assert!(write(&dir, &file).is_err(), "{identifier:?}");
+        }
+        assert!(!dir.exists(), "something was written");
+    }
+}
