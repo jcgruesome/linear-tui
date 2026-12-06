@@ -169,7 +169,8 @@ hand-off that cannot start an agent changes nothing in Linear.
   when it knows them, and the host answers with those from then on.
   linear-tui learns them once at launch, in raw mode and before its own
   input reader starts, by asking OSC 10 and 11 followed by DA1 and reading
-  `/dev/tty` until DA1's answer (at most a second). The palette (OSC 4) is
+  the terminal's input until DA1's answer (at most a second). Asked once:
+  a theme switched during the session is not picked up. The palette (OSC 4) is
   not passed: the hello's shape is frozen, so palette queries get the
   emulator's standard palette.
 - **Size.** The PTY starts at 100 by 30 and takes the size of the latest
