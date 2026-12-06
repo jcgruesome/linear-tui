@@ -92,15 +92,25 @@ keys }], held }`; fields are only ever added. A command that cannot be carried
 out — an unknown key, a title that names no single entry — fails on stderr
 and leaves the screen as it was.
 
-Only a person at the keyboard reaches an agent's terminal. A command that
-would open an agent's pane, close it, give it the keys, type into it while it
-has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the [leave key](keybindings.md#in-an-agents-pane)
+Only a person at the keyboard shows or reaches an agent's terminal. A command
+that would open an agent's pane, close it, give it the keys, type into it
+while it has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the [leave key](keybindings.md#in-an-agents-pane)
 included), or send the notes (`Ctrl+S`) while a pane is open fails with
-`A person does this at the keyboard: the control channel does not reach an
-agent's terminal`, exits non-zero, and leaves the pane as it was. A batch of
-keys stops at the first such key, and the keys before it stay pressed.
+`A person does this at the keyboard: the control channel does not show or
+reach an agent's terminal`, exits non-zero, and leaves the pane as it was.
+`g` `w` and its palette entry (`Go to the agent working on this issue`) fail
+the same way whatever they would do: they ask herdr to focus no agent's pane
+and run no `show` command, and they are refused even where `g` `w` would only
+have said why it could not reach an agent. A batch of keys stops at the first
+such key, and the keys before it stay pressed (in `tui press "g w"`, the `g`).
 Should anything else put a key in front of the agent, ask to open or close a
-pane, or give it the keys, that is undone and refused the same way.
+pane, ask herdr to focus an agent's pane, run the `show` command, or give the
+pane the keys, that is undone and refused the same way.
+
+This changes what shipped: until now `tui press "g w"` or `tui run "Go to the
+agent working on this issue"` brought an agent forward through herdr or the
+`show` command, and a script that did so is now refused. Ask the person to
+press `g` `w`, or reach the agent through herdr or your terminal directly.
 
 While the pane has the keys, a person is using the agent's terminal, and the
 control channel changes nothing on screen: `tui press`, `tui type`, `tui run`,
@@ -133,8 +143,9 @@ size (120×40 by default) that only `tui screen` shows, records its view as a
 running instance does (so `linear-tui context` reads it), opens nothing in a
 browser and copies nothing (see `- Held:`), and runs until `tui quit` or an
 interrupt. It needs credentials already set up, and its control channel on.
-It shows no agent's pane: `g` `w` on an issue with a hosted agent is refused
-like any other key that would open a pane, before anything is held.
+It shows no agent: `g` `w` is refused like any other key that would show an
+agent's terminal (a pane, herdr's focus, the `show` command), before anything
+is held.
 
 ## `linear-tui paths [--json]`
 

@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::config::Config;
 use crate::core::entity::{Hosted, Origin, PaneCommand};
 use crate::core::message::Message;
-use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
+use crate::core::usecase::{Refusal, Request, agent, favorite, issue, notes, project};
 #[cfg(all(unix, feature = "agent-terminal"))]
 use crate::infra::agent_host::HostWatch;
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -37,7 +37,7 @@ use crate::infra::linear::client::LinearClient;
 use crate::infra::terminal::OuterColours;
 use crate::interface::control::{Asked, Command, Reply};
 use crate::interface::control::{notation, screen};
-use crate::interface::tui::app::{App, Hands, KEYBOARD_ONLY, Redaction, Side};
+use crate::interface::tui::app::{App, Hands, Redaction, Side};
 use crate::interface::tui::{event, palette, ui};
 
 /// Spinner advance interval.
@@ -412,12 +412,13 @@ impl Runtime {
     /// One action of the control channel (a key, a character, a palette
     /// command, an opened issue), refused when the app refused it.
     ///
-    /// The app's refusals are the first line: an action that would reach an
-    /// agent's terminal asks `refuse_control` before it does anything, and a
-    /// new one must too. This is the second, and fails closed: should an
-    /// action that forgot to ask put a key in front of the agent, ask to
-    /// open or close a pane, or give the pane the keys, exactly that is
-    /// undone here and the command is refused.
+    /// The app's refusals are the first line: an action that would show or
+    /// reach an agent's terminal asks `refuse_control` before it does
+    /// anything, and a new one must too. This is the second, and fails
+    /// closed: should an action that forgot to ask put a key in front of the
+    /// agent, ask to open or close a pane, ask herdr to focus an agent's
+    /// pane, run the `show` command, or give the pane the keys, exactly that
+    /// is undone here and the command is refused.
     ///
     /// A refused action leaves what the person sees as it was: a key press
     /// ends the status line and cancels a pending restore before the key is
@@ -441,7 +442,7 @@ impl Runtime {
         if refused || slipped {
             self.app.view.status_message = status;
             self.app.put_back_restore(restore);
-            return Err(Reply::error(KEYBOARD_ONLY));
+            return Err(Reply::error(Refusal::KeyboardOnly.to_string()));
         }
         if gives_way && (self.app.nav.dest, self.app.nav.screen) == at {
             self.app.put_back_restore(restore);
@@ -658,15 +659,16 @@ impl Runtime {
     }
 }
 
-/// How far the app reaches into an agent's pane, noted before an action of
-/// the control channel so that whatever the action changed can be undone.
-/// A snapshot, not a count, so an action that took one thing out and put
-/// another in is caught too.
+/// How far the app reaches into an agent's pane, or shows an agent's
+/// terminal elsewhere, noted before an action of the control channel so
+/// that whatever the action changed can be undone. A snapshot, not a count,
+/// so an action that took one thing out and put another in is caught too.
 struct Reach {
     /// What was queued for the pane's engine.
     sent: Vec<PaneCommand>,
-    /// The `OpenPane` and `ClosePane` requests queued, each with where it
-    /// stood in the queue.
+    /// The requests that show an agent queued (`OpenPane`, `ClosePane`,
+    /// herdr's `Focus`, the `show` command), each with where it stood in
+    /// the queue.
     asked: Vec<(usize, Request)>,
     /// Whether the pane had the keys.
     keys: bool,
@@ -681,7 +683,7 @@ impl Reach {
                 .requests
                 .iter()
                 .enumerate()
-                .filter(|(_, request)| is_pane_request(request))
+                .filter(|(_, request)| shows_an_agent(request))
                 .map(|(at, request)| (at, request.clone()))
                 .collect(),
             keys: pane_has_the_keys(app),
@@ -689,9 +691,9 @@ impl Reach {
     }
 
     /// Undo what changed in `app` since `self` was noted: what is queued
-    /// for the pane and the pane requests are put back as they were, each
-    /// request where it stood, and the keys given to the pane are taken
-    /// back. Requests that are not a pane's stay as the action left them.
+    /// for the pane and the requests that show an agent are put back as
+    /// they were, each where it stood, and the keys given to the pane are
+    /// taken back. Other requests stay as the action left them.
     /// Whether there was anything to undo.
     fn undo(&self, app: &mut App) -> bool {
         let mut slipped = false;
@@ -699,11 +701,11 @@ impl Reach {
             app.outbox.pane.clone_from(&self.sent);
             slipped = true;
         }
-        let asked_now = app.outbox.requests.iter().filter(|r| is_pane_request(r));
+        let asked_now = app.outbox.requests.iter().filter(|r| shows_an_agent(r));
         if !asked_now.eq(self.asked.iter().map(|(_, request)| request)) {
             app.outbox
                 .requests
-                .retain(|request| !is_pane_request(request));
+                .retain(|request| !shows_an_agent(request));
             for (at, request) in &self.asked {
                 let at = (*at).min(app.outbox.requests.len());
                 app.outbox.requests.insert(at, request.clone());
@@ -720,10 +722,18 @@ impl Reach {
     }
 }
 
-fn is_pane_request(request: &Request) -> bool {
+/// Whether `request` would show an agent's terminal, or send one back: open
+/// or close a pane, ask herdr to focus an agent's pane, or run the `show`
+/// command.
+fn shows_an_agent(request: &Request) -> bool {
     matches!(
         request,
-        Request::Agent(agent::Request::OpenPane { .. } | agent::Request::ClosePane)
+        Request::Agent(
+            agent::Request::OpenPane { .. }
+                | agent::Request::ClosePane
+                | agent::Request::Focus { .. }
+                | agent::Request::Show(_)
+        )
     )
 }
 
@@ -896,6 +906,33 @@ mod tests {
         app.outbox.pane = vec![key('b')];
         assert!(before.undo(&mut app));
         assert_eq!(app.outbox.pane, [key('a')]);
+    }
+
+    /// An action that asked herdr to focus an agent's pane, or queued the
+    /// `show` command, is caught and undone, though it forgot to ask
+    /// `refuse_control`; a board request it added stays.
+    #[test]
+    fn undo_catches_a_herdr_focus_or_a_show_command() {
+        let board = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
+        let focus = Request::Agent(agent::Request::Focus {
+            pane: "w1:p1".into(),
+        });
+        let show = Request::Agent(agent::Request::Show(crate::core::entity::Show {
+            command: "dock".into(),
+            identifier: "ENG-42".into(),
+            pane: "w1:p1".into(),
+        }));
+        for shown in [focus, show] {
+            let mut app = App::new(&Config::default());
+            let before = Reach::of(&app);
+            app.outbox.requests = [shown.clone(), board.clone()].into();
+            assert!(before.undo(&mut app), "{shown:?}");
+            assert_eq!(
+                app.outbox.requests,
+                std::slice::from_ref(&board),
+                "{shown:?}"
+            );
+        }
     }
 
     /// An action that reached nothing of the pane has nothing undone.
@@ -1438,7 +1475,12 @@ mod tests {
 
         use super::*;
         use crate::core::entity::{AgentStatus, PaneCell, PaneEvent, PaneScreen};
-        use crate::interface::tui::app::{Hands, KEYBOARD_ONLY, Side};
+        use crate::interface::tui::app::{Hands, Side};
+
+        /// The refusal of what only a person at the keyboard does.
+        fn keyboard_only() -> String {
+            Refusal::KeyboardOnly.to_string()
+        }
 
         /// ENG-42 hosted, under the cursor, in a runtime taking commands on a
         /// 200 by 40 terminal drawn once. No pane is open.
@@ -1484,7 +1526,7 @@ mod tests {
         /// Refused as reaching an agent's terminal, or as acting while a
         /// person uses one.
         fn refused(reply: &Reply) -> bool {
-            reply.error.as_deref() == Some(KEYBOARD_ONLY) || at_the_pane(reply)
+            reply.error == Some(keyboard_only()) || at_the_pane(reply)
         }
 
         /// Refused because a person is using an agent's terminal.
@@ -1559,7 +1601,7 @@ mod tests {
         async fn the_control_channel_cannot_open_a_pane() {
             let (mut runtime, tx, mut terminal) = controlled();
             let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
-            assert_eq!(reply.error, Some(KEYBOARD_ONLY.into()));
+            assert_eq!(reply.error, Some(keyboard_only()));
             assert!(runtime.app.outbox.requests.is_empty());
             assert!(runtime.app.pane.is_none());
         }
@@ -1905,7 +1947,7 @@ mod tests {
             let (mut runtime, tx, mut terminal) = controlled();
             runtime.hold_external();
             let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
-            assert_eq!(reply.error, Some(KEYBOARD_ONLY.into()));
+            assert_eq!(reply.error, Some(keyboard_only()));
             runtime.send_queued(Instant::now());
             assert!(runtime.held.is_empty());
         }
@@ -2106,7 +2148,7 @@ mod tests {
                 app.request(agent::Request::ClosePane);
                 app.pane.as_mut().unwrap().keys = Side::Pane;
             });
-            assert_eq!(done.unwrap_err().error.as_deref(), Some(KEYBOARD_ONLY));
+            assert_eq!(done.unwrap_err().error, Some(keyboard_only()));
             assert!(runtime.app.outbox.pane.is_empty());
             assert_eq!(pane_requests(&runtime.app), 0);
             assert_eq!(runtime.app.outbox.requests, [kept]);
@@ -2443,7 +2485,7 @@ mod tests {
                 title: "Go to the agent working on this issue".into(),
             };
             let reply = asked(&mut runtime, &tx, &mut terminal, go);
-            assert_eq!(reply.error.as_deref(), Some(KEYBOARD_ONLY), "{reply:?}");
+            assert_eq!(reply.error, Some(keyboard_only()), "{reply:?}");
             assert!(runtime.app.pending_restore().is_some());
             assert!(
                 runtime.app.outbox.requests.is_empty(),
@@ -2479,6 +2521,267 @@ mod tests {
             assert_eq!(reply.error, None);
             assert!(runtime.app.pending_restore().is_none());
             assert!(!runtime.app.outbox.requests.is_empty());
+        }
+
+        /// How `g w` shows an agent outside linear-tui: herdr's plugin
+        /// focuses its pane, or the `show` command brings its terminal
+        /// beside linear-tui.
+        #[derive(Debug, Clone, Copy)]
+        enum Route {
+            Herdr,
+            Show,
+        }
+
+        const ROUTES: [Route; 2] = [Route::Herdr, Route::Show];
+
+        /// ENG-42 under the cursor, with an agent on it that `route` shows;
+        /// no host and no pane. Nothing is queued.
+        fn app_by(route: Route) -> App {
+            let mut app = app_with_issues();
+            match route {
+                Route::Herdr => app.herdr = true,
+                Route::Show => app.show = Some("dock".into()),
+            }
+            app.set_agents(
+                serde_json::from_str(
+                    r#"[{"pane":"w1:p1","agent":"claude","status":"working","issue":"ENG-42"}]"#,
+                )
+                .unwrap(),
+            );
+            app.outbox.requests.clear();
+            app.outbox.agents_changed = false;
+            app
+        }
+
+        /// [`app_by`] in a runtime taking commands, on a 200 by 40 terminal
+        /// drawn once.
+        fn shown_by(
+            route: Route,
+        ) -> (Runtime, mpsc::UnboundedSender<Asked>, Terminal<TestBackend>) {
+            let mut runtime = runtime_on(app_by(route));
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+            runtime.draw(&mut terminal).unwrap();
+            (runtime, tx, terminal)
+        }
+
+        /// The herdr focus requests and `show` commands queued.
+        fn shows(app: &App) -> usize {
+            app.outbox
+                .requests
+                .iter()
+                .filter(|request| {
+                    matches!(
+                        request,
+                        Request::Agent(agent::Request::Focus { .. } | agent::Request::Show(_))
+                    )
+                })
+                .count()
+        }
+
+        /// `g w` and its palette entry, as the control channel sends them:
+        /// the `w` of `g w` comes as a command of its own after the `g`,
+        /// which stands as any key before a refused one does, so the `w`
+        /// can be judged alone.
+        #[derive(Debug, Clone, Copy)]
+        enum Go {
+            Keys,
+            Palette,
+        }
+
+        /// Ask the control channel to go to the agent `how`; the reply to
+        /// what was refused, or carried out.
+        fn go_to_the_agent(
+            runtime: &mut Runtime,
+            tx: &mpsc::UnboundedSender<Asked>,
+            terminal: &mut Terminal<TestBackend>,
+            how: Go,
+            before: impl FnOnce(&mut Runtime),
+        ) -> Reply {
+            let last = match how {
+                Go::Keys => {
+                    let reply = asked(runtime, tx, terminal, press("g"));
+                    assert_eq!(reply.error, None, "{reply:?}");
+                    press("w")
+                }
+                Go::Palette => Command::Run {
+                    title: "Go to the agent working on this issue".into(),
+                },
+            };
+            before(runtime);
+            asked(runtime, tx, terminal, last)
+        }
+
+        /// The control channel shows no agent through herdr or a `show`
+        /// command: `g w` and its palette entry are refused, nothing is
+        /// asked of herdr or run, and the status line and the agents list
+        /// are as they were.
+        #[tokio::test]
+        async fn the_control_channel_cannot_show_an_agent_through_herdr_or_a_show_command() {
+            for route in ROUTES {
+                for how in [Go::Keys, Go::Palette] {
+                    let (mut runtime, tx, mut terminal) = shown_by(route);
+                    let reply = go_to_the_agent(&mut runtime, &tx, &mut terminal, how, |runtime| {
+                        runtime.app.outbox.requests.clear();
+                        runtime.app.outbox.agents_changed = false;
+                        runtime.app.set_status("Saved");
+                    });
+                    assert!(refused(&reply), "{route:?} {how:?}: {reply:?}");
+                    assert_eq!(shows(&runtime.app), 0, "{route:?} {how:?}");
+                    assert!(
+                        runtime.app.outbox.requests.is_empty(),
+                        "{route:?} {how:?}: {:?}",
+                        runtime.app.outbox.requests
+                    );
+                    assert!(!runtime.app.outbox.agents_changed, "{route:?} {how:?}");
+                    assert_eq!(
+                        runtime.app.view.status_message.as_deref(),
+                        Some("Saved"),
+                        "{route:?} {how:?}"
+                    );
+                }
+            }
+        }
+
+        /// With no agent on the issue, `g w` from the control channel is
+        /// refused all the same: it is not the control channel's to ask.
+        #[tokio::test]
+        async fn g_w_from_the_control_channel_is_refused_with_no_agent_on_the_issue() {
+            for route in ROUTES {
+                let (mut runtime, tx, mut terminal) = shown_by(route);
+                runtime.app.set_agents(vec![]);
+                runtime.app.outbox.agents_changed = false;
+                let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
+                assert!(refused(&reply), "{route:?}: {reply:?}");
+                assert_eq!(runtime.app.view.status_message, None, "{route:?}");
+                assert!(!runtime.app.outbox.agents_changed, "{route:?}");
+            }
+        }
+
+        /// A headless instance refuses `g w` through herdr or a `show`
+        /// command before anything is held.
+        #[tokio::test]
+        async fn a_headless_instance_refuses_g_w_through_herdr_or_a_show_command() {
+            for route in ROUTES {
+                let (mut runtime, tx, mut terminal) = shown_by(route);
+                runtime.hold_external();
+                let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
+                assert!(refused(&reply), "{route:?}: {reply:?}");
+                runtime.send_queued(Instant::now());
+                assert!(runtime.held.is_empty(), "{route:?}: {:?}", runtime.held);
+            }
+        }
+
+        /// The palette's `g w` refused during a launch restore leaves the
+        /// restore where it was: nothing is asked of herdr or run, and the
+        /// screen stays. (A `g` pressed first ends the restore as any key
+        /// carried out does.)
+        #[tokio::test]
+        async fn a_refused_g_w_through_herdr_or_a_show_command_leaves_a_launch_restore() {
+            for route in ROUTES {
+                let (mut runtime, tx, mut terminal) = shown_by(route);
+                restoring(&mut runtime);
+                let at = (runtime.app.nav.dest, runtime.app.nav.screen);
+                let reply = go_to_the_agent(&mut runtime, &tx, &mut terminal, Go::Palette, |_| {});
+                assert!(refused(&reply), "{route:?}: {reply:?}");
+                assert!(runtime.app.pending_restore().is_some(), "{route:?}");
+                assert!(
+                    runtime.app.outbox.requests.is_empty(),
+                    "{route:?}: {:?}",
+                    runtime.app.outbox.requests
+                );
+                assert_eq!((runtime.app.nav.dest, runtime.app.nav.screen), at);
+            }
+        }
+
+        /// The person's own `g w` still shows the agent through herdr or the
+        /// `show` command, after the control channel's was refused.
+        #[tokio::test]
+        async fn the_persons_g_w_still_shows_the_agent_through_herdr_or_a_show_command() {
+            for route in ROUTES {
+                let (mut runtime, tx, mut terminal) = shown_by(route);
+                asked(&mut runtime, &tx, &mut terminal, press("gw"));
+                for c in "gw".chars() {
+                    event::handle(&mut runtime.app, Event::Key(notation::char_key(c)));
+                }
+                let expected = match route {
+                    Route::Herdr => agent::Request::Focus {
+                        pane: "w1:p1".into(),
+                    },
+                    Route::Show => agent::Request::Show(crate::core::entity::Show {
+                        command: "dock".into(),
+                        identifier: "ENG-42".into(),
+                        pane: "w1:p1".into(),
+                    }),
+                };
+                assert_eq!(
+                    runtime.app.outbox.requests,
+                    [Request::Agent(expected)],
+                    "{route:?}"
+                );
+                assert!(runtime.app.outbox.agents_changed, "{route:?}");
+            }
+        }
+
+        /// No binding (alone and after `g`) and no palette entry from the
+        /// control channel asks herdr to focus an agent or runs the `show`
+        /// command, even once the frames after it are drawn: with a herdr
+        /// agent on the issue, and with a `show` command set, on the list
+        /// and in the issue's detail.
+        #[tokio::test]
+        async fn no_control_command_shows_an_agent_through_herdr_or_a_show_command() {
+            let presses = bound_presses();
+            let mut runtime = runtime_on(app_with_issues());
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+            for route in ROUTES {
+                for detail in [false, true] {
+                    let fresh = || {
+                        let mut app = app_by(route);
+                        if detail {
+                            app.open_issue_detail();
+                            app.outbox.requests.clear();
+                        }
+                        app
+                    };
+                    let app = fresh();
+                    let titles: Vec<&str> = crate::interface::tui::keys::commands(
+                        crate::interface::tui::keys::context(&app),
+                        app.reaches_agents(),
+                    )
+                    .into_iter()
+                    .filter_map(|binding| binding.command.map(|command| command.title))
+                    .collect();
+                    assert!(
+                        titles.contains(&"Go to the agent working on this issue"),
+                        "{route:?} detail {detail}: {titles:?}"
+                    );
+                    let commands = titles
+                        .iter()
+                        .map(|title| Command::Run {
+                            title: (*title).to_string(),
+                        })
+                        .chain(presses.iter().map(|keys| press(keys)));
+                    for command in commands {
+                        runtime.app = fresh();
+                        runtime.waiting.clear();
+                        runtime.touch();
+                        draw_settled(&mut runtime, &mut terminal);
+                        runtime.app.outbox.requests.clear();
+                        let (answer, _answered) = oneshot::channel();
+                        tx.send((command.clone(), answer)).unwrap();
+                        assert!(runtime.serve_control());
+                        draw_settled(&mut runtime, &mut terminal);
+                        assert_eq!(
+                            shows(&runtime.app),
+                            0,
+                            "{route:?} detail {detail} {command:?} showed an agent"
+                        );
+                    }
+                }
+            }
         }
     }
 

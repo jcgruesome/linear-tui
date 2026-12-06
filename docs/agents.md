@@ -65,6 +65,12 @@ developing linear-tui, to check a change by working the real program. With
 no terminal to spare — in CI, or a sandbox — `linear-tui --headless` runs an
 instance that only agents see. The contract is [cli.md](cli.md#linear-tui-tui-command---json---workspace-path).
 
+What the agent cannot do this way is bring an agent's terminal forward:
+`g` `w` (and its palette entry) through `linear-tui tui press` or `run` is
+refused, whether it would open a pane inside linear-tui, have herdr focus an
+agent's pane, or run your `show` command. Each of those could put an agent's
+terminal where your next keys land, so only you do them, at the keyboard.
+
 ## 4. The agent learns the commands
 
 Install the agent plugin once:
@@ -186,8 +192,10 @@ show = "path/to/cmux-show.sh"
   back to a workspace of its own, and showing another agent sends the first
   back. The agent keeps running throughout, and outlives linear-tui.
 
-Without `show`, `g` `w` says which setting to add. A `linear-tui --headless`
-instance holds it: nothing is moved. The recipes are in
+Without `show`, `g` `w` says which setting to add. `g` `w` is yours alone:
+sent through `linear-tui tui press` or `run` it is refused and the `show`
+command is not run (so a `linear-tui --headless` instance moves nothing
+either). The recipes are in
 [examples/handoff](../examples/handoff/README.md); the settings are in
 [configuration.md](configuration.md).
 
@@ -217,7 +225,8 @@ adds what only a workspace manager can:
 
 - `Ctrl+S` delivers your notes to the agent beside linear-tui;
 - issue rows show the state of the agent working on them (`▲` waiting for you,
-  `●` working), and `g w` jumps to that agent's pane;
+  `●` working), and `g w` jumps to that agent's pane (when you press it: from
+  `linear-tui tui press` or `run` it is refused, and herdr is asked nothing);
 - Ctrl+click on a Linear issue URL in any pane opens it in linear-tui;
 - after herdr restarts, linear-tui comes back in its panes, on the page it was
   showing.

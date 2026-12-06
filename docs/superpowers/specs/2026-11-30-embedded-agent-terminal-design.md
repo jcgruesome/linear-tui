@@ -362,9 +362,15 @@ the same actions through the palette.
   issue, not its contents.
 - Opening, closing, or focusing the pane is refused. So is any key or
   text while the pane has the keys.
+- Showing an agent's terminal any other way is refused too: `g w` from the
+  control channel is refused before it does anything, whatever it would do
+  (`usecase::agent::jump`, its `control` argument), so herdr is asked to
+  focus no agent's pane and no `show` command runs.
 - Sending the notes while a pane is open is refused: it would paste
   into the agent.
-- Each refusal says that a person does this at the keyboard.
+- Each refusal says that a person does this at the keyboard, and that
+  the control channel does not show or reach an agent's terminal
+  (`Refusal::KeyboardOnly`).
 - **While a pane has the keys, the control channel changes nothing on
   screen.** `press`, `type`, `run`, `open` and `quit` are refused before
   they do anything, a board command too, with one refusal that says a
@@ -401,6 +407,27 @@ holds for a change that lands later (a saved sidebar width read back after
 the command), and no sequence of control commands, followed by any number
 of frames, ends with the keys in a pane that did not have them. The cost,
 accepted: an agent cannot drive the board while a person types in a pane.
+
+Note (2026-12-06, UPR-191): the refusal of `g w` covered only the embedded
+pane. The two older routes still ran from the control channel: inside herdr,
+`g w` asked herdr's plugin to focus the agent's pane, and with `[agent] show`
+set it ran that command, which brings the agent's terminal beside
+linear-tui. No byte reached the agent, but its terminal moved in front of the
+person, so their next keys could land in it. The rule now covers every way
+of showing an agent's terminal: `g w` from the control channel is refused in
+the use case, before any other answer (even "No agent is working on ENG-42"
+or a missing setting), with the one refusal the pane already used, its words
+widened to "does not show or reach an agent's terminal". The runtime's
+backstop (`Reach`) undoes a herdr `Focus` or a `Show` that slips past it as
+it undoes a pane request. This changes shipped behaviour: a script that
+brought an agent forward with `linear-tui tui press "g w"` or `tui run` is
+now refused. `g w` from the person's keyboard is unchanged on every route.
+The other ways linear-tui shows an agent were checked: a click acts only on
+the pane and reaches the app only from the terminal; nothing follows a
+hand-off or a launch restore by showing an agent. Two things stay open: a
+`g` sent alone by the control channel leaves the chord waiting, so the
+person's next `w` runs their own `g w`; and `Ctrl+S` inside herdr with no
+pane open still hands the notes to an agent from the control channel.
 
 ### Rows
 

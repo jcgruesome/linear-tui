@@ -36,11 +36,6 @@ pub enum Hands {
     Control,
 }
 
-/// Why the control channel was refused: an agent's terminal is reached only
-/// by the person at the keyboard.
-pub const KEYBOARD_ONLY: &str =
-    "A person does this at the keyboard: the control channel does not reach an agent's terminal";
-
 /// Where the pane is drawn, as `tui screen` reads it: every cell of `area`
 /// (the pane with its title) is blank, but for `line` on its first row and
 /// the cells of `shown`, which overlays drew over it.
@@ -326,10 +321,12 @@ fn typed(code: KeyCode) -> KeyEvent {
 
 /// What the keyboard and the mouse do with a pane.
 impl App {
-    /// Whether the control channel is acting; if so, note that it was refused.
-    /// Every action that would reach an agent's terminal asks this first and
-    /// does nothing when it answers true: only a person at the keyboard opens,
-    /// closes or focuses a pane, or types into one.
+    /// Whether the control channel is acting; if so, note that it was refused
+    /// (`Refusal::KeyboardOnly`). Every action that would show or reach an
+    /// agent's terminal asks this first and does nothing when it answers
+    /// true: only a person at the keyboard opens, closes or focuses a pane,
+    /// types into one, or has herdr or the `show` command bring an agent
+    /// forward.
     pub(super) fn refuse_control(&mut self) -> bool {
         let control = self.hands == Hands::Control;
         if control {

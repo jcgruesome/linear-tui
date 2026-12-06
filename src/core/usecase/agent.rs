@@ -3,7 +3,7 @@
 //!
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
-//! opens a hosted agent's pane inside linear-tui. [`hand_off`] starts a new agent on an issue, and
+//! opens a hosted agent's pane inside linear-tui, for a person only. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
 //! [`covering_pane_takes_the_keys`] says when a pane over the whole board
@@ -111,6 +111,15 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 /// Inside herdr, herdr brings that agent's pane to the front. Elsewhere the
 /// user's own `show` command does it, told the issue and the agent's pane:
 /// it brings the agent beside linear-tui, or sends back one already there.
+///
+/// Only a person shows an agent's terminal. Asked through the control
+/// channel (`control`: `linear-tui tui press` or `run`), `g w` is refused
+/// before anything else, whatever it would have done: it opens, closes or
+/// swaps no pane, asks herdr to focus no pane, and runs no `show` command,
+/// since any of these can put an agent's terminal where the person's next
+/// keys land. It is refused even where it would only have said why it
+/// could not: the control channel is told only that a person does this.
+#[expect(clippy::too_many_arguments, reason = "all g w weighs")]
 pub fn jump(
     agents: &[AgentLink],
     hosted: &[Hosted],
@@ -119,7 +128,11 @@ pub fn jump(
     identifier: &str,
     herdr: bool,
     show: Option<&str>,
+    control: bool,
 ) -> Result<Request, Refusal> {
+    if control {
+        return Err(Refusal::KeyboardOnly);
+    }
     if shown.is_some_and(|s| s.eq_ignore_ascii_case(identifier)) {
         return Ok(Request::ClosePane);
     }
@@ -179,10 +192,12 @@ pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_l
 /// (`linear-tui tui screen`, `press`, `type`, `run`, `open`, `quit`), while
 /// it shows an agent's pane.
 ///
-/// Only a person at the keyboard reaches an agent's terminal. The control
-/// channel never opens, closes or focuses a pane, sends it a key or text,
-/// or sends the notes while a pane is open; each of those is refused where
-/// it is taken, with words saying that a person does it at the keyboard.
+/// Only a person at the keyboard shows or reaches an agent's terminal. The
+/// control channel never opens, closes or focuses a pane, sends it a key or
+/// text, or sends the notes while a pane is open, and never has herdr or the
+/// `show` command bring an agent forward ([`jump`]); each of those is refused
+/// where it is taken, with words saying that a person does it at the
+/// keyboard.
 ///
 /// While a pane has the keys, a person is using the agent's terminal, and
 /// the control channel changes nothing on screen: every command that acts
@@ -599,7 +614,7 @@ mod tests {
     #[test]
     fn jumping_focuses_that_agents_pane() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None),
+            jump(&agents(), &[], None, true, "ENG-42", true, None, false),
             Ok(Request::Focus {
                 pane: "w2:p1".into()
             })
@@ -610,7 +625,7 @@ mod tests {
     #[test]
     fn jumping_to_an_issue_nobody_works_on_says_so() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-7", true, None),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, false),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -620,7 +635,7 @@ mod tests {
     #[test]
     fn jumping_needs_herdr_or_a_show_command() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", false, None),
+            jump(&agents(), &[], None, true, "ENG-42", false, None, false),
             Err(Refusal::NoShowCommand)
         );
     }
@@ -630,7 +645,16 @@ mod tests {
     #[test]
     fn outside_herdr_the_show_command_reaches_the_agent() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", false, Some("dock")),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                Some("dock"),
+                false
+            ),
             Ok(Request::Show(Show {
                 command: "dock".into(),
                 identifier: "ENG-42".into(),
@@ -643,7 +667,16 @@ mod tests {
     #[test]
     fn inside_herdr_herdr_reaches_the_agent() {
         assert!(matches!(
-            jump(&agents(), &[], None, true, "ENG-42", true, Some("dock")),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                true,
+                Some("dock"),
+                false
+            ),
             Ok(Request::Focus { .. })
         ));
     }
@@ -652,7 +685,16 @@ mod tests {
     #[test]
     fn the_show_command_is_not_run_for_an_issue_nobody_works_on() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-7", false, Some("dock")),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-7",
+                false,
+                Some("dock"),
+                false
+            ),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -1520,7 +1562,7 @@ mod tests {
     fn g_w_on_a_running_hosted_agent_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], None, true, "eng-42", false, None),
+            jump(&[], &[h], None, true, "eng-42", false, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -1532,7 +1574,7 @@ mod tests {
     fn g_w_on_an_exited_hosted_agent_still_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Done);
         assert_eq!(
-            jump(&[], &[h], None, true, "ENG-42", false, None),
+            jump(&[], &[h], None, true, "ENG-42", false, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -1544,7 +1586,16 @@ mod tests {
     fn g_w_on_the_issue_the_pane_shows_closes_it() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], Some("ENG-42"), true, "eng-42", false, None),
+            jump(
+                &[],
+                &[h],
+                Some("ENG-42"),
+                true,
+                "eng-42",
+                false,
+                None,
+                false
+            ),
             Ok(Request::ClosePane)
         );
     }
@@ -1553,7 +1604,7 @@ mod tests {
     #[test]
     fn g_w_closes_a_pane_whose_host_has_gone() {
         assert_eq!(
-            jump(&[], &[], Some("ENG-42"), true, "ENG-42", false, None),
+            jump(&[], &[], Some("ENG-42"), true, "ENG-42", false, None, false),
             Ok(Request::ClosePane)
         );
     }
@@ -1563,7 +1614,16 @@ mod tests {
     fn g_w_on_another_hosted_agent_swaps_the_pane() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], Some("ENG-51"), true, "ENG-42", false, None),
+            jump(
+                &[],
+                &[h],
+                Some("ENG-51"),
+                true,
+                "ENG-42",
+                false,
+                None,
+                false
+            ),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -1575,7 +1635,7 @@ mod tests {
     fn a_hosted_agent_of_another_version_is_refused_and_runs_on() {
         let mut h = hosted("ENG-42", AgentStatus::Working);
         h.showable = false;
-        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None).unwrap_err();
+        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
@@ -1588,7 +1648,7 @@ mod tests {
     #[test]
     fn a_build_without_the_embedded_terminal_says_so() {
         let h = hosted("ENG-42", AgentStatus::Working);
-        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None).unwrap_err();
+        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
         assert_eq!(
             refusal.to_string(),
@@ -1604,7 +1664,7 @@ mod tests {
         let mut links = agents();
         links.push(h.link());
         assert_eq!(
-            jump(&links, &[h], None, true, "ENG-42", true, None),
+            jump(&links, &[h], None, true, "ENG-42", true, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -1615,11 +1675,20 @@ mod tests {
     #[test]
     fn with_no_hosted_agent_g_w_goes_where_it_went() {
         assert!(matches!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None),
+            jump(&agents(), &[], None, true, "ENG-42", true, None, false),
             Ok(Request::Focus { .. })
         ));
         assert!(matches!(
-            jump(&agents(), &[], None, true, "ENG-42", false, Some("dock")),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                Some("dock"),
+                false
+            ),
             Ok(Request::Show(_))
         ));
     }
@@ -1627,10 +1696,109 @@ mod tests {
     /// Without herdr, a show command or a hosted agent, the user is told every way to reach one.
     #[test]
     fn the_refusal_names_both_ways_to_reach_an_agent() {
-        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None).unwrap_err();
+        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NoShowCommand);
         let words = refusal.to_string();
         assert!(words.contains("linear-tui agent start"), "{words}");
         assert!(words.contains("`show`"), "{words}");
+    }
+
+    // ------------------------------------------- g w from the control channel
+
+    /// From the control channel, `g w` asks herdr to focus no agent's pane.
+    #[test]
+    fn g_w_from_the_control_channel_asks_herdr_to_focus_nothing() {
+        assert_eq!(
+            jump(&agents(), &[], None, true, "ENG-42", true, None, true),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` runs no `show` command.
+    #[test]
+    fn g_w_from_the_control_channel_runs_no_show_command() {
+        assert_eq!(
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                Some("dock"),
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` opens no hosted agent's pane, and
+    /// swaps none for it.
+    #[test]
+    fn g_w_from_the_control_channel_opens_no_pane() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        for shown in [None, Some("ENG-51")] {
+            assert_eq!(
+                jump(
+                    &[],
+                    std::slice::from_ref(&h),
+                    shown,
+                    true,
+                    "ENG-42",
+                    false,
+                    None,
+                    true
+                ),
+                Err(Refusal::KeyboardOnly),
+                "{shown:?}"
+            );
+        }
+    }
+
+    /// From the control channel, `g w` closes no pane.
+    #[test]
+    fn g_w_from_the_control_channel_closes_no_pane() {
+        assert_eq!(
+            jump(
+                &[],
+                &[],
+                Some("ENG-42"),
+                true,
+                "ENG-42",
+                true,
+                Some("dock"),
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` is refused even where it would only
+    /// have said why it could not reach an agent.
+    #[test]
+    fn g_w_from_the_control_channel_is_refused_before_any_other_answer() {
+        let mut stale = hosted("ENG-42", AgentStatus::Working);
+        stale.showable = false;
+        let fresh = hosted("ENG-42", AgentStatus::Working);
+        let cases = [
+            jump(&[], &[], None, true, "ENG-42", false, None, true),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, true),
+            jump(&[], &[fresh], None, false, "ENG-42", false, None, true),
+            jump(&[], &[stale], None, true, "ENG-42", false, None, true),
+        ];
+        for (n, outcome) in cases.into_iter().enumerate() {
+            assert_eq!(outcome, Err(Refusal::KeyboardOnly), "case {n}");
+        }
+    }
+
+    /// The refusal says a person does this, and that the control channel
+    /// neither shows nor reaches an agent's terminal.
+    #[test]
+    fn the_control_channels_refusal_says_a_person_does_this() {
+        assert_eq!(
+            Refusal::KeyboardOnly.to_string(),
+            "A person does this at the keyboard: the control channel does not show or reach an \
+             agent's terminal"
+        );
     }
 }
