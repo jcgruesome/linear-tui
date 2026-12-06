@@ -2701,6 +2701,270 @@ mod tests {
             );
         }
 
+        // Reading back, the wheel and the notes, end to end.
+
+        /// The pane's last screen, as text, one line per row.
+        fn pane_text(runtime: &Runtime) -> String {
+            let Some(pane) = runtime.app.pane.as_ref() else {
+                return String::new();
+            };
+            let screen = &pane.screen;
+            (0..screen.rows)
+                .map(|y| {
+                    let line: String = (0..screen.cols)
+                        .filter_map(|x| screen.cell(x, y))
+                        .map(|cell| match cell.text.as_str() {
+                            "" => " ",
+                            text => text,
+                        })
+                        .collect();
+                    line.trim_end().to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        /// How far back the pane's view is.
+        fn back(runtime: &Runtime) -> usize {
+            runtime
+                .app
+                .pane
+                .as_ref()
+                .map_or(0, |pane| pane.screen.scrolled_back)
+        }
+
+        /// The frame's first row, where the pane's title is.
+        fn title_row(text: &str) -> &str {
+            text.lines().next().unwrap_or_default()
+        }
+
+        /// `Shift+PageUp` or `Shift+PageDown`, as the terminal delivers it.
+        fn page(runtime: &mut Runtime, up: bool) {
+            let code = if up {
+                KeyCode::PageUp
+            } else {
+                KeyCode::PageDown
+            };
+            event::handle(
+                &mut runtime.app,
+                Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)),
+            );
+            runtime.touch();
+        }
+
+        /// A turn of the wheel up over the middle of the pane, as the
+        /// terminal delivers it.
+        fn wheel_up_over_the_pane(runtime: &mut Runtime) {
+            let inner = runtime.app.frame.pane_inner;
+            let mouse = crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::ScrollUp,
+                column: inner.x + inner.width / 2,
+                row: inner.y + inner.height / 2,
+                modifiers: KeyModifiers::NONE,
+            };
+            event::handle(&mut runtime.app, Event::Mouse(mouse));
+            runtime.touch();
+        }
+
+        /// A note on the view, `look`, written by the person at the keyboard.
+        fn noted(runtime: &mut Runtime) {
+            runtime.app.start_note_on_view();
+            for c in "look".chars() {
+                runtime.app.view.note.insert(c);
+            }
+            runtime.app.submit_note();
+            assert_eq!(runtime.app.notes.len(), 1);
+        }
+
+        /// `Ctrl+S`, as the terminal delivers it.
+        fn ctrl_s(runtime: &mut Runtime) {
+            let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+            event::handle(&mut runtime.app, Event::Key(key));
+            runtime.touch();
+        }
+
+        /// Shift+PageUp reads back what the agent printed, and the title
+        /// says the view is back from the bottom. The pane is 38 rows high,
+        /// so a page up from the bottom (`200`) shows `126` to `163`.
+        #[tokio::test]
+        async fn shift_page_up_reads_back_what_the_agent_printed() {
+            let (_running, mut runtime, mut terminal) = shown("rt-sb-a", "seq 1 200; cat").await;
+            open(&mut runtime, &mut terminal, "200").await;
+            page(&mut runtime, true);
+            until(
+                &mut runtime,
+                &mut terminal,
+                "a page back",
+                |runtime, text| {
+                    let shown = pane_text(runtime);
+                    shown.lines().any(|line| line == "150")
+                        && !shown.lines().any(|line| line == "200")
+                        && title_row(text).contains("lines back")
+                },
+            )
+            .await;
+        }
+
+        /// While the person reads back, the agent's output does not move the
+        /// view: it stays where it was put, and the count in the title grows.
+        #[tokio::test]
+        async fn reading_back_stays_put_while_the_agent_prints() {
+            let (_running, mut runtime, mut terminal) = shown(
+                "rt-sb-b",
+                "seq 1 200; while :; do echo tick; sleep 0.1; done",
+            )
+            .await;
+            open(&mut runtime, &mut terminal, "tick").await;
+            page(&mut runtime, true);
+            until(&mut runtime, &mut terminal, "a page back", |runtime, _| {
+                back(runtime) > 0
+            })
+            .await;
+            let read = pane_text(&runtime);
+            let first = back(&runtime);
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(1) {
+                runtime.send_queued(Instant::now());
+                runtime.settle(false, Instant::now());
+                runtime.draw(&mut terminal).unwrap();
+                assert_eq!(pane_text(&runtime), read, "the view moved");
+                tokio::time::sleep(ms(5)).await;
+            }
+            assert!(back(&runtime) > first, "{} then {}", first, back(&runtime));
+        }
+
+        /// A key typed after reading back shows the bottom again.
+        #[tokio::test]
+        async fn a_key_after_reading_back_shows_the_bottom() {
+            let (_running, mut runtime, mut terminal) = shown("rt-sb-c", "seq 1 200; cat").await;
+            open(&mut runtime, &mut terminal, "200").await;
+            page(&mut runtime, true);
+            until(&mut runtime, &mut terminal, "a page back", |_, text| {
+                title_row(text).contains("lines back")
+            })
+            .await;
+            press(&mut runtime, "x");
+            until(
+                &mut runtime,
+                &mut terminal,
+                "x at the bottom",
+                |runtime, text| {
+                    back(runtime) == 0
+                        && pane_text(runtime).lines().any(|line| line == "x")
+                        && !title_row(text).contains("lines back")
+                },
+            )
+            .await;
+        }
+
+        /// The wheel over the pane reads back, and the board's cursor stays.
+        #[tokio::test]
+        async fn the_wheel_over_the_pane_reads_back() {
+            let (_running, mut runtime, mut terminal) = shown("rt-sb-d", "seq 1 200; cat").await;
+            open(&mut runtime, &mut terminal, "200").await;
+            leave(&mut runtime);
+            let selected = runtime.app.selected_index();
+            wheel_up_over_the_pane(&mut runtime);
+            until(&mut runtime, &mut terminal, "three rows back", |_, text| {
+                title_row(text).contains("3 lines back")
+            })
+            .await;
+            assert_eq!(runtime.app.selected_index(), selected);
+        }
+
+        /// The wheel reaches an agent that tracks the mouse.
+        #[tokio::test]
+        async fn the_wheel_reaches_an_agent_that_tracks_the_mouse() {
+            let (_running, mut runtime, mut terminal) =
+                shown("rt-sb-e", "printf '\\033[?1000h\\033[?1006hready'; cat -v").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            wheel_up_over_the_pane(&mut runtime);
+            until(&mut runtime, &mut terminal, "the wheel", |runtime, _| {
+                pane_text(runtime).contains("^[[<64;")
+            })
+            .await;
+        }
+
+        /// Ctrl+S with the board focused pastes the notes into the agent,
+        /// between the markers, and submits nothing.
+        #[tokio::test]
+        async fn ctrl_s_pastes_the_notes_into_the_pane_unsubmitted() {
+            let (_running, mut runtime, mut terminal) =
+                shown("rt-sb-f", "printf '\\033[?2004hready'; cat -v").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            leave(&mut runtime);
+            noted(&mut runtime);
+            ctrl_s(&mut runtime);
+            until(
+                &mut runtime,
+                &mut terminal,
+                "the pasted notes",
+                |runtime, _| {
+                    let shown = pane_text(runtime);
+                    shown.contains("^[[200~") && shown.contains("look") && shown.contains("^[[201~")
+                },
+            )
+            .await;
+            assert!(runtime.app.notes.is_empty());
+            assert!(runtime.app.pane_has_keys());
+        }
+
+        /// Ctrl+S to an agent that does not take a paste whole sends it
+        /// nothing, says why, and keeps the note. A key typed after it puts
+        /// the two in order at the host.
+        #[tokio::test]
+        async fn ctrl_s_to_an_agent_that_does_not_take_a_paste_whole_sends_nothing() {
+            let (running, mut runtime, mut terminal) =
+                shown("rt-sb-g", "printf 'ready'; cat -v").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            leave(&mut runtime);
+            noted(&mut runtime);
+            let inputs = running.inputs();
+            ctrl_s(&mut runtime);
+            assert_eq!(
+                runtime.app.view.status_message.as_deref(),
+                Some(
+                    "ENG-42's agent does not take a paste whole, so the notes were not sent: \
+                     their lines would be submitted one by one"
+                )
+            );
+            assert_eq!(runtime.app.notes.len(), 1);
+            leave(&mut runtime);
+            press(&mut runtime, "x");
+            until(&mut runtime, &mut terminal, "x", |runtime, _| {
+                pane_text(runtime).contains("readyx")
+            })
+            .await;
+            assert_eq!(running.inputs(), inputs + 1);
+        }
+
+        /// The row beside the pane turns `Blocked` as soon as the agent in
+        /// the pane rings, from the pane, not the watcher: the watcher is
+        /// stopped before the bell.
+        #[tokio::test]
+        async fn the_row_beside_the_pane_turns_blocked_when_the_agent_rings() {
+            let (_running, mut runtime, mut terminal) =
+                shown("rt-sb-h", "printf ready; read x; printf '\\a'; cat").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            runtime.hosts = None;
+            assert_ne!(
+                runtime.app.agent_for("ENG-42").map(|a| a.status),
+                Some(AgentStatus::Blocked)
+            );
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            event::handle(&mut runtime.app, Event::Key(enter));
+            runtime.touch();
+            until(
+                &mut runtime,
+                &mut terminal,
+                "the row blocked",
+                |runtime, _| {
+                    runtime.app.agent_for("ENG-42").map(|a| a.status) == Some(AgentStatus::Blocked)
+                },
+            )
+            .await;
+        }
+
         /// The cost of one idle pass of the loop with a pane open on `cat`,
         /// which runs every 5 ms. Ignored by default, since a debug build's
         /// timings mean nothing. Run with `cargo test --release --features
