@@ -1515,6 +1515,7 @@ mod tests {
                 here: std::path::PathBuf::from("/r/here"),
                 teams: Default::default(),
                 general: Default::default(),
+                here_entry: Default::default(),
                 repositories: Vec::new(),
             },
             panes: true,

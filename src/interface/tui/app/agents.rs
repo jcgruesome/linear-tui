@@ -197,6 +197,7 @@ mod tests {
             here: "/r/here".into(),
             teams: Default::default(),
             general: Default::default(),
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }

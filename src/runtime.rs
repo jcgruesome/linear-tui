@@ -2220,6 +2220,7 @@ mod tests {
                     worktree: Some(crate::core::entity::WorktreeKind::None),
                     ..Default::default()
                 },
+                here_entry: Default::default(),
                 repositories: Vec::new(),
             });
             let mut runtime = runtime_on(app);

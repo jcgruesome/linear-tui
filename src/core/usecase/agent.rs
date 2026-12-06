@@ -216,7 +216,10 @@ pub const WORKTREE_LINE: &str =
 /// runs in when it is one of the team's repositories, else the team's
 /// first; a team with no repositories set works in the one linear-tui runs
 /// in. That repository's own settings apply, each from its own entry, else
-/// `[agent]`. With no coding agent set, the user is told where to choose
+/// `[agent]`: for the repository linear-tui runs in, its own entry is the
+/// one that applies to the folder it runs in, as Settings shows it (a
+/// subfolder's or a worktree's own entry counts); for any other, the entry
+/// of its root. With no coding agent set, the user is told where to choose
 /// one, before the refusals about the agent's command and profile above. A
 /// git worktree needs Linear's branch name for the issue; a worktree made by
 /// a command needs that command.
@@ -818,6 +821,7 @@ mod tests {
             here: PathBuf::from("/r/here"),
             teams: Default::default(),
             general: Default::default(),
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }
@@ -1640,6 +1644,7 @@ mod tests {
                 worktree: Some(worktree),
                 ..RepoSettings::default()
             },
+            here_entry: Default::default(),
             repositories: Vec::new(),
         }
     }

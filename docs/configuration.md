@@ -196,7 +196,11 @@ git worktree add "../acme-app-worktrees/$LINEAR_TUI_SLUG" -b "$LINEAR_TUI_BRANCH
 for the directory linear-tui runs in: its `[workspaces."<path>"]` entry, then
 `[agent]`. `harness`, `harness_profile`, `worktree`, `worktree_dir`,
 `worktree_command` and `setup` are read for the repository the hand-off chose:
-that repository's own entry, then `[agent]`, key by key. `harness_command` is
+that repository's own entry, then `[agent]`, key by key. When it chose the
+repository linear-tui runs in, that entry is the one that applies to the
+folder linear-tui runs in, as "This directory" in Settings shows it (a
+subfolder's own entry wins over the root's); for any other repository, it is
+the entry of that repository's root. `harness_command` is
 read from `[agent]` only. So, run from anywhere, a hand-off of an `ENG` issue
 to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 "~/.claude-acme"`.

@@ -117,6 +117,10 @@ pub struct HandoffSettings {
     pub teams: BTreeMap<String, Vec<PathBuf>>,
     /// What `[agent]` sets.
     pub general: RepoSettings,
+    /// What the `[workspaces."<path>"]` entry that applies to the folder
+    /// linear-tui runs in sets (the nearest one within its repository, as
+    /// the Settings screen's "This directory" shows); empty with none.
+    pub here_entry: RepoSettings,
     /// What each `[workspaces."<path>"]` entry sets, by its folder.
     pub repositories: Vec<(PathBuf, RepoSettings)>,
 }
@@ -143,14 +147,20 @@ impl HandoffSettings {
     }
 
     /// The settings of `repository`: each key from the repository's own
-    /// entry, else from `[agent]`, else its default.
+    /// entry, else from `[agent]`, else its default. The repository's own
+    /// entry is, for the repository linear-tui runs in, the one that applies
+    /// to the folder it runs in (so a subfolder's or a worktree's own entry
+    /// counts, as in Settings); for any other, the entry of its root.
     pub fn resolve(&self, repository: &Path) -> Resolved {
         let empty = RepoSettings::default();
-        let own = self
-            .repositories
-            .iter()
-            .find(|(path, _)| path == repository)
-            .map_or(&empty, |(_, settings)| settings);
+        let own = if repository == self.here {
+            &self.here_entry
+        } else {
+            self.repositories
+                .iter()
+                .find(|(path, _)| path == repository)
+                .map_or(&empty, |(_, settings)| settings)
+        };
         let general = &self.general;
         Resolved {
             harness: own.harness.clone().or_else(|| general.harness.clone()),
@@ -319,8 +329,44 @@ mod tests {
                 .into_iter()
                 .collect(),
             general: RepoSettings::default(),
+            here_entry: RepoSettings::default(),
             repositories: Vec::new(),
         }
+    }
+
+    /// The repository linear-tui runs in takes the entry that applies to the
+    /// folder it runs in; another repository takes the entry of its root.
+    #[test]
+    fn here_takes_the_entry_of_the_folder_linear_tui_runs_in() {
+        let mut settings = settings("/r/here", &[]);
+        settings.here_entry = RepoSettings {
+            harness: Some("codex".into()),
+            ..RepoSettings::default()
+        };
+        settings.repositories = vec![
+            (
+                PathBuf::from("/r/here"),
+                RepoSettings {
+                    harness: Some("pi".into()),
+                    ..RepoSettings::default()
+                },
+            ),
+            (
+                PathBuf::from("/r/a"),
+                RepoSettings {
+                    harness: Some("goose".into()),
+                    ..RepoSettings::default()
+                },
+            ),
+        ];
+        assert_eq!(
+            settings.resolve(Path::new("/r/here")).harness.as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            settings.resolve(Path::new("/r/a")).harness.as_deref(),
+            Some("goose")
+        );
     }
 
     #[test]
