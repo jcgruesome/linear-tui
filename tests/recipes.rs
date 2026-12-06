@@ -11,7 +11,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::RwLock;
 
 const CMUX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/cmux.sh");
 const HOST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/host.sh");
@@ -45,6 +46,35 @@ struct Outcome {
     argv: Vec<String>,
     /// The environment the agent ran in; empty for `host.sh`.
     env: String,
+}
+
+/// Held for writing while a stub executable is written and closed, and for
+/// reading around every spawn. Tests run in parallel threads of one process:
+/// a thread that forks while another still has a stub open for writing gives
+/// the child a copy of that write descriptor until the child's exec, and an
+/// exec of the stub meanwhile fails with ETXTBSY ("Text file busy"). The
+/// recipes swallow such failures (`ps ... 2>/dev/null || continue`), so the
+/// symptom was an empty result. `spawn` returns only after the child has
+/// exec'd, so no child outlives its read guard holding a stub open.
+static STUB_WRITES: RwLock<()> = RwLock::new(());
+
+fn spawn(command: &mut Command) -> Child {
+    let _fork_window = STUB_WRITES.read().unwrap();
+    command.spawn().unwrap()
+}
+
+/// `Command::output`, with the spawn under the guard of `STUB_WRITES`.
+fn output(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(command).wait_with_output().unwrap()
+}
+
+/// `Command::status`, with the spawn under the guard of `STUB_WRITES`.
+fn status(command: &mut Command) -> ExitStatus {
+    spawn(command).wait().unwrap()
 }
 
 struct Lab {
@@ -100,6 +130,7 @@ impl Lab {
 
     fn stub(&self, name: &str, body: &str) {
         let file = self.dir.join("bin").join(name);
+        let _no_forks = STUB_WRITES.write().unwrap();
         fs::write(&file, format!("#!/bin/sh\n{body}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -136,12 +167,12 @@ impl Lab {
 
     fn assert_stubs_win(&self) {
         for name in ["claude", "cmux", "linear-tui"] {
-            let found = Command::new("sh")
-                .args(["-c", &format!("command -v {name}")])
-                .env_clear()
-                .env("PATH", &self.path)
-                .output()
-                .unwrap();
+            let found = output(
+                Command::new("sh")
+                    .args(["-c", &format!("command -v {name}")])
+                    .env_clear()
+                    .env("PATH", &self.path),
+            );
             assert_eq!(
                 String::from_utf8(found.stdout).unwrap().trim(),
                 self.dir.join("bin").join(name).to_str().unwrap(),
@@ -169,13 +200,12 @@ impl Lab {
     }
 
     fn git(&self, args: &[&str]) {
-        let status = self
-            .command("git")
-            .arg("-C")
-            .arg(self.dir.join("ws"))
-            .args(args)
-            .status()
-            .unwrap();
+        let status = status(
+            self.command("git")
+                .arg("-C")
+                .arg(self.dir.join("ws"))
+                .args(args),
+        );
         assert!(status.success(), "git {args:?} failed");
     }
 
@@ -197,28 +227,27 @@ impl Lab {
 
     /// Run a recipe with `extra` set on top of what linear-tui always sets.
     fn run(&self, recipe: Recipe, extra: &[(&str, &str)]) -> Outcome {
-        let output = self
-            .command("sh")
-            .arg(recipe.script())
-            .env("LINEAR_TUI_ISSUE", "ENG-42")
-            .env("LINEAR_TUI_BRANCH", "feat/eng-42")
-            .env("LINEAR_TUI_PROMPT_FILE", self.dir.join("prompt"))
-            .env("LINEAR_TUI_WORKSPACE", self.dir.join("ws"))
-            .envs(extra.iter().copied())
-            .output()
-            .unwrap();
+        let output = output(
+            self.command("sh")
+                .arg(recipe.script())
+                .env("LINEAR_TUI_ISSUE", "ENG-42")
+                .env("LINEAR_TUI_BRANCH", "feat/eng-42")
+                .env("LINEAR_TUI_PROMPT_FILE", self.dir.join("prompt"))
+                .env("LINEAR_TUI_WORKSPACE", self.dir.join("ws"))
+                .envs(extra.iter().copied()),
+        );
         let stderr = String::from_utf8(output.stderr).unwrap();
         if output.status.success() && matches!(recipe, Recipe::Cmux) {
             // What a new terminal does: runs the line with nothing but PATH.
             let line = fs::read_to_string(self.out("cmux-command")).unwrap();
-            let status = Command::new("sh")
-                .args(["-c", &line])
-                .env_clear()
-                .env("PATH", &self.path)
-                .env("TMPDIR", self.dir.join("tmp"))
-                .current_dir(&self.dir)
-                .status()
-                .unwrap();
+            let status = status(
+                Command::new("sh")
+                    .args(["-c", &line])
+                    .env_clear()
+                    .env("PATH", &self.path)
+                    .env("TMPDIR", self.dir.join("tmp"))
+                    .current_dir(&self.dir),
+            );
             assert!(status.success(), "the terminal's command failed: {line}");
         }
         Outcome {
@@ -426,13 +455,7 @@ mod cmux_agents {
                     vec!["commit", "-q", "--allow-empty", "-m", "init"],
                     vec!["checkout", "-q", "-b", branch],
                 ] {
-                    let status = self
-                        .command("git")
-                        .arg("-C")
-                        .arg(&repo)
-                        .args(&git)
-                        .status()
-                        .unwrap();
+                    let status = status(self.command("git").arg("-C").arg(&repo).args(&git));
                     assert!(status.success(), "git {git:?} failed");
                 }
                 // One process per line of `args`, in that order.
@@ -479,16 +502,29 @@ mod cmux_agents {
                 ),
             );
             for name in ["ps", "lsof", "cmux", "jq"] {
-                let found = Command::new("sh")
-                    .args(["-c", &format!("command -v {name}")])
-                    .env_clear()
-                    .env("PATH", &self.path)
-                    .output()
-                    .unwrap();
+                let found = output(
+                    Command::new("sh")
+                        .args(["-c", &format!("command -v {name}")])
+                        .env_clear()
+                        .env("PATH", &self.path),
+                );
                 assert_eq!(
                     String::from_utf8(found.stdout).unwrap().trim(),
                     self.dir.join("bin").join(name).to_str().unwrap(),
                     "{name} must resolve to the scratch bin"
+                );
+            }
+            // The script discards the stderr of `ps` and `lsof` and skips a
+            // failed one, so a stub that cannot be executed would only show as
+            // an empty result. Run each once here, where it is named: status
+            // 126 or 127 is the shell failing to exec it.
+            for name in ["ps", "lsof", "cmux"] {
+                let probe = output(&mut self.command(name));
+                assert!(
+                    !matches!(probe.status.code(), Some(126 | 127) | None),
+                    "the stub {name} could not be executed: {}\nstderr: {}",
+                    probe.status,
+                    String::from_utf8_lossy(&probe.stderr)
                 );
             }
             // The script runs where files are named like agents, so that
@@ -498,15 +534,18 @@ mod cmux_agents {
             for name in ["claude", "pi"] {
                 fs::write(cwd.join(name), "").unwrap();
             }
-            let output = self
-                .command("sh")
-                .current_dir(&cwd)
-                .arg(AGENTS_SH)
-                .envs(env.iter().copied())
-                .output()
-                .unwrap();
+            let output = output(
+                self.command("sh")
+                    .current_dir(&cwd)
+                    .arg(AGENTS_SH)
+                    .envs(env.iter().copied()),
+            );
             let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(output.status.success(), "{stderr}");
+            assert!(
+                output.status.success(),
+                "{AGENTS_SH} exited with {}\nstderr: {stderr}",
+                output.status
+            );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             json["agents"]
                 .as_array()
