@@ -321,7 +321,8 @@ The core stays free of I/O: the use cases ask through new
   `Shift+PageDown` scroll by a page.
 - **Painting.** Cells are painted from the render state into the frame's
   buffer: text, wide cells with their spacers skipped, bold, italic,
-  faint, underline, strikethrough, inverse. Palette colours go out as
+  faint, underline, strikethrough, inverse; concealed text (SGR 8) as
+  blanks in its colours, so it never shows. Palette colours go out as
   indexed colours and unset ones as the terminal's default, so the pane
   follows the user's theme; RGB goes out as RGB.
 - **Cursor.** Shown at the agent's position when the pane is focused and

@@ -52,6 +52,8 @@ pub struct PaneCell {
     pub underline: bool,
     pub strikethrough: bool,
     pub inverse: bool,
+    /// Text the agent concealed (SGR 8): painted as blank, never shown.
+    pub concealed: bool,
 }
 
 /// What an agent's terminal shows at one moment.

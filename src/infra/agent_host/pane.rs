@@ -138,6 +138,7 @@ fn read_cell(cell: &CellIteration<'_>) -> Result<PaneCell> {
         underline: style.underline != Underline::None,
         strikethrough: style.strikethrough,
         inverse: style.inverse,
+        concealed: style.invisible,
     })
 }
 
@@ -903,6 +904,15 @@ mod tests {
         let screen = read(7, 3, b"");
         assert_eq!((screen.cols, screen.rows), (7, 3));
         assert_eq!(screen.cells.len(), 21);
+    }
+
+    /// Text concealed (SGR 8) is read as concealed, and text after the
+    /// conceal is lifted (SGR 28) is not.
+    #[test]
+    fn concealed_text_is_read_as_concealed() {
+        let screen = read(80, 24, b"\x1b[8mA\x1b[28mB");
+        assert!(cell(&screen, 0, 0).concealed);
+        assert!(!cell(&screen, 1, 0).concealed);
     }
 
     /// The cursor is where the program left it, and none when it hid it.
