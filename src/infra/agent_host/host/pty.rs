@@ -7,16 +7,18 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::io::Errno;
+#[cfg(not(target_os = "linux"))]
+use rustix::process::test_kill_process_group;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, test_kill_process_group,
-    waitid,
+    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, waitid,
 };
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::{FromAgent, START_COLS, START_ROWS};
 use crate::core::entity::HostStart;
@@ -35,7 +37,7 @@ const HIDDEN_ENV: [&str; 4] = ["TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRA
 pub(super) struct Pty {
     pub(super) master: Box<dyn MasterPty + Send>,
     /// To the writer thread; `None` once writing failed.
-    pub(super) input: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    pub(super) input: Option<std::sync::mpsc::Sender<Queued>>,
     /// The agent's process id, which names its process group: portable-pty
     /// makes the agent a session leader.
     pub(super) group: Pid,
@@ -43,6 +45,75 @@ pub(super) struct Pty {
     /// that exited stays a zombie, so `group` still names its group, never
     /// a stranger's, and a stop can end what the agent left running.
     _reap: std::sync::mpsc::Sender<()>,
+}
+
+/// The bound on input waiting for the agent, shared by every connection
+/// and the host's own terminal. A client's frame waits for its turn, which
+/// comes once the frame before it has been written whole: so one frame at
+/// a time is on its way to the agent, and each reaches it whole, never
+/// mixed with another's. A connection reads a frame whole (up to
+/// `MAX_FRAME`, 16 MiB) before it waits, so the host holds at most the
+/// frame on its way plus one frame per connection waiting for its turn,
+/// plus the answers. The terminal's answers to the agent's queries
+/// have a budget of their own, so a large paste a reading agent works
+/// through never crowds them out; they queue behind the frame on its way.
+#[derive(Clone)]
+pub(super) struct Inputs {
+    turn: Arc<Semaphore>,
+    answers: Arc<Semaphore>,
+    answer_budget: usize,
+}
+
+/// Bytes for the agent, holding their turn or their budget until the writer
+/// thread has written them, or they are dropped.
+#[derive(Debug)]
+pub(super) struct Queued {
+    pub(super) bytes: Vec<u8>,
+    _held: OwnedSemaphorePermit,
+}
+
+impl Inputs {
+    /// With `answer_budget` bytes of answers that may wait, at least 1.
+    pub(super) fn new(answer_budget: usize) -> Result<Self> {
+        if answer_budget == 0
+            || answer_budget > Semaphore::MAX_PERMITS
+            || u32::try_from(answer_budget).is_err()
+        {
+            bail!("a budget of {answer_budget} bytes for the terminal's answers cannot be kept");
+        }
+        Ok(Self {
+            turn: Arc::new(Semaphore::new(1)),
+            answers: Arc::new(Semaphore::new(answer_budget)),
+            answer_budget,
+        })
+    }
+
+    /// The bytes of answers that may wait.
+    pub(super) fn answer_budget(&self) -> usize {
+        self.answer_budget
+    }
+
+    /// Wait for the turn of a client's frame: until the frame before it,
+    /// if any, has been written.
+    pub(super) async fn frame(&self, bytes: Vec<u8>) -> Queued {
+        let turn = Arc::clone(&self.turn)
+            .acquire_owned()
+            .await
+            .expect("the input turn is never closed");
+        Queued { bytes, _held: turn }
+    }
+
+    /// The terminal's answer with its room in the budget, or back when the
+    /// budget has no room for it now.
+    pub(super) fn answer(&self, bytes: Vec<u8>) -> std::result::Result<Queued, Vec<u8>> {
+        let Ok(count) = u32::try_from(bytes.len()) else {
+            return Err(bytes);
+        };
+        match Arc::clone(&self.answers).try_acquire_many_owned(count) {
+            Ok(room) => Ok(Queued { bytes, _held: room }),
+            Err(_) => Err(bytes),
+        }
+    }
 }
 
 /// What a signal to the agent's process group came to.
@@ -58,14 +129,95 @@ pub(super) fn signal_group(group: Pid, signal: Signal) -> std::io::Result<Signal
 }
 
 /// Whether the process group `group` may still have a member the host may
-/// signal, asked with signal 0. Meant for after the leader's exit. On macOS
-/// the answer is exact: a group whose only member is the unreaped leader
-/// answers EPERM (see `signal_outcome`). On Linux that zombie still counts
-/// as a member until the host reaps it, which it does only as it ends, so
-/// there the answer stays `true` and a stop waits for its kill.
+/// signal. Meant for after the leader's exit, while the host keeps the
+/// leader unreaped. Asked with signal 0: a group whose only member is the
+/// unreaped leader answers EPERM on macOS (see `signal_outcome`).
+#[cfg(not(target_os = "linux"))]
 pub(super) fn group_may_have_members(group: Pid) -> std::io::Result<bool> {
     let outcome = signal_outcome(test_kill_process_group(group), || leader_exited(group))?;
     Ok(outcome == Signalled::Delivered)
+}
+
+/// Whether the process group `group` may still have a member the host may
+/// signal. Meant for after the leader's exit, while the host keeps the
+/// leader unreaped. On Linux signal 0 cannot say: the unreaped leader
+/// counts as a member until the host reaps it, which it does only as it
+/// ends, so a stop would always wait for its kill. The members are looked
+/// up in `/proc` instead (see `others_in_group`).
+#[cfg(target_os = "linux")]
+pub(super) fn group_may_have_members(group: Pid) -> std::io::Result<bool> {
+    others_in_group(Path::new("/proc"), group)
+}
+
+/// Whether `proc`, laid out as Linux's `/proc`, shows a process of the group
+/// `group` other than its leader that has not exited (a zombie or a dying
+/// process does not count). A process that ends while it is looked up is
+/// gone. A process that forks and exits while `proc` is read may be missed,
+/// so a stop that finds the group empty still kills it before it ends.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> {
+    for entry in fs::read_dir(proc)? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue; // not a process: `self`, `sys`, …
+        };
+        if pid == group.as_raw_nonzero().get() {
+            continue;
+        }
+        let path = entry.path().join("stat");
+        // Bytes: a process's name need not be UTF-8 (the kernel cuts it at
+        // 15 bytes, inside a character as like as not).
+        let stat = match fs::read(&path) {
+            Ok(stat) => stat,
+            // It ended between the listing and the read.
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    || error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
+            {
+                continue;
+            }
+            // Another user's, with `/proc` mounted `hidepid`: the host could
+            // not signal it anyway, so it is nothing a stop waits for.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
+            Err(error) => return Err(error),
+        };
+        let (state, member_of) = state_and_group(&stat).ok_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "{} does not read as a process's stat: {:?}",
+                    path.display(),
+                    String::from_utf8_lossy(&stat)
+                ),
+            )
+        })?;
+        if member_of == group.as_raw_nonzero().get() && !matches!(state, b'Z' | b'X' | b'x') {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A process's state and process group from its `/proc/<pid>/stat`:
+/// `pid (comm) state ppid pgrp …`, where `comm` may hold spaces,
+/// parentheses and bytes that are not UTF-8, so the fields are read after
+/// its last `)`. They are ASCII.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn state_and_group(stat: &[u8]) -> Option<(u8, i32)> {
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
+    let mut fields = fields.split_whitespace();
+    let state = fields.next()?;
+    let _ppid = fields.next()?;
+    let group = fields.next()?.parse().ok()?;
+    match state.as_bytes() {
+        [state] => Some((*state, group)),
+        _ => None,
+    }
 }
 
 /// What a group signal that ended in `sent` came to. ESRCH: the group is
@@ -178,10 +330,7 @@ impl Pty {
         group: Pid,
         mut child: Box<dyn portable_pty::Child + Send + Sync>,
         events: mpsc::Sender<FromAgent>,
-    ) -> Result<(
-        std::sync::mpsc::Sender<Vec<u8>>,
-        std::sync::mpsc::Sender<()>,
-    )> {
+    ) -> Result<(std::sync::mpsc::Sender<Queued>, std::sync::mpsc::Sender<()>)> {
         let mut reader = master
             .try_clone_reader()
             .context("reading the agent's PTY")?;
@@ -215,13 +364,19 @@ impl Pty {
             .context("starting the agent's output thread")?;
 
         let mut writer = master.take_writer().context("writing the agent's PTY")?;
-        let (input, inputs) = std::sync::mpsc::channel::<Vec<u8>>();
+        // Unbounded as a channel, bounded by what each `Queued` holds (see
+        // `Inputs`), which it gives back once written. Each is written whole.
+        let (input, inputs) = std::sync::mpsc::channel::<Queued>();
         let failed = events.clone();
         std::thread::Builder::new()
             .name("agent-input".into())
             .spawn(move || {
-                for bytes in inputs {
-                    if let Err(error) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
+                for queued in inputs {
+                    let written = writer
+                        .write_all(&queued.bytes)
+                        .and_then(|()| writer.flush());
+                    drop(queued);
+                    if let Err(error) = written {
                         // Nobody to tell once the loop has ended.
                         let _ = failed.blocking_send(FromAgent::WriteFailed(error));
                         return;

@@ -19,6 +19,7 @@ use ghostty_vt::style::{StyleColor, Underline};
 use ghostty_vt::terminal::Mode;
 use ghostty_vt::{RenderState, Terminal, paste, snapshot};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
 use super::client::{self, Attached};
 use super::files::Agents;
@@ -138,6 +139,7 @@ fn read_cell(cell: &CellIteration<'_>) -> Result<PaneCell> {
         underline: style.underline != Underline::None,
         strikethrough: style.strikethrough,
         inverse: style.inverse,
+        concealed: style.invisible,
     })
 }
 
@@ -202,6 +204,10 @@ fn clamp(cols: u16, rows: u16) -> (u16, u16) {
 /// the connection closes, the thread ends, the agent runs on.
 pub struct Pane {
     commands: UnboundedSender<PaneCommand>,
+    /// Set by `Close`, and dropped with the pane: it reaches the engine even
+    /// while a send to the host is held back, which the commands, taken in
+    /// order, would wait behind.
+    closed: watch::Sender<bool>,
     events: mpsc::Receiver<PaneEvent>,
     screen: Slot,
     /// Whether `Exited` or `Lost` was told: after either, an engine that
@@ -220,8 +226,23 @@ impl Pane {
         fg: Option<Rgb>,
         bg: Option<Rgb>,
     ) -> Pane {
+        Self::open_holding(state_dir, identifier, cols, rows, fg, bg, HOLD_LIMIT)
+    }
+
+    /// [`Pane::open`], with a frame inside a hold kept back for up to
+    /// `hold_limit`.
+    fn open_holding(
+        state_dir: &Path,
+        identifier: &str,
+        cols: u16,
+        rows: u16,
+        fg: Option<Rgb>,
+        bg: Option<Rgb>,
+        hold_limit: Duration,
+    ) -> Pane {
         let (cols, rows) = clamp(cols, rows);
         let (commands, commands_rx) = unbounded_channel();
+        let (closed, closed_rx) = watch::channel(false);
         let (events_tx, events) = mpsc::channel();
         let screen: Slot = Arc::new(Mutex::new(None));
         let start = Start {
@@ -231,6 +252,7 @@ impl Pane {
             rows,
             fg,
             bg,
+            hold_limit,
         };
         let engine = Engine {
             events: events_tx.clone(),
@@ -238,7 +260,7 @@ impl Pane {
         };
         let spawned = std::thread::Builder::new()
             .name(format!("pane {identifier}"))
-            .spawn(move || engine.run(start, commands_rx));
+            .spawn(move || engine.run(start, commands_rx, closed_rx));
         if let Err(error) = spawned {
             // The receiver is right here: this send cannot fail.
             let _ = events_tx.send(PaneEvent::Lost(format!(
@@ -248,13 +270,19 @@ impl Pane {
         drop(events_tx);
         Pane {
             commands,
+            closed,
             events,
             screen,
             ended: false,
         }
     }
 
+    /// Never waits. `Close` ends the engine whatever it is doing, a send the
+    /// host holds back included.
     pub fn send(&self, command: PaneCommand) {
+        if command == PaneCommand::Close {
+            self.closed.send_replace(true);
+        }
         // An engine that has ended takes no command; `poll` tells why.
         let _ = self.commands.send(command);
     }
@@ -299,9 +327,11 @@ impl Pane {
     #[cfg(test)]
     fn stopped() -> Pane {
         let (commands, _) = unbounded_channel();
+        let (closed, _) = watch::channel(false);
         let (_, events) = mpsc::channel();
         Pane {
             commands,
+            closed,
             events,
             screen: Arc::new(Mutex::new(None)),
             ended: false,
@@ -311,9 +341,9 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        // An engine that has ended needs no telling. Dropping the sender
+        // An engine that has ended needs no telling. Dropping the senders
         // would end it too; `Close` says so.
-        let _ = self.commands.send(PaneCommand::Close);
+        self.send(PaneCommand::Close);
     }
 }
 
@@ -325,6 +355,7 @@ struct Start {
     rows: u16,
     fg: Option<Rgb>,
     bg: Option<Rgb>,
+    hold_limit: Duration,
 }
 
 /// The engine's ends of the pane: what it tells, and where it puts screens.
@@ -335,13 +366,18 @@ struct Engine {
 
 impl Engine {
     /// The thread's body: attach, mirror, and tell how it ended.
-    fn run(self, start: Start, commands: UnboundedReceiver<PaneCommand>) {
+    fn run(
+        self,
+        start: Start,
+        commands: UnboundedReceiver<PaneCommand>,
+        closed: watch::Receiver<bool>,
+    ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("starting the pane's runtime");
         let outcome = match runtime {
-            Ok(runtime) => runtime.block_on(self.attach_and_mirror(start, commands)),
+            Ok(runtime) => runtime.block_on(self.attach_and_mirror(start, commands, closed)),
             Err(error) => Err(error),
         };
         if let Err(error) = outcome {
@@ -361,6 +397,7 @@ impl Engine {
         &self,
         start: Start,
         mut commands: UnboundedReceiver<PaneCommand>,
+        close: watch::Receiver<bool>,
     ) -> Result<()> {
         let socket = Agents::open(&start.state_dir)?.socket(&start.identifier)?;
         let attach = client::attach(
@@ -376,7 +413,7 @@ impl Engine {
             // Dropping the attach closes its connection: the host forgets it.
             () = closed(&mut commands) => return Ok(()),
         };
-        let mut mirror = Mirror::new(self, attached)?;
+        let mut mirror = Mirror::new(self, attached, close, start.hold_limit)?;
         mirror.serve(&mut commands).await
     }
 }
@@ -392,6 +429,14 @@ async fn closed(commands: &mut UnboundedReceiver<PaneCommand>) {
     }
 }
 
+/// How a send to the host ended.
+enum Sent {
+    Done,
+    /// The pane closed first: the engine ends.
+    Closed,
+    Failed(anyhow::Error),
+}
+
 /// Why the screen published last is not the terminal's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stale {
@@ -405,6 +450,7 @@ enum Stale {
 struct Mirror<'e> {
     engine: &'e Engine,
     attached: Attached,
+    closed: watch::Receiver<bool>,
     term: Terminal,
     reader: Reader,
     keys: KeyEncoder,
@@ -417,7 +463,12 @@ struct Mirror<'e> {
 impl<'e> Mirror<'e> {
     /// Decode the snapshot, tell `Opened`, the title and the state, then the
     /// first screen (through the hold: an attach inside one starts its clock).
-    fn new(engine: &'e Engine, attached: Attached) -> Result<Self> {
+    fn new(
+        engine: &'e Engine,
+        attached: Attached,
+        closed: watch::Receiver<bool>,
+        hold_limit: Duration,
+    ) -> Result<Self> {
         let mut term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
             .map_err(unreadable)?;
@@ -434,10 +485,11 @@ impl<'e> Mirror<'e> {
         let mut mirror = Self {
             engine,
             attached,
+            closed,
             term,
             reader,
             keys,
-            hold: Hold::default(),
+            hold: Hold::new(hold_limit),
             stale: None,
             last_publish: None,
             exited: false,
@@ -471,10 +523,12 @@ impl<'e> Mirror<'e> {
                                 continue;
                             }
                         };
-                        if !bytes.is_empty()
-                            && let Err(error) = self.attached.send(&Frame::Input(bytes)).await
-                        {
-                            return self.end(error);
+                        if !bytes.is_empty() {
+                            match self.send(&Frame::Input(bytes)).await {
+                                Sent::Done => {}
+                                Sent::Closed => return Ok(()),
+                                Sent::Failed(error) => return self.end(error),
+                            }
                         }
                     }
                     Some(PaneCommand::Paste(text)) => {
@@ -484,8 +538,10 @@ impl<'e> Mirror<'e> {
                         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
                         let bytes = encode_paste(text, bracketed)?;
                         for frame in input_frames(&bytes, INPUT_MAX) {
-                            if let Err(error) = self.attached.send(&frame).await {
-                                return self.end(error);
+                            match self.send(&frame).await {
+                                Sent::Done => {}
+                                Sent::Closed => return Ok(()),
+                                Sent::Failed(error) => return self.end(error),
                             }
                         }
                     }
@@ -493,13 +549,30 @@ impl<'e> Mirror<'e> {
                         let (cols, rows) = clamp(cols, rows);
                         // The mirror is resized when the host's `Size` comes
                         // back, never before.
-                        if let Err(error) = self.attached.send(&Frame::Resize { cols, rows }).await {
-                            return self.end(error);
+                        match self.send(&Frame::Resize { cols, rows }).await {
+                            Sent::Done => {}
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
                         }
                     }
                 },
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }
+        }
+    }
+
+    /// Send `frame` to the host, unless the pane closes first. A host holds a
+    /// send back on purpose while its agent reads no input, for as long as
+    /// that lasts, so a send has no limit of its own; only `Close`, or the
+    /// pane dropped, ends one early, and the connection with it.
+    async fn send(&mut self, frame: &Frame) -> Sent {
+        tokio::select! {
+            sent = self.attached.send(frame) => match sent {
+                Ok(()) => Sent::Done,
+                Err(error) => Sent::Failed(error),
+            },
+            // An error is the pane dropped: closed all the same.
+            _ = self.closed.wait_for(|closed| *closed) => Sent::Closed,
         }
     }
 
@@ -549,7 +622,12 @@ impl<'e> Mirror<'e> {
     fn apply(&mut self, frame: Frame) -> Result<()> {
         match frame {
             Frame::Output(bytes) => self.term.vt_write(&bytes),
-            Frame::Size { cols, rows } => self.term.resize(cols, rows, 0, 0).map_err(unreadable)?,
+            // Asked for by this pane or another attacher: the app learns it
+            // either way, so it knows the size the agent draws for.
+            Frame::Size { cols, rows } => {
+                self.term.resize(cols, rows, 0, 0).map_err(unreadable)?;
+                self.engine.tell(PaneEvent::Resized { cols, rows });
+            }
             Frame::Title(title) => self.engine.tell(PaneEvent::Title(title)),
             Frame::State(status) => self.engine.tell(PaneEvent::Status(status)),
             Frame::Exited => {
@@ -645,14 +723,19 @@ async fn sleep_until(at: Option<Instant>) {
 /// batch; were the clock
 /// started again each time, the pane would show nothing for as long as the
 /// agent kept printing. While the agent stays held, a picture is forced
-/// every [`HOLD_LIMIT`], not on every batch. A snapshot carries the mode, so
+/// every `limit` ([`HOLD_LIMIT`]), not on every batch. A snapshot carries the mode, so
 /// an attach in the middle of a hold starts the clock then.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Hold {
+    limit: Duration,
     since: Option<Instant>,
 }
 
 impl Hold {
+    fn new(limit: Duration) -> Self {
+        Self { limit, since: None }
+    }
+
     /// After a batch, or when the deadline comes: `held` says the terminal is held now
     /// (`term.mode(Mode::SYNC_OUTPUT)`). Whether to publish now.
     fn after_batch(&mut self, held: bool, now: Instant) -> bool {
@@ -661,16 +744,16 @@ impl Hold {
             return true;
         }
         let since = *self.since.get_or_insert(now);
-        if now.duration_since(since) < HOLD_LIMIT {
+        if now.duration_since(since) < self.limit {
             return false;
         }
-        self.since = Some(now); // shown anyway: the next forced picture is 150 ms away
+        self.since = Some(now); // shown anyway: the next forced picture is `limit` away
         true
     }
 
     /// When a frame held back must be shown anyway.
     fn deadline(&self) -> Option<Instant> {
-        self.since.map(|since| since + HOLD_LIMIT)
+        self.since.map(|since| since + self.limit)
     }
 }
 
@@ -689,6 +772,7 @@ mod tests {
     };
     use crate::infra::agent_host::SCROLLBACK;
     use crate::infra::agent_host::client;
+    use crate::infra::agent_host::host::ATTACH_WAIT;
     use crate::infra::agent_host::support::{
         PATIENCE, ask_until, scratch, start, stuck_in_a_long_sequence,
     };
@@ -735,7 +819,7 @@ mod tests {
     #[test]
     fn a_held_frame_is_kept_back() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         assert!(!hold.after_batch(true, t));
         assert_eq!(hold.deadline(), Some(t + ms(150)));
     }
@@ -744,7 +828,7 @@ mod tests {
     #[test]
     fn a_frame_held_150_ms_is_shown() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         assert!(!hold.after_batch(true, t));
         assert!(hold.after_batch(true, t + ms(150)));
     }
@@ -753,7 +837,7 @@ mod tests {
     #[test]
     fn ending_the_hold_shows_the_frame_at_once() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         assert!(!hold.after_batch(true, t));
         assert!(hold.after_batch(false, t + ms(10)));
         assert_eq!(hold.deadline(), None);
@@ -763,7 +847,7 @@ mod tests {
     #[test]
     fn a_hold_that_goes_on_does_not_push_the_limit_back() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         for later in [0, 50, 100] {
             assert!(!hold.after_batch(true, t + ms(later)));
             assert_eq!(hold.deadline(), Some(t + ms(150)));
@@ -774,7 +858,7 @@ mod tests {
     #[test]
     fn a_picture_forced_at_the_limit_starts_the_next_150_ms() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         assert!(!hold.after_batch(true, t));
         assert!(hold.after_batch(true, t + ms(150)));
         assert!(!hold.after_batch(true, t + ms(160)));
@@ -785,7 +869,7 @@ mod tests {
     #[test]
     fn a_new_hold_after_a_shown_frame_starts_its_own_clock() {
         let t = Instant::now();
-        let mut hold = Hold::default();
+        let mut hold = Hold::new(HOLD_LIMIT);
         assert!(hold.after_batch(false, t));
         assert!(!hold.after_batch(true, t + ms(200)));
         assert_eq!(hold.deadline(), Some(t + ms(350)));
@@ -881,6 +965,15 @@ mod tests {
         let screen = read(7, 3, b"");
         assert_eq!((screen.cols, screen.rows), (7, 3));
         assert_eq!(screen.cells.len(), 21);
+    }
+
+    /// Text concealed (SGR 8) is read as concealed, and text after the
+    /// conceal is lifted (SGR 28) is not.
+    #[test]
+    fn concealed_text_is_read_as_concealed() {
+        let screen = read(80, 24, b"\x1b[8mA\x1b[28mB");
+        assert!(cell(&screen, 0, 0).concealed);
+        assert!(!cell(&screen, 1, 0).concealed);
     }
 
     /// The cursor is where the program left it, and none when it hid it.
@@ -986,7 +1079,23 @@ mod tests {
 
     /// Open ENG-42 at `cols` by `rows` and wait for `Opened`.
     async fn opened(state: &Path, cols: u16, rows: u16) -> Watched {
-        let mut watched = watch(Pane::open(state, "ENG-42", cols, rows, None, None));
+        attached(Pane::open(state, "ENG-42", cols, rows, None, None)).await
+    }
+
+    /// A hold's limit no test outlasts.
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// Open ENG-42 at 80 by 24, holding a frame for up to `hold_limit`, and
+    /// wait for `Opened`.
+    async fn opened_holding(state: &Path, hold_limit: Duration) -> Watched {
+        attached(Pane::open_holding(
+            state, "ENG-42", 80, 24, None, None, hold_limit,
+        ))
+        .await
+    }
+
+    async fn attached(pane: Pane) -> Watched {
+        let mut watched = watch(pane);
         until(&mut watched, "the attach", |events, _| {
             events.iter().any(is_opened)
         })
@@ -1064,11 +1173,21 @@ mod tests {
         assert_ne!(hello.status, AgentStatus::Done);
     }
 
-    /// Closing a pane whose attach waits leaves the host to be attached again.
+    /// Closing a pane whose attach waits leaves the host to be attached
+    /// again. The pane is closed only once the host holds its attach as
+    /// waiting, and the close lets go of it: sooner than the host's refusal
+    /// (`ATTACH_WAIT`) or the engine's own limit (`ATTACH_LIMIT`), either of
+    /// which would let go of it anyway.
     #[tokio::test(flavor = "current_thread")]
     async fn closing_while_the_attach_waits_leaves_the_host_as_it_was() {
         let host = stuck_in_a_long_sequence("pane-d").await;
-        drop(open(&host.state_dir()));
+        let mut waiting = open(&host.state_dir());
+        host.until_waiting(1).await;
+        assert_eq!(waiting.pane.poll(), []);
+        let closed = Instant::now();
+        drop(waiting);
+        host.until_waiting(0).await;
+        assert!(closed.elapsed() < ATTACH_WAIT, "{:?}", closed.elapsed());
         host.release();
         let mut pane = open(&host.state_dir());
         until(&mut pane, "the attach and `ended`", |events, text| {
@@ -1129,6 +1248,19 @@ mod tests {
         .await;
     }
 
+    /// A second pane on the same agent that attaches at another size gives
+    /// the agent its size, and the first pane is told the size it took.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_size_another_attacher_gives_the_agent_is_told() {
+        let host = start("pane-z", "cat");
+        let mut first = opened(&host.state_dir(), 80, 24).await;
+        let _second = opened(&host.state_dir(), 60, 20).await;
+        until(&mut first, "the second pane's size", |events, _| {
+            events.contains(&PaneEvent::Resized { cols: 60, rows: 20 })
+        })
+        .await;
+    }
+
     /// A resize beyond what a host allows is clamped to its limits, not lost.
     #[tokio::test(flavor = "current_thread")]
     async fn a_resize_beyond_the_hosts_limits_is_clamped() {
@@ -1159,15 +1291,45 @@ mod tests {
     }
 
     /// A frame drawn inside a hold is shown only when the hold ends.
+    ///
+    /// Nothing here hangs on the clock. The hold's limit is a day, so only
+    /// the end of the hold can show the frame, however slow the machine
+    /// (with the real limit, a hold that outlasts 150 ms is shown by design).
+    /// And every screen the engine publishes while the frame is held is
+    /// seen, not just those that outlive a poll: the stub rings the bell
+    /// after `first`, and the host sends the state after the output, so once
+    /// the pane says `Blocked` the engine has taken `first`. The key sent
+    /// then clears the bell, and the state that answers it is told after the
+    /// engine settled that batch: a screen published then is in the slot by
+    /// the next poll, and the stub prints nothing more until a third line.
     #[tokio::test(flavor = "current_thread")]
     async fn a_held_frame_is_not_shown_until_it_ends() {
-        // The stub waits for a line, so the hold starts only once the pane
-        // is attached, however slow the machine.
         let host = start(
             "pane-k",
-            "read x; printf '\\033[?2026hfirst'; sleep 0.05; printf 'second\\033[?2026l'; cat",
+            "read x; printf '\\033[?2026hfirst\\a'; read y; read z; \
+             printf 'second\\033[?2026l'; cat",
         );
-        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        let mut pane = opened_holding(&host.state_dir(), DAY).await;
+        let blocked = PaneEvent::Status(AgentStatus::Blocked);
+        pane.pane.send(enter());
+        until(&mut pane, "the bell inside the hold", |events, _| {
+            events.contains(&blocked)
+        })
+        .await;
+        pane.pane.send(enter());
+        until(&mut pane, "a state after the bell", |events, _| {
+            events
+                .iter()
+                .skip_while(|event| **event != blocked)
+                .any(|event| matches!(event, PaneEvent::Status(status) if *status != AgentStatus::Blocked))
+        })
+        .await;
+        until(&mut pane, "one more poll", |_, _| true).await;
+        let held: Vec<String> = screens(&pane.events)
+            .map(text)
+            .filter(|text| text.contains("first"))
+            .collect();
+        assert_eq!(held, Vec::<String>::new(), "a held frame was shown");
         pane.pane.send(enter());
         until(&mut pane, "second", |_, text| text.contains("second")).await;
         for screen in screens(&pane.events) {
@@ -1177,14 +1339,20 @@ mod tests {
                 "a held frame was shown:\n{text}"
             );
         }
+        assert!(pane.newest.contains("first"), "{}", pane.newest);
     }
 
-    /// A frame held past the limit is shown anyway.
+    /// A frame held past the limit is shown anyway, and no sooner. The stub
+    /// waits for a line, so the hold starts once the pane is attached and
+    /// after the key is sent; it never ends the hold.
     #[tokio::test(flavor = "current_thread")]
     async fn a_frame_held_too_long_is_shown() {
-        let host = start("pane-l", "sleep 0.3; printf '\\033[?2026hstuck'; cat");
+        let host = start("pane-l", "read x; printf '\\033[?2026hstuck'; cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
+        let sent = Instant::now();
+        pane.pane.send(enter());
         until(&mut pane, "stuck", |_, text| text.contains("stuck")).await;
+        assert!(sent.elapsed() >= HOLD_LIMIT, "{:?}", sent.elapsed());
     }
 
     /// An agent that exits is told, and its last screen kept.
@@ -1220,15 +1388,34 @@ mod tests {
     /// A key after the exit is dropped, and the pane stays.
     #[tokio::test(flavor = "current_thread")]
     async fn a_key_after_the_exit_is_dropped_and_the_pane_stays() {
-        let host = start("pane-o", "printf bye");
+        dropped_after_the_exit("pane-o", typed('x')).await;
+    }
+
+    /// Send `command` after the exit, and check it never reaches the host
+    /// and the pane is not lost. A resize sent after `command`, which the
+    /// pane still sends, puts the two in order: the host takes a client's
+    /// frames in turn, so once it has the new size it has taken whatever the
+    /// pane sent before.
+    async fn dropped_after_the_exit(name: &str, command: PaneCommand) {
+        let host = start(name, "printf bye");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         until(&mut pane, "the exit", |events, _| {
             events.contains(&PaneEvent::Exited)
         })
         .await;
-        pane.pane.send(typed('x'));
-        tokio::time::sleep(ms(200)).await;
-        assert_eq!(lost(&pane.pane.poll()), None);
+        let inputs = host.inputs();
+        pane.pane.send(command);
+        pane.pane.send(PaneCommand::Resize { cols: 70, rows: 20 });
+        ask_until(&host.socket, "the resize", |hello| {
+            (hello.cols, hello.rows) == (70, 20)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+        until(&mut pane, "the resize", |events, _| {
+            screens(events).any(|screen| (screen.cols, screen.rows) == (70, 20))
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
     }
 
     /// An agent that asked for bracketed paste gets a paste between the
@@ -1335,25 +1522,15 @@ mod tests {
     /// A paste after the exit is dropped, and the pane stays.
     #[tokio::test(flavor = "current_thread")]
     async fn a_paste_after_the_exit_is_dropped() {
-        let host = start("pane-y", "printf bye");
-        let mut pane = opened(&host.state_dir(), 80, 24).await;
-        until(&mut pane, "the exit", |events, _| {
-            events.contains(&PaneEvent::Exited)
-        })
-        .await;
-        pane.pane.send(PaneCommand::Paste("x".into()));
-        tokio::time::sleep(ms(200)).await;
-        assert_eq!(lost(&pane.pane.poll()), None);
+        dropped_after_the_exit("pane-y", PaneCommand::Paste("x".into())).await;
     }
 
-    /// A host that is stopped ends the pane one way or the other, and both
-    /// are right: the stop ends the agent, so the host may tell `Exited`
-    /// before it closes the connection (the pane ends as exited), or close it
-    /// first (the pane ends as lost, with the reason). Which comes first
-    /// depends on how soon the host sees the agent's output end, and that
-    /// differs by platform.
+    /// A host that is stopped tells the pane its agent exited before it
+    /// closes the connection, on every platform: the pane ends as exited,
+    /// never as lost. (Once told the exit, a close is the quiet end: `end`
+    /// tells nothing after it.)
     #[tokio::test(flavor = "current_thread")]
-    async fn a_host_that_is_stopped_ends_the_pane_one_way_or_the_other() {
+    async fn a_host_that_is_stopped_ends_the_pane_as_exited() {
         let host = start("pane-p", "cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         drop(host);
@@ -1361,14 +1538,7 @@ mod tests {
             events.contains(&PaneEvent::Exited) || lost(events).is_some()
         })
         .await;
-        if let Some(reason) = lost(&pane.events) {
-            assert!(!reason.is_empty());
-        } else {
-            // Told exited: the host's closing after it is the quiet end.
-            tokio::time::sleep(ms(300)).await;
-            pane.events.extend(pane.pane.poll());
-            assert_eq!(lost(&pane.events), None);
-        }
+        assert_eq!(lost(&pane.events), None);
     }
 
     /// Opening an issue no host serves is told as lost, with the reason.

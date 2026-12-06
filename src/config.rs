@@ -2443,6 +2443,16 @@ mod tests {
         assert!(text.contains("Ctrl or Alt"), "{text}");
     }
 
+    /// A leave key of `ctrl+h`, once accepted, now stops the load with the
+    /// reason: it would take the Backspace of many terminals.
+    #[test]
+    fn a_leave_key_of_ctrl_h_fails_the_load_with_the_reason() {
+        let error = Config::parse("[agent]\nleave_key = \"ctrl+h\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent.leave_key"), "{text}");
+        assert!(text.contains("Backspace"), "{text}");
+    }
+
     /// A leave key of the wrong type fails the load, as any value of the wrong type does.
     #[test]
     fn a_leave_key_of_the_wrong_type_fails_the_load() {

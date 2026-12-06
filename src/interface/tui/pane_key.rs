@@ -98,4 +98,50 @@ mod tests {
             assert_eq!(pane_key(&press(code, KeyModifiers::NONE)), None, "{code:?}");
         }
     }
+
+    /// Alt with a character beyond ASCII is that character's key with Alt,
+    /// its text kept.
+    #[test]
+    fn alt_with_a_character_beyond_ascii_keeps_its_text() {
+        let key = pane_key(&press(KeyCode::Char('\u{e9}'), KeyModifiers::ALT)).unwrap();
+        assert_eq!(key.code, PaneKeyCode::Char('\u{e9}'));
+        assert!(key.alt && !key.ctrl && !key.shift);
+        assert_eq!(key.text.as_deref(), Some("\u{e9}"));
+    }
+
+    /// Ctrl with a symbol typed with Shift keeps the symbol, the Shift, and
+    /// its text.
+    #[test]
+    fn ctrl_with_a_shifted_symbol_keeps_the_symbol_and_the_shift() {
+        let modifiers = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        let key = pane_key(&press(KeyCode::Char('_'), modifiers)).unwrap();
+        assert_eq!(key.code, PaneKeyCode::Char('_'));
+        assert!(key.ctrl && key.shift && !key.alt);
+        assert_eq!(key.text.as_deref(), Some("_"));
+    }
+
+    /// F1 to F25 are keys; a higher F key, which no terminal has, is none.
+    #[test]
+    fn f1_to_f25_are_keys_and_no_higher() {
+        for n in 1..=25 {
+            let key = pane_key(&press(KeyCode::F(n), KeyModifiers::NONE)).unwrap();
+            assert_eq!(key.code, PaneKeyCode::F(n));
+            assert_eq!(key.text, None);
+        }
+        assert_eq!(pane_key(&press(KeyCode::F(26), KeyModifiers::NONE)), None);
+    }
+
+    /// Backspace, which sends DEL, and Delete are named keys with no text.
+    #[test]
+    fn backspace_and_delete_are_named_keys() {
+        for (code, expected) in [
+            (KeyCode::Backspace, PaneKeyCode::Backspace),
+            (KeyCode::Delete, PaneKeyCode::Delete),
+        ] {
+            let key = pane_key(&press(code, KeyModifiers::CONTROL)).unwrap();
+            assert_eq!(key.code, expected);
+            assert!(key.ctrl);
+            assert_eq!(key.text, None);
+        }
+    }
 }

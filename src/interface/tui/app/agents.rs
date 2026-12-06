@@ -463,6 +463,20 @@ mod tests {
         assert_eq!(link.source, crate::core::entity::AgentSource::Host);
     }
 
+    /// A hosted agent that has exited marks its issue's row as done while
+    /// its last screen is kept.
+    #[test]
+    fn an_exited_hosted_agent_marks_its_issue_row_done() {
+        let mut app = app();
+        app.set_hosted(vec![hosted(
+            "ENG-42",
+            crate::core::entity::AgentStatus::Done,
+            None,
+        )]);
+        let link = app.agent_for("ENG-42").unwrap();
+        assert_eq!(link.status, crate::core::entity::AgentStatus::Done);
+    }
+
     /// The agents command or herdr answering does not forget the hosts.
     #[test]
     fn the_other_watchers_answer_does_not_drop_hosted_rows() {

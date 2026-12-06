@@ -52,6 +52,8 @@ pub struct PaneCell {
     pub underline: bool,
     pub strikethrough: bool,
     pub inverse: bool,
+    /// Text the agent concealed (SGR 8): painted as blank, never shown.
+    pub concealed: bool,
 }
 
 /// What an agent's terminal shows at one moment.
@@ -165,6 +167,14 @@ impl PaneKey {
         if ctrl && code == PaneKeyCode::Char('c') {
             return Err(format!(
                 "`{text}` quits linear-tui, so it would quit on the press meant to go back to the agent"
+            ));
+        }
+        // Many terminals send Backspace as 0x08, which is `Ctrl+H`: the leave
+        // key would take every Backspace (with Alt, every Alt+Backspace) meant
+        // for the agent.
+        if ctrl && code == PaneKeyCode::Char('h') {
+            return Err(format!(
+                "`{text}` is Backspace on many terminals, which send Backspace as Ctrl+H, so it would take every Backspace meant for the agent"
             ));
         }
         if key.is_lost_in_a_plain_terminal() {
@@ -364,6 +374,12 @@ pub enum PaneEvent {
         cols: u16,
         rows: u16,
     },
+    /// The agent's terminal took this size: the one this pane asked for, or
+    /// another attacher's (a second linear-tui on the same agent).
+    Resized {
+        cols: u16,
+        rows: u16,
+    },
     Screen(PaneScreen),
     Title(String),
     Status(AgentStatus),
@@ -504,15 +520,25 @@ mod tests {
             "f12",
             "ctrl+space",
             "ctrl+j",
-            "ctrl+h",
             "alt+m",
             "alt+i",
             "alt+enter",
             "alt+tab",
             "alt+backspace",
-            "ctrl+alt+h",
+            "alt+h",
         ] {
             assert!(PaneKey::leave_key(text).is_ok(), "{text}");
+        }
+    }
+
+    /// Many terminals send Backspace as 0x08, which is `Ctrl+H`, so a leave
+    /// key of `ctrl+h` would take every Backspace meant for the agent; with
+    /// Alt, every Alt+Backspace.
+    #[test]
+    fn ctrl_h_cannot_leave_because_it_is_backspace() {
+        for text in ["ctrl+h", "Ctrl+H", "ctrl+alt+h", "ctrl+shift+h"] {
+            let refusal = PaneKey::leave_key(text).unwrap_err();
+            assert!(refusal.contains("Backspace"), "{text}: {refusal}");
         }
     }
 

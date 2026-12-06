@@ -8,7 +8,7 @@
 //! agent to exit; each client connection is a task. They all reach the loop
 //! through channels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,7 +23,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use self::connection::{Answer, Request, accept};
-use self::pty::{Pty, Signalled, bind, group_may_have_members, pty_size, signal_group};
+use self::pty::{
+    Inputs, Pty, Queued, Signalled, bind, group_may_have_members, pty_size, signal_group,
+};
 use super::files::{Agents, Claim};
 use super::protocol::{ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb};
 use super::state::StateTracker;
@@ -41,8 +43,25 @@ pub(super) const KILL_AFTER: Duration = Duration::from_secs(5);
 /// How often a stop looks whether the agent's group has emptied, once the
 /// agent died on the hang-up.
 const GROUP_POLL: Duration = Duration::from_millis(50);
-/// How many frames a client may fall behind before it is dropped.
-const CLIENT_QUEUE: usize = 1024;
+/// How many bytes of the agent's output a client may fall behind before it
+/// is dropped: about a second of an agent that prints as fast as it can, so
+/// a client that reads, but was not given the processor for a moment, is
+/// kept.
+const CLIENT_BACKLOG: usize = 32 * 1024 * 1024;
+/// How many frames a client's queue holds: enough that the backlog in
+/// bytes decides when a client fell behind, not the count of frames (a PTY
+/// read gives as little as 1 KB on macOS).
+const CLIENT_QUEUE: usize = 64 * 1024;
+/// How long a connection has to send its hello, and an asker, once
+/// answered, to send its stop or leave. An attached client has no limit.
+const HELLO_LIMIT: Duration = Duration::from_secs(5);
+/// How many bytes of the terminal's answers to the agent's queries may
+/// wait for it to read them (see `Inputs`).
+const ANSWER_BUDGET: usize = 64 * 1024;
+
+/// How long an ending host waits for its connections to write out their
+/// last frames, the exit among them.
+const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
@@ -55,7 +74,7 @@ const REQUEST_BACKLOG: usize = 256;
 /// attach inside a longer sequence waits for it to end.
 pub(super) const CONTINUATION_MAX: usize = 64 * 1024;
 /// How long an attach may wait for a sequence too long to copy to end.
-const ATTACH_WAIT: Duration = Duration::from_secs(2);
+pub(super) const ATTACH_WAIT: Duration = Duration::from_secs(2);
 /// How long after the agent's exit its output may still arrive, when a
 /// child of its own holds the PTY open, before clients are told it exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
@@ -95,14 +114,37 @@ pub struct HostConfig {
     pub linger: Duration,
     /// How long a stopped agent has between the hang-up and the kill.
     pub kill_after: Duration,
-    /// How many frames a client may fall behind before it is dropped.
+    /// How many frames a client's queue holds.
     pub client_queue: usize,
+    /// How many bytes of output a client may fall behind before it is
+    /// dropped.
+    pub client_backlog: usize,
+    /// How long a connection has to send its hello, and an asker, once
+    /// answered, to send its stop or leave, before it is dropped.
+    pub hello_limit: Duration,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
     /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
     /// and SIGCHLD, whatever it inherited. A host process does; a test that
     /// runs hosts inside its own process does not, so Ctrl-C still ends it.
     pub own_signals: bool,
+    /// What a test watches of the host.
+    #[cfg(test)]
+    pub seen: std::sync::Arc<Seen>,
+}
+
+/// What a test watches of a host.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// How many attachers wait for a copyable screen, as of the end of the
+    /// loop's last turn.
+    pub waiting: std::sync::atomic::AtomicUsize,
+    /// How many inputs the host has taken from its clients.
+    pub inputs: std::sync::atomic::AtomicUsize,
+    /// How many clients are registered, as of the end of the loop's last
+    /// turn.
+    pub clients: std::sync::atomic::AtomicUsize,
 }
 
 impl HostConfig {
@@ -114,8 +156,12 @@ impl HostConfig {
             linger: LINGER,
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
+            client_backlog: CLIENT_BACKLOG,
+            hello_limit: HELLO_LIMIT,
             env: std::env::vars_os().collect(),
             own_signals: true,
+            #[cfg(test)]
+            seen: std::sync::Arc::default(),
         }
     }
 }
@@ -127,9 +173,10 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Result<(), String>)) -> Resu
     match Host::start(config) {
         Ok((runtime, host)) => {
             ready(Ok(()));
-            // The host returns, and drops its claim, before the runtime
-            // drops the connections: a client that sees its connection
-            // close knows the socket and lock are gone.
+            // The host drops its claim before any connection closes (see
+            // `Host::finish`; the runtime drops the rest after it): a client
+            // that sees its connection close knows the socket and lock are
+            // gone.
             runtime.block_on(host.run())
         }
         Err(error) => {
@@ -319,6 +366,44 @@ struct Client {
     /// writing to a client that stopped reading. Dropping it does not, so a
     /// refusal queued last is still written.
     kill: oneshot::Sender<()>,
+    /// The output bytes of each frame queued since registration that the
+    /// connection may not have taken yet, oldest first.
+    sizes: VecDeque<usize>,
+    /// Their sum: how far behind the client is.
+    behind: usize,
+}
+
+impl Client {
+    fn new(queue: mpsc::Sender<Frame>, kill: oneshot::Sender<()>) -> Self {
+        Self {
+            queue,
+            kill,
+            sizes: VecDeque::new(),
+            behind: 0,
+        }
+    }
+
+    /// Forget the frames the connection has taken. The queue is first in,
+    /// first out, so of the frames recorded only the newest, as many as the
+    /// queue still holds, are not taken; any sent before registration are
+    /// older still.
+    fn forget_taken(&mut self) {
+        let queued = self.queue.max_capacity() - self.queue.capacity();
+        while self.sizes.len() > queued {
+            let Some(taken) = self.sizes.pop_front() else {
+                break;
+            };
+            self.behind -= taken;
+        }
+    }
+}
+
+/// The bytes of the agent's output a frame carries.
+fn output_len(frame: &Frame) -> usize {
+    match frame {
+        Frame::Output(bytes) => bytes.len(),
+        _ => 0,
+    }
 }
 
 /// An attacher that has had its hello and waits for a copyable screen. It
@@ -337,9 +422,12 @@ struct Host {
     linger: Duration,
     kill_after: Duration,
     client_queue: usize,
+    client_backlog: usize,
     term: Terminal,
     tracker: StateTracker,
     pty: Pty,
+    /// The bound on input waiting for the agent, shared with the connections.
+    inputs: Inputs,
     clients: BTreeMap<u64, Client>,
     pending: BTreeMap<u64, Pending>,
     next_client: u64,
@@ -355,8 +443,11 @@ struct Host {
     agent: mpsc::Receiver<FromAgent>,
     requests: mpsc::Receiver<Request>,
     signals: Option<Signals>,
-    /// Last, so it drops last: it removes the socket and the lock.
-    _claim: Claim,
+    #[cfg(test)]
+    seen: std::sync::Arc<Seen>,
+    /// It removes the socket and the lock. Let go of in `finish`, before
+    /// the connections close, and otherwise last, as the host drops.
+    claim: Option<Claim>,
 }
 
 impl Host {
@@ -369,8 +460,12 @@ impl Host {
             linger,
             kill_after,
             client_queue,
+            client_backlog,
+            hello_limit,
             env,
             own_signals,
+            #[cfg(test)]
+            seen,
         } = config;
         ensure!(
             client_queue >= 3,
@@ -400,7 +495,8 @@ impl Host {
         let (agent_tx, agent) = mpsc::channel(AGENT_BACKLOG);
         let pty = Pty::spawn(&start, &env, agent_tx)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_BACKLOG);
-        tokio::spawn(accept(listener, request_tx));
+        let inputs = Inputs::new(ANSWER_BUDGET)?;
+        tokio::spawn(accept(listener, request_tx, hello_limit, inputs.clone()));
 
         let now = Instant::now();
         let tracker = StateTracker::new(now);
@@ -410,9 +506,11 @@ impl Host {
             linger,
             kill_after,
             client_queue,
+            client_backlog,
             term,
             tracker,
             pty,
+            inputs,
             clients: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_client: 0,
@@ -427,7 +525,9 @@ impl Host {
             agent,
             requests,
             signals,
-            _claim: claim,
+            #[cfg(test)]
+            seen,
+            claim: Some(claim),
         };
         Ok((runtime, host))
     }
@@ -449,6 +549,7 @@ impl Host {
                 () = sleep_until(wake) => Event::Tick,
             };
             if self.handle(event, Instant::now())? == Flow::End {
+                self.finish().await;
                 return Ok(());
             }
             // One event per turn of the runtime. Left to tokio's budget, the
@@ -460,6 +561,42 @@ impl Host {
             // behind. Yielding here lets the writers and the I/O driver run
             // between chunks; the agent waits on the PTY meanwhile.
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// The host ends. Clients not yet told the agent exited are told now,
+    /// whatever its output still owes (a stop can end the host before the
+    /// PTY's end of file arrives, which on macOS comes late), so a pane ends
+    /// as exited, not as lost. Then the socket and lock go, and each
+    /// attached connection has up to `FLUSH_LIMIT` to write what is queued
+    /// to it and close: a client that sees its connection close still knows
+    /// the socket and lock are gone, and one that stopped reading does not
+    /// hold the host.
+    async fn finish(&mut self) {
+        if self.exit.exited_at.is_some() && !self.exited {
+            self.exited = true;
+            self.tracker.exited();
+            self.announce(Instant::now());
+            self.broadcast(&Frame::Exited);
+        }
+        drop(self.claim.take());
+        // Dropping a queue ends its connection once it has written the
+        // queue out; its `kill` closes as the connection ends.
+        let mut ends: Vec<oneshot::Sender<()>> = std::mem::take(&mut self.clients)
+            .into_values()
+            .map(|client| client.kill)
+            .collect();
+        let flushed = tokio::time::timeout(FLUSH_LIMIT, async {
+            for end in &mut ends {
+                end.closed().await;
+            }
+        })
+        .await;
+        if flushed.is_err() {
+            tracing::info!(
+                "the host of {} ended before every client had read its last frames",
+                self.start.identifier
+            );
         }
     }
 
@@ -477,6 +614,12 @@ impl Host {
             self.declare_exit(now)?;
         }
         self.announce(now);
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.seen.waiting.store(self.pending.len(), SeqCst);
+            self.seen.clients.store(self.clients.len(), SeqCst);
+        }
         Ok(flow)
     }
 
@@ -548,8 +691,12 @@ impl Host {
                     self.pending.remove(&client);
                 }
             }
-            Request::Input(bytes) => {
-                self.write_pty(bytes);
+            Request::Input(queued) => {
+                #[cfg(test)]
+                self.seen
+                    .inputs
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.write_pty(queued);
                 self.tracker.input();
             }
             Request::Resize { client, cols, rows } => {
@@ -617,7 +764,7 @@ impl Host {
         let client = self.next_client;
         self.next_client += 1;
         let pending = Pending {
-            client: Client { queue, kill },
+            client: Client::new(queue, kill),
             cols,
             rows,
             fg,
@@ -711,10 +858,16 @@ impl Host {
             refuse(entry, reason);
             return Ok(());
         }
-        entry
+        // A new queue has room for the screen, so only a closed one refuses
+        // it: a waiting attacher that left, whose `Gone` is still on its way.
+        // The agent stays at its size, as after any refusal from here on.
+        if entry
             .queue
             .try_send(Frame::Snapshot(snapshot.to_vec()))
-            .expect("a new queue has room for the screen");
+            .is_err()
+        {
+            return Ok(());
+        }
         if deferred {
             // Its hello went out while it waited, and a snapshot does not
             // carry the title.
@@ -844,7 +997,9 @@ impl Host {
                 // Once the agent died on the hang-up, the stop ends when
                 // its group is empty or at the kill, whichever comes first.
                 let exited = self.exit.exited_at.is_some();
-                if exited && !self.group_may_have_members()? {
+                if exited
+                    && stop_is_over(self.group_may_have_members(), || self.signal(Signal::KILL))?
+                {
                     return Ok(Flow::End);
                 }
                 if now >= kill_at {
@@ -918,7 +1073,18 @@ impl Host {
         let events: Vec<TermEvent> = self.term.events().collect();
         for event in events {
             match event {
-                TermEvent::PtyWrite(bytes) => self.write_pty(bytes),
+                TermEvent::PtyWrite(bytes) => match self.inputs.answer(bytes) {
+                    Ok(queued) => self.write_pty(queued),
+                    // Never silently: the agent has left that many bytes of
+                    // answers unread, so another would not be read either.
+                    Err(bytes) => tracing::warn!(
+                        "{} bytes the terminal answered {}'s agent with were dropped: \
+                         {} bytes of its answers wait unread",
+                        bytes.len(),
+                        self.start.identifier,
+                        self.inputs.answer_budget()
+                    ),
+                },
                 TermEvent::Bell | TermEvent::DesktopNotification { .. } => {
                     self.tracker.asked_for_user();
                 }
@@ -935,16 +1101,16 @@ impl Host {
         }
     }
 
-    fn write_pty(&mut self, bytes: Vec<u8>) {
+    fn write_pty(&mut self, queued: Queued) {
         let Some(input) = &self.pty.input else {
             tracing::warn!(
                 "{} bytes for {}'s agent dropped: it takes no more input",
-                bytes.len(),
+                queued.bytes.len(),
                 self.start.identifier
             );
             return;
         };
-        if input.send(bytes).is_err() {
+        if input.send(queued).is_err() {
             // The writer thread ended; it says why with `WriteFailed`.
             self.pty.input = None;
         }
@@ -960,13 +1126,27 @@ impl Host {
     }
 
     /// Queue `frame` to every registered client without waiting. A client
-    /// whose queue is full has fallen behind and is dropped, which closes
-    /// its connection; it can attach again for a fresh snapshot.
+    /// that has fallen behind, by more than `client_backlog` bytes of output
+    /// or a full queue, is dropped, which closes its connection; it can
+    /// attach again for a fresh snapshot.
     fn broadcast(&mut self, frame: &Frame) {
+        let size = output_len(frame);
         let mut dropped = Vec::new();
-        for (client, entry) in &self.clients {
+        for (client, entry) in &mut self.clients {
+            entry.forget_taken();
+            if entry.behind + size > self.client_backlog {
+                tracing::info!(
+                    "client {client} fell {} bytes behind and was dropped",
+                    entry.behind
+                );
+                dropped.push(*client);
+                continue;
+            }
             match entry.queue.try_send(frame.clone()) {
-                Ok(()) => {}
+                Ok(()) => {
+                    entry.sizes.push_back(size);
+                    entry.behind += size;
+                }
                 Err(TrySendError::Full(_)) => {
                     tracing::info!("client {client} fell behind and was dropped");
                     dropped.push(*client);
@@ -991,6 +1171,25 @@ impl Host {
             cols: self.cols,
             rows: self.rows,
         }
+    }
+}
+
+/// Whether a stop whose agent died on the hang-up is over, given whether
+/// its group may still have members (`checked`). An empty group is killed
+/// all the same, for a member forked while it was looked over (see
+/// `others_in_group`), and so is a group that could not be looked over,
+/// before the error ends the host: nothing it started outlives the stop.
+/// The leader is still unreaped, so the group is still the agent's own.
+fn stop_is_over(checked: Result<bool>, kill: impl FnOnce() -> Result<()>) -> Result<bool> {
+    match checked {
+        Ok(true) => Ok(false),
+        Ok(false) => kill().map(|()| true),
+        Err(error) => match kill() {
+            Ok(()) => Err(error.context("so the agent's group was killed")),
+            Err(killing) => {
+                Err(error.context(format!("and killing the agent's group failed: {killing:#}")))
+            }
+        },
     }
 }
 

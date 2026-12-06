@@ -505,7 +505,8 @@ where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
 
 Ends the issue's hosted agent and everything it started: the agent's process
 group is hung up, and killed 5 seconds later if anything in it still runs.
-Prints
+It returns as soon as everything in the group has ended, without waiting
+out the 5 seconds. Prints
 `ENG-42: agent stopped`. It fails, sending nothing, when no hosted agent
 works on the issue (`No hosted agent is working on ENG-7`).
 
