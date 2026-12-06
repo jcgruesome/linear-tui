@@ -82,7 +82,7 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
   the desktop: a page it would have opened in a browser, text it would have
-  copied, a hand-off to herdr.
+  copied, a hand-off command it would have run.
 - `## Commands here` lists the palette entries that apply, with the keys
   that run them too.
 
@@ -95,17 +95,24 @@ and leaves the screen as it was.
 Only a person at the keyboard shows or reaches an agent's terminal. A command
 that would open an agent's pane, close it, give it the keys, type into it
 while it has the keys (`tui press` and `tui type` alike, `Ctrl+C` and the [leave key](keybindings.md#in-an-agents-pane)
-included), or send the notes (`Ctrl+S`) while a pane is open fails with
+included), or hand the notes to an agent (`Ctrl+S` or `Send notes to your
+agent` inside herdr, or while a pane is open) fails with
 `A person does this at the keyboard: the control channel does not show or
-reach an agent's terminal`, exits non-zero, and leaves the pane as it was.
+reach an agent's terminal`, exits non-zero, and leaves the pane and the notes
+as they were. Outside herdr with no pane open, `Ctrl+S` only copies the
+notes to the clipboard, which reaches no agent, and is carried out. Writing
+and discarding notes are never refused, and neither is a hand-off (`g` `h`):
+it starts a new agent with its notes, as `linear-tui issue handoff --note`
+does.
 `g` `w` and its palette entry (`Go to the agent working on this issue`) fail
 the same way whatever they would do: they ask herdr to focus no agent's pane
 and run no `show` command, and they are refused even where `g` `w` would only
 have said why it could not reach an agent. A batch of keys stops at the first
 such key, and the keys before it stay pressed (in `tui press "g w"`, the `g`).
 Should anything else put a key in front of the agent, ask to open or close a
-pane, ask herdr to focus an agent's pane, run the `show` command, or give the
-pane the keys, that is undone and refused the same way.
+pane, ask herdr to focus an agent's pane, run the `show` command, hand the
+notes to herdr, or give the pane the keys, that is undone and refused the
+same way.
 
 A chord is never finished across you and the control channel. A command
 that acts starts with no `g` pending, so a `g` you typed does not take its
@@ -116,7 +123,8 @@ runs your `w` alone, not `g w`.
 
 This changes what shipped: until now `tui press "g w"` or `tui run "Go to the
 agent working on this issue"` brought an agent forward through herdr or the
-`show` command, and a script that did so is now refused. Ask the person to
+`show` command, and `tui press "<C-s>"` inside herdr handed the notes to an
+agent; a script that did either is now refused. Ask the person to
 press `g` `w`, or reach the agent through herdr or your terminal directly.
 
 While the pane has the keys, a person is using the agent's terminal, and the

@@ -366,8 +366,13 @@ the same actions through the palette.
   control channel is refused before it does anything, whatever it would do
   (`usecase::agent::jump`, its `control` argument), so herdr is asked to
   focus no agent's pane and no `show` command runs.
-- Sending the notes while a pane is open is refused: it would paste
-  into the agent.
+- Handing the notes to an agent is refused (`usecase::notes::send`, its
+  `control` argument): inside herdr, where the plugin prompts the agent
+  with them, and while a pane is open, where they would be pasted into the
+  agent. The notes are kept. Outside herdr with no pane, copying them to
+  the clipboard reaches no agent and is allowed; writing notes is never
+  refused; a hand-off still starts a new agent with its notes, as
+  `linear-tui issue handoff --note` does.
 - A chord never spans the person and the control channel
   (`usecase::agent::drive`, its `Turn`): a command that acts runs with no
   chord pending and puts the person's back when it ends, however it ends,
@@ -433,7 +438,17 @@ open, and are closed in the same change. A `g` sent alone by the control
 channel left the chord waiting, so the person's next `w` ran their own
 `g w` (and a `g` the person had typed would take the control channel's next
 key): a chord now never spans the two. And `Ctrl+S` inside herdr with no
-pane open handed the notes to an agent from the control channel.
+pane open handed the notes to an agent from the control channel, through
+the plugin's `herdr agent prompt`: it is now refused there too, so nothing
+from the control channel reaches an agent. The routes text takes to an agent
+were checked: keys and pastes into a pane (refused, and a paste only ever
+comes from the terminal), the notes through herdr (now refused), the notes
+on the clipboard outside herdr (allowed: no agent until the person pastes),
+and a hand-off's prompt file (allowed: it starts a new agent, as the command
+line does). The plugin's own introduction to a new agent (`event.sh`) is
+herdr's doing, not linear-tui's. The headless instance's held entries for
+herdr's focus, the `show` command and the notes for herdr were removed, as
+nothing can ask for them any more.
 
 ### Rows
 

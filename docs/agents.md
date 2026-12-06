@@ -70,6 +70,9 @@ What the agent cannot do this way is bring an agent's terminal forward:
 refused, whether it would open a pane inside linear-tui, have herdr focus an
 agent's pane, or run your `show` command. Each of those could put an agent's
 terminal where your next keys land, so only you do them, at the keyboard.
+Nor can it hand your notes to an agent (section 5), or finish a `g` chord you
+began: a `g` it presses is dropped when its command ends, and yours waits for
+your next key.
 
 ## 4. The agent learns the commands
 
@@ -117,6 +120,10 @@ My notes on what I am looking at in linear-tui (Engineering › Issues):
 
 Outside herdr the prompt is copied to the clipboard, to paste into whichever
 agent you use. Inside herdr it goes to the agent in the same workspace.
+Handing the notes to an agent is yours alone: through `linear-tui tui press`
+or `run`, `Ctrl+S` is refused inside herdr and while an agent's pane is open,
+and the notes are kept. An agent may still write notes on the board, and copy
+them to the clipboard outside herdr.
 
 ## 6. You hand an issue to an agent
 
@@ -223,7 +230,8 @@ handoff = "path/to/host.sh"
 The [herdr plugin](herdr.md) puts linear-tui in a pane next to your agents, and
 adds what only a workspace manager can:
 
-- `Ctrl+S` delivers your notes to the agent beside linear-tui;
+- `Ctrl+S` delivers your notes to the agent beside linear-tui (when you press
+  it: from `linear-tui tui press` or `run` it is refused);
 - issue rows show the state of the agent working on them (`▲` waiting for you,
   `●` working), and `g w` jumps to that agent's pane (when you press it: from
   `linear-tui tui press` or `run` it is refused, and herdr is asked nothing);

@@ -194,10 +194,10 @@ pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_l
 ///
 /// Only a person at the keyboard shows or reaches an agent's terminal. The
 /// control channel never opens, closes or focuses a pane, sends it a key or
-/// text, or sends the notes while a pane is open, and never has herdr or the
-/// `show` command bring an agent forward ([`jump`]); each of those is refused
-/// where it is taken, with words saying that a person does it at the
-/// keyboard.
+/// text, hands the notes to an agent (`notes::send`), or has herdr or the
+/// `show` command bring an agent forward ([`jump`]); each of those is
+/// refused where it is taken, with words saying that a person does it at
+/// the keyboard.
 ///
 /// While a pane has the keys, a person is using the agent's terminal, and
 /// the control channel changes nothing on screen: every command that acts
