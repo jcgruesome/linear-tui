@@ -747,6 +747,32 @@ fn an_issue_a_hosted_agent_works_on_carries_its_state() {
     assert!(!row("ENG-2").contains('\u{25cf}'), "{}", row("ENG-2"));
 }
 
+/// The row beside a pane shows the state the pane heard, before the
+/// watcher's next answer.
+#[test]
+fn the_row_beside_a_pane_shows_the_state_the_pane_heard() {
+    use crate::core::entity::{AgentStatus, PaneEvent};
+    use std::time::Instant;
+    let mut app = app();
+    app.panes = true;
+    app.set_hosted(vec![crate::core::entity::Hosted {
+        identifier: "ENG-1".into(),
+        organization: None,
+        command: vec!["claude".into()],
+        cwd: "/work".into(),
+        status: AgentStatus::Working,
+        title: String::new(),
+        showable: true,
+    }]);
+    app.pane_opening("ENG-1".into(), (80, 18));
+    let now = Instant::now();
+    app.pane_event(PaneEvent::Opened { cols: 80, rows: 18 }, now);
+    app.pane_event(PaneEvent::Status(AgentStatus::Blocked), now);
+    let lines = render(&mut app, 200, 20);
+    let row = lines.iter().find(|l| l.contains("ENG-1 ")).unwrap().clone();
+    assert!(row.contains('\u{25b2}'), "{row}");
+}
+
 /// A status says how the last action went: the next key press ends it, and a
 /// half-typed chord shows what can follow even while one is up.
 #[test]

@@ -201,12 +201,18 @@ impl App {
             PaneEvent::Resized { cols, rows } => pane.size = (cols, rows),
             PaneEvent::Screen(screen) => pane.screen = screen,
             PaneEvent::Title(title) => pane.title = title,
-            PaneEvent::Status(status) => pane.status = status,
+            PaneEvent::Status(status) => {
+                pane.status = status;
+                let identifier = pane.identifier.clone();
+                self.follow_pane_status(&identifier, status);
+            }
             PaneEvent::Exited => {
                 pane.phase = PanePhase::Exited;
                 let had_keys = pane.take_keys();
+                let identifier = pane.identifier.clone();
                 self.guard_keys(had_keys, now);
-                // Its row marks it done as soon as the hosts answer.
+                // Its row is done at once, and the hosts are asked again.
+                self.follow_pane_status(&identifier, AgentStatus::Done);
                 self.outbox.agents_changed = true;
             }
             PaneEvent::Lost(reason) => match pane.phase {
@@ -1182,6 +1188,70 @@ mod tests {
         app.outbox.agents_changed = false;
         app.pane_event(PaneEvent::Exited, Instant::now());
         assert!(app.outbox.agents_changed);
+    }
+
+    /// The row of the issue in the pane takes the agent's state as soon as the pane hears it.
+    #[test]
+    fn the_row_takes_the_panes_state_at_once() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Blocked)
+        );
+    }
+
+    /// When the agent in the pane exits, its row is marked done at once.
+    #[test]
+    fn when_the_agent_in_the_pane_exits_its_row_is_done_at_once() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Done)
+        );
+        assert!(app.hosted_on("ENG-42").is_some());
+    }
+
+    /// The watcher's next answer is still the word on the row.
+    #[test]
+    fn the_watchers_next_answer_replaces_the_panes_word() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        let mut idle = hosted("ENG-42");
+        idle.status = AgentStatus::Idle;
+        app.set_hosted(vec![idle, hosted("ENG-51")]);
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Idle)
+        );
+    }
+
+    /// The pane's state does not touch another issue's row.
+    #[test]
+    fn the_panes_state_leaves_other_rows_alone() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-51").map(|a| a.status),
+            Some(AgentStatus::Working)
+        );
+    }
+
+    /// A pane whose host the watcher has not listed adds no row.
+    #[test]
+    fn the_panes_state_adds_no_host_the_watcher_has_not_listed() {
+        let mut app = app();
+        app.set_hosted(vec![hosted("ENG-51")]);
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        assert_eq!(app.agent_for("ENG-42"), None);
+        assert_eq!(app.hosted.len(), 1);
     }
 
     /// Keys typed for the agent just after it exits are swallowed, not run
