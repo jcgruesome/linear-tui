@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -78,18 +78,12 @@ impl Running {
     /// Wait until `count` attachers wait for a copyable screen, or fail at
     /// the deadline.
     pub(crate) async fn until_waiting(&self, count: usize) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let now = self.seen.waiting.load(Ordering::SeqCst);
-            if now == count {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{count} attachers did not wait within {PATIENCE:?}; {now} do"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        until_count(&self.seen.waiting, count, "attachers waiting").await;
+    }
+
+    /// Wait until `count` clients are registered, or fail at the deadline.
+    pub(crate) async fn until_clients(&self, count: usize) {
+        until_count(&self.seen.clients, count, "clients registered").await;
     }
 
     /// The state directory the host serves in.
@@ -277,4 +271,20 @@ pub(crate) async fn stuck_watched(name: &str) -> (Running, Attached, Vec<Frame>)
 /// sequence, so an attach waits.
 pub(crate) async fn stuck_in_a_long_sequence(name: &str) -> Running {
     stuck_watched(name).await.0
+}
+
+/// Wait until `seen` holds `count`, or fail at the deadline.
+async fn until_count(seen: &AtomicUsize, count: usize, what: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let now = seen.load(Ordering::SeqCst);
+        if now == count {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not {count} {what} within {PATIENCE:?}, but {now}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }

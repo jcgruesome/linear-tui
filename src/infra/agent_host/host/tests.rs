@@ -263,26 +263,23 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
         .await;
 }
 
-/// A client that stops reading is dropped, and the agent runs on.
+/// A client that stops reading is dropped, and the agent runs on. The agent
+/// prints without end, so the host's queue for the client fills however
+/// much a PTY read or a socket buffer holds on this machine, and no more
+/// is printed than that takes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
-    // 4 MB, then a file to say so. A PTY read gives at most a few KB, so
-    // what the host has not yet queued (its backlog of 64 chunks, the PTY's
-    // buffer) is some hundreds of KB, and what a client that reads nothing
-    // can hold (four frames, both socket buffers) is under 1 MB on Linux and
-    // macOS alike: by the time the file appears, the queue has overflowed.
-    let host = start_with(
-        "host-slow",
-        "read x; yes | head -c 4000000; touch printed; cat",
-        |config| config.client_queue = 4,
-    );
+    let host = start_with("host-slow", "read x; yes", |config| {
+        config.client_queue = 4;
+    });
     let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
+    host.until_clients(1).await;
     stalled.send(&Frame::Input(b"\n".to_vec())).await.unwrap();
-    // Read only until the agent's output has begun, then no more until it
-    // has printed it all: the host's queue for this client fills and it is
-    // dropped. Meanwhile the host still answers.
+    // Read only until the agent's output has begun, then no more: the
+    // host's queue for this client fills and it is dropped. Meanwhile the
+    // host still answers.
     let deadline = Instant::now() + PATIENCE;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -295,7 +292,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         }
     }
     client::ask(&host.socket, PATIENCE).await.unwrap();
-    appears(&host.scratch, "printed").await;
+    host.until_clients(0).await;
     // The stalled client's stream ends once it reads what was already sent.
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -303,7 +300,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         match tokio::time::timeout(left, stalled.next()).await {
             Ok(Ok(_)) => continue,
             Ok(Err(_)) => break,
-            Err(_) => panic!("the stalled client was not dropped within {PATIENCE:?}"),
+            Err(_) => panic!("the stalled client's stream did not end within {PATIENCE:?}"),
         }
     }
     // And the agent runs on.

@@ -117,6 +117,9 @@ pub struct Seen {
     pub waiting: std::sync::atomic::AtomicUsize,
     /// How many inputs the host has taken from its clients.
     pub inputs: std::sync::atomic::AtomicUsize,
+    /// How many clients are registered, as of the end of the loop's last
+    /// turn.
+    pub clients: std::sync::atomic::AtomicUsize,
 }
 
 impl HostConfig {
@@ -500,9 +503,11 @@ impl Host {
         }
         self.announce(now);
         #[cfg(test)]
-        self.seen
-            .waiting
-            .store(self.pending.len(), std::sync::atomic::Ordering::SeqCst);
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.seen.waiting.store(self.pending.len(), SeqCst);
+            self.seen.clients.store(self.clients.len(), SeqCst);
+        }
         Ok(flow)
     }
 
