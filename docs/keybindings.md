@@ -158,6 +158,12 @@ every key goes to the agent.
 - `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.
+- The agent draws for the size of the last pane that asked. With a second
+  linear-tui showing the same agent at another size, the agent takes that
+  size and this pane shows its screen at it, cut or with room to spare, until
+  you act on this pane: a key or a paste sent to it, or the pane taking the
+  keys, gives the agent this pane's size again first. Neither linear-tui
+  resizes the agent back on its own, so the two never take turns.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
   sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
   also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a

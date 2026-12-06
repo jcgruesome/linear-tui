@@ -170,7 +170,10 @@ hand-off that cannot start an agent changes nothing in Linear.
 - **Size.** The PTY starts at 100 by 30 and takes the size of the latest
   attacher. Several attachers may be connected; all see the output. The
   host tells every client the new size, and each resizes its own
-  terminal to match. A pane smaller than that size shows the part of the
+  terminal to match. linear-tui learns a size another attacher gave and
+  does not resize the agent back on its own (two would take turns for
+  ever); a key or paste sent to its pane, or the pane taking the keys,
+  asks for its own size again first. A pane smaller than that size shows the part of the
   grid around the cursor, bottom left first, since agents keep their
   input at the bottom.
 - **A slow client never stalls the agent.** Each client has a bounded

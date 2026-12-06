@@ -374,6 +374,12 @@ pub enum PaneEvent {
         cols: u16,
         rows: u16,
     },
+    /// The agent's terminal took this size: the one this pane asked for, or
+    /// another attacher's (a second linear-tui on the same agent).
+    Resized {
+        cols: u16,
+        rows: u16,
+    },
     Screen(PaneScreen),
     Title(String),
     Status(AgentStatus),

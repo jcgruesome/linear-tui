@@ -566,7 +566,12 @@ impl<'e> Mirror<'e> {
     fn apply(&mut self, frame: Frame) -> Result<()> {
         match frame {
             Frame::Output(bytes) => self.term.vt_write(&bytes),
-            Frame::Size { cols, rows } => self.term.resize(cols, rows, 0, 0).map_err(unreadable)?,
+            // Asked for by this pane or another attacher: the app learns it
+            // either way, so it knows the size the agent draws for.
+            Frame::Size { cols, rows } => {
+                self.term.resize(cols, rows, 0, 0).map_err(unreadable)?;
+                self.engine.tell(PaneEvent::Resized { cols, rows });
+            }
             Frame::Title(title) => self.engine.tell(PaneEvent::Title(title)),
             Frame::State(status) => self.engine.tell(PaneEvent::Status(status)),
             Frame::Exited => {
@@ -1183,6 +1188,19 @@ mod tests {
         pane.pane.send(PaneCommand::Resize { cols: 60, rows: 20 });
         until(&mut pane, "a screen of 60 by 20", |events, _| {
             screens(events).any(|screen| (screen.cols, screen.rows) == (60, 20))
+        })
+        .await;
+    }
+
+    /// A second pane on the same agent that attaches at another size gives
+    /// the agent its size, and the first pane is told the size it took.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_size_another_attacher_gives_the_agent_is_told() {
+        let host = start("pane-z", "cat");
+        let mut first = opened(&host.state_dir(), 80, 24).await;
+        let _second = opened(&host.state_dir(), 60, 20).await;
+        until(&mut first, "the second pane's size", |events, _| {
+            events.contains(&PaneEvent::Resized { cols: 60, rows: 20 })
         })
         .await;
     }

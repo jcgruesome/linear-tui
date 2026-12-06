@@ -197,6 +197,7 @@ mod tests {
             phase,
             keys,
             size: (80, 24),
+            fitted: None,
         }
     }
 
