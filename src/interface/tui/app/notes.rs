@@ -58,16 +58,15 @@ impl App {
     }
 
     /// `Ctrl+S`: send the notes as one prompt. Not from the control channel
-    /// while an agent's pane is open, as they would reach its terminal.
+    /// wherever they would reach an agent (`notes::send`): inside herdr, or
+    /// while an agent's pane is open.
     ///
     /// Into the pane, the prompt is pasted and the pane takes the keys: what
     /// the person does next is read it and press Enter, which must reach the
     /// agent.
     pub fn send_notes(&mut self) {
-        if self.pane.is_some() && self.refuse_control() {
-            return;
-        }
         let view = self.view_label();
+        let control = self.hands == Hands::Control;
         let pasting = self.notes_pasting.is_some();
         let pane = self.pane.as_ref().map(|pane| PaneTarget {
             identifier: pane.identifier.clone(),
@@ -82,7 +81,12 @@ impl App {
                 PanePhase::Exited | PanePhase::Lost(_) => PaneState::Ended,
             },
         });
-        match notes::send(&mut self.notes, view, self.herdr, pane.as_ref()) {
+        let sent = notes::send(&mut self.notes, view, self.herdr, pane.as_ref(), control);
+        if sent == Err(Refusal::KeyboardOnly) {
+            self.refuse_control();
+            return;
+        }
+        match sent {
             Ok(Delivery::Herdr(request)) => self.request(request),
             Ok(Delivery::Clipboard(text)) => {
                 self.outbox.clipboard = Some(text);

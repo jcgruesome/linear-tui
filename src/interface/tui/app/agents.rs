@@ -104,14 +104,13 @@ impl App {
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
     /// pane to the front; in cmux it is docked beside linear-tui, or sent
-    /// back; elsewhere the show command does that. The control channel
-    /// neither opens nor closes an agent's pane, nor docks one.
+    /// back; elsewhere the show command does that. From the control channel
+    /// it is refused before anything changes: only a person shows an agent's
+    /// terminal, so it neither opens nor closes a pane, nor docks one.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
-        // The agent may have moved, or the hosts changed since the last look.
-        self.outbox.agents_changed = true;
         let outcome = usecase::agent::jump(
             &self.agents,
             &self.hosted_here,
@@ -121,16 +120,14 @@ impl App {
             self.herdr,
             self.show.as_deref(),
             self.cmux_place().as_ref(),
+            self.hands == Hands::Control,
         );
-        let pane = matches!(
-            outcome,
-            Ok(usecase::agent::Request::OpenPane { .. }
-                | usecase::agent::Request::ClosePane
-                | usecase::agent::Request::Dock(_))
-        );
-        if pane && self.refuse_control() {
+        if outcome == Err(usecase::Refusal::KeyboardOnly) {
+            self.refuse_control();
             return;
         }
+        // The agent may have moved, or the hosts changed since the last look.
+        self.outbox.agents_changed = true;
         self.run(outcome);
     }
 

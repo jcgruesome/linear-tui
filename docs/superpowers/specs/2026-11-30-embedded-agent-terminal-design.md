@@ -362,9 +362,93 @@ the same actions through the palette.
   issue, not its contents.
 - Opening, closing, or focusing the pane is refused. So is any key or
   text while the pane has the keys.
-- Sending the notes while a pane is open is refused: it would paste
-  into the agent.
-- Each refusal says that a person does this at the keyboard.
+- Showing an agent's terminal any other way is refused too: `g w` from the
+  control channel is refused before it does anything, whatever it would do
+  (`usecase::agent::jump`, its `control` argument), so herdr is asked to
+  focus no agent's pane and no `show` command runs.
+- Handing the notes to an agent is refused (`usecase::notes::send`, its
+  `control` argument): inside herdr, where the plugin prompts the agent
+  with them, and while a pane is open, where they would be pasted into the
+  agent. The notes are kept. Outside herdr with no pane, copying them to
+  the clipboard reaches no agent and is allowed; writing notes is never
+  refused; a hand-off still starts a new agent with its notes, as
+  `linear-tui issue handoff --note` does.
+- A chord never spans the person and the control channel
+  (`usecase::agent::drive`, its `Turn`): a command that acts runs with no
+  chord pending and puts the person's back when it ends, however it ends,
+  so a chord it began is dropped and one the person began is theirs.
+- Each refusal says that a person does this at the keyboard, and that
+  the control channel does not show or reach an agent's terminal
+  (`Refusal::KeyboardOnly`).
+- **While a pane has the keys, the control channel changes nothing on
+  screen.** `press`, `type`, `run`, `open` and `quit` are refused before
+  they do anything, a board command too, with one refusal that says a
+  person is using an agent's terminal (`usecase::agent::drive`). The pane
+  has the keys under an overlay too: the help or a picker over it would
+  otherwise be closed, or opened, by the control channel, and the person's
+  next keys would go where they did not mean them. `screen` still answers.
+- **The keys move into a pane only by a person's own action.** A command
+  that makes the pane cover the board (the sidebar shown, its width
+  changed) does not give the pane the keys, however many frames follow:
+  every command that acts marks the control channel as having acted last,
+  and only the person's own input (a key, a click, the wheel, a paste, a
+  resize of their terminal) clears that mark. While it is set, `fit_pane`
+  leaves the keys with the board (`usecase::agent::covering_pane_takes_the_keys`),
+  the status bar says the pane waits, and the person's next key press gives
+  it the keys and does nothing else; the leave key closes it.
+- A refused command changes nothing, a launch restore included: an action
+  runs with a restore still on its way set aside, and the restore ends only
+  once the action is carried out.
+
+Note (2026-12-05, UPR-175): the list of refusals above did not cover two
+indirect routes. A layout change from the control channel (`Ctrl+B` on a
+terminal near 120 columns of content) brought the pane over the board, and
+`fit_pane`, which runs after the frame and outside `Runtime::guarded`, gave
+it the keys, so the person's next board keys went to the agent. And `run`
+of a command that opens a picker or a text field, while the pane had the
+keys, put it over the pane, so the person's next keys for the agent went to
+it. The stricter rule closes both: refuse every acting command while the
+pane has the keys, and never let the control channel's layout give a pane
+the keys. Of the two ways to close the layout route (refuse a command that
+would make the pane cover the board, or leave the keys where they are), the
+second was taken: it does not depend on predicting the layout, so it also
+holds for a change that lands later (a saved sidebar width read back after
+the command), and no sequence of control commands, followed by any number
+of frames, ends with the keys in a pane that did not have them. The cost,
+accepted: an agent cannot drive the board while a person types in a pane.
+
+Note (2026-12-06, UPR-191): the refusal of `g w` covered only the embedded
+pane. The two older routes still ran from the control channel: inside herdr,
+`g w` asked herdr's plugin to focus the agent's pane, and with `[agent] show`
+set it ran that command, which brings the agent's terminal beside
+linear-tui. No byte reached the agent, but its terminal moved in front of the
+person, so their next keys could land in it. The rule now covers every way
+of showing an agent's terminal: `g w` from the control channel is refused in
+the use case, before any other answer (even "No agent is working on ENG-42"
+or a missing setting), with the one refusal the pane already used, its words
+widened to "does not show or reach an agent's terminal". The runtime's
+backstop (`Reach`) undoes a herdr `Focus` or a `Show` that slips past it as
+it undoes a pane request. This changes shipped behaviour: a script that
+brought an agent forward with `linear-tui tui press "g w"` or `tui run` is
+now refused. `g w` from the person's keyboard is unchanged on every route.
+The other ways linear-tui shows an agent were checked: a click acts only on
+the pane and reaches the app only from the terminal; nothing follows a
+hand-off or a launch restore by showing an agent. Two things were left
+open, and are closed in the same change. A `g` sent alone by the control
+channel left the chord waiting, so the person's next `w` ran their own
+`g w` (and a `g` the person had typed would take the control channel's next
+key): a chord now never spans the two. And `Ctrl+S` inside herdr with no
+pane open handed the notes to an agent from the control channel, through
+the plugin's `herdr agent prompt`: it is now refused there too, so nothing
+from the control channel reaches an agent. The routes text takes to an agent
+were checked: keys and pastes into a pane (refused, and a paste only ever
+comes from the terminal), the notes through herdr (now refused), the notes
+on the clipboard outside herdr (allowed: no agent until the person pastes),
+and a hand-off's prompt file (allowed: it starts a new agent, as the command
+line does). The plugin's own introduction to a new agent (`event.sh`) is
+herdr's doing, not linear-tui's. The headless instance's held entries for
+herdr's focus, the `show` command and the notes for herdr were removed, as
+nothing can ask for them any more.
 
 ### Rows
 

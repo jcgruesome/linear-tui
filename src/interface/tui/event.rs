@@ -8,7 +8,7 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 
-use crate::interface::tui::app::{App, Popup};
+use crate::interface::tui::app::{App, Hands, Popup};
 use crate::interface::tui::keys::handle_key;
 use crate::interface::tui::palette;
 
@@ -169,7 +169,28 @@ pub fn poll_and_handle(app: &mut App, late: &mut LateAnswer) -> Result<bool> {
 
 /// Route one event — from the terminal, or pressed by an agent. Returns
 /// whether it may have changed the frame.
+///
+/// The person's own input (a key, a click, the wheel, a paste, a resize of
+/// their terminal) ends the control channel's turn: a pane that comes to
+/// cover the board may take the keys again. Their key press while a pane
+/// waits for them only gives it the keys.
 pub fn handle(app: &mut App, event: Event) -> bool {
+    let person = app.hands == Hands::Keyboard;
+    if let Event::Key(key) = &event
+        && key.kind == KeyEventKind::Press
+        && app.wake_waiting_pane(key)
+    {
+        return true;
+    }
+    let handled = route(app, event);
+    if person && handled {
+        app.control_acted_last = false;
+    }
+    handled
+}
+
+/// [`handle`], once the pane's wait is dealt with.
+fn route(app: &mut App, event: Event) -> bool {
     match event {
         Event::Key(key) if key.kind == KeyEventKind::Press => {
             app.cancel_restore();

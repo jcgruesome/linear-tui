@@ -368,14 +368,19 @@ impl App {
         self.restore = restore;
     }
 
+    /// Whether ending the restore now would move the screen: it is still
+    /// waiting for its destination, which then gives way to the team's
+    /// issues.
+    pub fn restore_gives_way(&self) -> bool {
+        self.restoring_destination() && !self.store.teams.is_empty()
+    }
+
     /// The user took over: whatever the restore has not reached yet stays
     /// where it is, and a destination it was still waiting for gives way to
     /// the team's issues.
     pub fn cancel_restore(&mut self) {
-        let Some(restore) = self.restore.take() else {
-            return;
-        };
-        if restore.dest.is_some() && !self.store.teams.is_empty() {
+        let gives_way = self.restore_gives_way();
+        if self.restore.take().is_some() && gives_way {
             self.enter(Nav::Team(self.nav.team, TeamSection::Issues));
         }
     }

@@ -24,6 +24,17 @@ use crate::interface::tui::keys::{self, Binding};
 /// when it names one command only. Otherwise the error says what is on
 /// offer. For `linear-tui tui run`.
 pub fn run_command(app: &mut App, title: &str) -> Result<(), String> {
+    let chosen = find_command(app, title)?;
+    if let Some(command) = chosen.command {
+        app.remember_command(command.title);
+    }
+    (chosen.action)(app);
+    Ok(())
+}
+
+/// The palette command [`run_command`] would run for `title`, or why there
+/// is no single one; nothing is run.
+pub fn find_command(app: &App, title: &str) -> Result<&'static Binding, String> {
     let normal = |t: &str| {
         t.trim()
             .trim_end_matches('\u{2026}')
@@ -63,11 +74,7 @@ pub fn run_command(app: &mut App, title: &str) -> Result<(), String> {
             }
         }
     };
-    if let Some(command) = chosen.command {
-        app.remember_command(command.title);
-    }
-    (chosen.action)(app);
-    Ok(())
+    Ok(chosen)
 }
 
 /// A keyword hit ranks below a hit on the title itself.

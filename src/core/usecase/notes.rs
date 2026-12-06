@@ -128,12 +128,30 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// before it said so), the prompt goes to the clipboard and the user is told
 /// that instead: nothing written is lost. Until then more notes are not sent
 /// to it: they wait, kept, so one paste never lands inside another.
+///
+/// Handing the notes to an agent is the person's alone. Asked through the
+/// control channel (`control`: `linear-tui tui press` or `run`), sending is
+/// refused before anything else, the notes kept and nothing pasted or
+/// queued, wherever the prompt would reach an agent: inside herdr, where
+/// herdr's plugin prompts the agent with it, and while an agent's pane is
+/// open in linear-tui (`pane`, in any state), where the prompt would be
+/// pasted into the agent or the person's next paste would go to it. Outside
+/// herdr with no pane open the prompt only goes to the clipboard, which
+/// reaches no agent until the person pastes it, so the control channel may
+/// do that. Writing and discarding notes are never refused. Handing an issue
+/// off (`hand_off`) carries its notes to the new agent it starts, from the
+/// control channel too: `linear-tui issue handoff --note` does as much from
+/// the command line.
 pub fn send(
     notes: &mut Notes,
     view: String,
     herdr: bool,
     pane: Option<&PaneTarget>,
+    control: bool,
 ) -> Result<Delivery, Refusal> {
+    if control && (herdr || pane.is_some()) {
+        return Err(Refusal::KeyboardOnly);
+    }
     if notes.is_empty() {
         return Err(Refusal::NoNotes);
     }
@@ -278,7 +296,8 @@ mod tests {
     #[test]
     fn outside_herdr_the_notes_go_to_the_clipboard() {
         let mut notes = two_notes();
-        let Ok(Delivery::Clipboard(text)) = send(&mut notes, "Views".into(), false, None) else {
+        let Ok(Delivery::Clipboard(text)) = send(&mut notes, "Views".into(), false, None, false)
+        else {
             panic!("expected the clipboard");
         };
         assert!(text.contains("**ENG-42**"));
@@ -289,7 +308,7 @@ mod tests {
     #[test]
     fn inside_herdr_the_notes_are_handed_to_the_agent() {
         let mut notes = two_notes();
-        let delivery = send(&mut notes, "Views".into(), true, None);
+        let delivery = send(&mut notes, "Views".into(), true, None, false);
         assert!(matches!(
             delivery,
             Ok(Delivery::Herdr(Request::Deliver(Handoff::Prompt { .. })))
@@ -301,7 +320,7 @@ mod tests {
     #[test]
     fn with_no_notes_there_is_nothing_to_send() {
         assert_eq!(
-            send(&mut Notes::default(), "Views".into(), false, None),
+            send(&mut Notes::default(), "Views".into(), false, None, false),
             Err(Refusal::NoNotes)
         );
     }
@@ -326,7 +345,7 @@ mod tests {
             bracketed_paste: true,
         });
         let Ok(Delivery::Pane { text, sent }) =
-            send(&mut notes, "Views".into(), false, Some(&open))
+            send(&mut notes, "Views".into(), false, Some(&open), false)
         else {
             panic!("expected the pane");
         };
@@ -345,6 +364,7 @@ mod tests {
             "Views".into(),
             true,
             Some(&pane(PaneState::Pasting)),
+            false,
         )
         .unwrap_err();
         assert_eq!(refusal, Refusal::NotesOnTheirWay("ENG-42".into()));
@@ -362,7 +382,7 @@ mod tests {
             bracketed_paste: true,
         });
         assert!(matches!(
-            send(&mut two_notes(), "Views".into(), true, Some(&open)),
+            send(&mut two_notes(), "Views".into(), true, Some(&open), false),
             Ok(Delivery::Pane { .. })
         ));
     }
@@ -374,7 +394,7 @@ mod tests {
         let open = pane(PaneState::Open {
             bracketed_paste: false,
         });
-        let refusal = send(&mut notes, "Views".into(), false, Some(&open)).unwrap_err();
+        let refusal = send(&mut notes, "Views".into(), false, Some(&open), false).unwrap_err();
         assert_eq!(refusal, Refusal::NoBracketedPaste("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
@@ -393,6 +413,7 @@ mod tests {
             "Views".into(),
             false,
             Some(&pane(PaneState::Opening)),
+            false,
         )
         .unwrap_err();
         assert_eq!(refusal, Refusal::PaneOpening("ENG-42".into()));
@@ -408,11 +429,11 @@ mod tests {
     fn a_pane_whose_agent_has_ended_does_not_take_the_notes() {
         let ended = pane(PaneState::Ended);
         assert!(matches!(
-            send(&mut two_notes(), "Views".into(), false, Some(&ended)),
+            send(&mut two_notes(), "Views".into(), false, Some(&ended), false),
             Ok(Delivery::Clipboard(_))
         ));
         assert!(matches!(
-            send(&mut two_notes(), "Views".into(), true, Some(&ended)),
+            send(&mut two_notes(), "Views".into(), true, Some(&ended), false),
             Ok(Delivery::Herdr(_))
         ));
     }
@@ -424,7 +445,13 @@ mod tests {
             bracketed_paste: true,
         });
         assert_eq!(
-            send(&mut Notes::default(), "Views".into(), false, Some(&open)),
+            send(
+                &mut Notes::default(),
+                "Views".into(),
+                false,
+                Some(&open),
+                false
+            ),
             Err(Refusal::NoNotes)
         );
     }
@@ -444,6 +471,7 @@ mod tests {
             Some(&pane(PaneState::Open {
                 bracketed_paste: true,
             })),
+            false,
         ) else {
             panic!("expected the pane");
         };
@@ -458,6 +486,102 @@ mod tests {
                 "written since"
             ]
         );
+    }
+
+    // ------------------------------------------ send, from the control channel
+
+    /// A pane open on an agent that takes a paste whole.
+    fn open_pane() -> PaneTarget {
+        pane(PaneState::Open {
+            bracketed_paste: true,
+        })
+    }
+
+    /// From the control channel, the notes are not handed to herdr's agent:
+    /// sending is refused, and the notes are kept.
+    #[test]
+    fn the_control_channel_cannot_hand_the_notes_to_herdrs_agent() {
+        let mut notes = two_notes();
+        assert_eq!(
+            send(&mut notes, "Views".into(), true, None, true),
+            Err(Refusal::KeyboardOnly)
+        );
+        assert_eq!(notes.len(), 2);
+    }
+
+    /// From the control channel, the notes are not sent while an agent's
+    /// pane is open, whatever the route: they are kept.
+    #[test]
+    fn the_control_channel_cannot_send_the_notes_while_a_pane_is_open() {
+        for herdr in [false, true] {
+            let mut notes = two_notes();
+            assert_eq!(
+                send(&mut notes, "Views".into(), herdr, Some(&open_pane()), true),
+                Err(Refusal::KeyboardOnly),
+                "herdr {herdr}"
+            );
+            assert_eq!(notes.len(), 2, "herdr {herdr}");
+        }
+    }
+
+    /// From the control channel, the notes are not sent into a pane in any
+    /// state, so nothing is pasted, and they are kept.
+    #[test]
+    fn the_control_channel_cannot_send_the_notes_to_a_pane_in_any_state() {
+        for state in [
+            PaneState::Opening,
+            PaneState::Open {
+                bracketed_paste: true,
+            },
+            PaneState::Open {
+                bracketed_paste: false,
+            },
+            PaneState::Ended,
+            PaneState::Pasting,
+        ] {
+            let mut notes = two_notes();
+            assert_eq!(
+                send(&mut notes, "Views".into(), false, Some(&pane(state)), true),
+                Err(Refusal::KeyboardOnly),
+                "{state:?}"
+            );
+            assert_eq!(notes.len(), 2, "{state:?}");
+        }
+    }
+
+    /// From the control channel, sending to an agent is refused before
+    /// anything else, with no notes too.
+    #[test]
+    fn the_control_channels_send_to_an_agent_is_refused_before_any_other_answer() {
+        assert_eq!(
+            send(&mut Notes::default(), "Views".into(), true, None, true),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// Outside herdr with no pane open, the control channel may copy the
+    /// notes to the clipboard: they reach no agent.
+    #[test]
+    fn the_control_channel_may_copy_the_notes_outside_herdr_with_no_pane() {
+        let mut notes = two_notes();
+        assert!(matches!(
+            send(&mut notes, "Views".into(), false, None, true),
+            Ok(Delivery::Clipboard(_))
+        ));
+        assert!(notes.is_empty());
+    }
+
+    /// The person sends the notes on every route, a pane open or not.
+    #[test]
+    fn the_person_sends_the_notes_on_every_route() {
+        for (herdr, pane_open) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut notes = two_notes();
+            let open = pane_open.then(open_pane);
+            assert!(
+                send(&mut notes, "Views".into(), herdr, open.as_ref(), false).is_ok(),
+                "herdr {herdr} pane {pane_open}"
+            );
+        }
     }
 
     // ------------------------------------------------- discard, salvage
