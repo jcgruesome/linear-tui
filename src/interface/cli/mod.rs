@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{AgentLink, Hosted, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, Hosted, Instance, Organization, ProfileFolder, Settings};
 use crate::core::message::Message;
 use crate::core::usecase;
 use crate::core::usecase::settings::Change;
@@ -69,7 +69,7 @@ pub use issue::issue_key;
 
 /// The coding agent a hand-off starts, as the settings give it: the agent,
 /// the words of a custom one, and the profile folder.
-pub type ChosenAgent = (Option<String>, Option<String>, Option<PathBuf>);
+pub type ChosenAgent = (Option<String>, Option<String>, Option<ProfileFolder>);
 
 /// What the subcommands need from the world outside linear-tui.
 pub trait Host {
@@ -98,8 +98,9 @@ pub trait Host {
     /// Seconds since the Unix epoch, now.
     fn now(&self) -> u64;
 
-    /// The hand-off command configured for `cwd`, if any.
-    fn handoff_command(&self, cwd: &Path) -> Option<String>;
+    /// The hand-off command configured for `cwd`, if any. A config file
+    /// that cannot be read is an error, not "no command".
+    fn handoff_command(&self, cwd: &Path) -> Result<Option<String>>;
 
     /// The coding agent chosen for `cwd`, as the hand-off takes it: the
     /// agent, the words of a custom one, and the profile folder. A config
