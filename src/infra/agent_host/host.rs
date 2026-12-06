@@ -8,7 +8,7 @@
 //! agent to exit; each client connection is a task. They all reach the loop
 //! through channels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -41,8 +41,15 @@ pub(super) const KILL_AFTER: Duration = Duration::from_secs(5);
 /// How often a stop looks whether the agent's group has emptied, once the
 /// agent died on the hang-up.
 const GROUP_POLL: Duration = Duration::from_millis(50);
-/// How many frames a client may fall behind before it is dropped.
-const CLIENT_QUEUE: usize = 1024;
+/// How many bytes of the agent's output a client may fall behind before it
+/// is dropped: about a second of an agent that prints as fast as it can, so
+/// a client that reads, but was not given the processor for a moment, is
+/// kept.
+const CLIENT_BACKLOG: usize = 32 * 1024 * 1024;
+/// How many frames a client's queue holds: enough that the backlog in
+/// bytes decides when a client fell behind, not the count of frames (a PTY
+/// read gives as little as 1 KB on macOS).
+const CLIENT_QUEUE: usize = 64 * 1024;
 
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
@@ -95,8 +102,11 @@ pub struct HostConfig {
     pub linger: Duration,
     /// How long a stopped agent has between the hang-up and the kill.
     pub kill_after: Duration,
-    /// How many frames a client may fall behind before it is dropped.
+    /// How many frames a client's queue holds.
     pub client_queue: usize,
+    /// How many bytes of output a client may fall behind before it is
+    /// dropped.
+    pub client_backlog: usize,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
     /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
@@ -131,6 +141,7 @@ impl HostConfig {
             linger: LINGER,
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
+            client_backlog: CLIENT_BACKLOG,
             env: std::env::vars_os().collect(),
             own_signals: true,
             #[cfg(test)]
@@ -338,6 +349,44 @@ struct Client {
     /// writing to a client that stopped reading. Dropping it does not, so a
     /// refusal queued last is still written.
     kill: oneshot::Sender<()>,
+    /// The output bytes of each frame queued since registration that the
+    /// connection may not have taken yet, oldest first.
+    sizes: VecDeque<usize>,
+    /// Their sum: how far behind the client is.
+    behind: usize,
+}
+
+impl Client {
+    fn new(queue: mpsc::Sender<Frame>, kill: oneshot::Sender<()>) -> Self {
+        Self {
+            queue,
+            kill,
+            sizes: VecDeque::new(),
+            behind: 0,
+        }
+    }
+
+    /// Forget the frames the connection has taken. The queue is first in,
+    /// first out, so of the frames recorded only the newest, as many as the
+    /// queue still holds, are not taken; any sent before registration are
+    /// older still.
+    fn forget_taken(&mut self) {
+        let queued = self.queue.max_capacity() - self.queue.capacity();
+        while self.sizes.len() > queued {
+            let Some(taken) = self.sizes.pop_front() else {
+                break;
+            };
+            self.behind -= taken;
+        }
+    }
+}
+
+/// The bytes of the agent's output a frame carries.
+fn output_len(frame: &Frame) -> usize {
+    match frame {
+        Frame::Output(bytes) => bytes.len(),
+        _ => 0,
+    }
 }
 
 /// An attacher that has had its hello and waits for a copyable screen. It
@@ -356,6 +405,7 @@ struct Host {
     linger: Duration,
     kill_after: Duration,
     client_queue: usize,
+    client_backlog: usize,
     term: Terminal,
     tracker: StateTracker,
     pty: Pty,
@@ -390,6 +440,7 @@ impl Host {
             linger,
             kill_after,
             client_queue,
+            client_backlog,
             env,
             own_signals,
             #[cfg(test)]
@@ -433,6 +484,7 @@ impl Host {
             linger,
             kill_after,
             client_queue,
+            client_backlog,
             term,
             tracker,
             pty,
@@ -652,7 +704,7 @@ impl Host {
         let client = self.next_client;
         self.next_client += 1;
         let pending = Pending {
-            client: Client { queue, kill },
+            client: Client::new(queue, kill),
             cols,
             rows,
             fg,
@@ -1001,13 +1053,27 @@ impl Host {
     }
 
     /// Queue `frame` to every registered client without waiting. A client
-    /// whose queue is full has fallen behind and is dropped, which closes
-    /// its connection; it can attach again for a fresh snapshot.
+    /// that has fallen behind, by more than `client_backlog` bytes of output
+    /// or a full queue, is dropped, which closes its connection; it can
+    /// attach again for a fresh snapshot.
     fn broadcast(&mut self, frame: &Frame) {
+        let size = output_len(frame);
         let mut dropped = Vec::new();
-        for (client, entry) in &self.clients {
+        for (client, entry) in &mut self.clients {
+            entry.forget_taken();
+            if entry.behind + size > self.client_backlog {
+                tracing::info!(
+                    "client {client} fell {} bytes behind and was dropped",
+                    entry.behind
+                );
+                dropped.push(*client);
+                continue;
+            }
             match entry.queue.try_send(frame.clone()) {
-                Ok(()) => {}
+                Ok(()) => {
+                    entry.sizes.push_back(size);
+                    entry.behind += size;
+                }
                 Err(TrySendError::Full(_)) => {
                     tracing::info!("client {client} fell behind and was dropped");
                     dropped.push(*client);

@@ -270,7 +270,7 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
     let host = start_with("host-slow", "read x; yes", |config| {
-        config.client_queue = 4;
+        config.client_backlog = 64 * 1024;
     });
     let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
@@ -904,7 +904,7 @@ fn a_waiting_attacher_that_left_is_not_registered() {
     let (kill, _killed) = oneshot::channel();
     let now = Instant::now();
     let waiting = Pending {
-        client: Client { queue, kill },
+        client: Client::new(queue, kill),
         cols: 100,
         rows: 30,
         fg: None,
@@ -916,6 +916,36 @@ fn a_waiting_attacher_that_left_is_not_registered() {
     host.register_pending(now).unwrap();
     assert!(host.pending.is_empty());
     assert!(host.clients.is_empty());
+}
+
+/// A client is dropped for how far behind it is in bytes of output, not in
+/// frames: thousands of small frames it has not taken keep it, as does
+/// output up to the backlog; what it takes makes room again; and the frame
+/// that would put it past the backlog drops it. A PTY read gives as little
+/// as 1 KB, so a bound in frames dropped a client that reads, only not as
+/// fast as the agent prints for a moment, after a fraction of a second.
+#[test]
+fn a_client_is_dropped_for_the_bytes_it_is_behind_not_the_frames() {
+    let scratch = scratch("host-behind");
+    let mut config = config_for(&scratch, "cat");
+    config.client_backlog = 10_000;
+    let (_runtime, mut host) = Host::start(config).unwrap();
+    let (queue, mut frames) = mpsc::channel(host.client_queue);
+    let (kill, _killed) = oneshot::channel();
+    host.clients.insert(7, Client::new(queue, kill));
+    for _ in 0..5000 {
+        host.broadcast(&Frame::Output(vec![b'x']));
+    }
+    host.broadcast(&Frame::State(AgentStatus::Working));
+    host.broadcast(&Frame::Output(vec![b'y'; 5000]));
+    assert!(host.clients.contains_key(&7), "dropped at the backlog");
+    for _ in 0..100 {
+        frames.try_recv().unwrap();
+    }
+    host.broadcast(&Frame::Output(vec![b'z'; 100]));
+    assert!(host.clients.contains_key(&7), "what it took made no room");
+    host.broadcast(&Frame::Output(vec![b'z']));
+    assert!(!host.clients.contains_key(&7), "kept past the backlog");
 }
 
 /// Clients are told of the exit once the output has ended, and not before.
