@@ -2250,7 +2250,7 @@ mod tests {
                 repository: inspect.repository,
                 branch: inspect.branch,
                 program: inspect.program,
-                is_git: true,
+                git: crate::core::entity::GitCheck::Repository,
                 worktrees: Vec::new(),
                 remotes: Vec::new(),
                 branch_exists: false,

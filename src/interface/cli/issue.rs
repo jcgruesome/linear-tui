@@ -1253,7 +1253,11 @@ mod tests {
                         repository: inspect.repository,
                         branch: inspect.branch,
                         program: inspect.program,
-                        is_git: !self.not_git,
+                        git: if self.not_git {
+                            crate::core::entity::GitCheck::NotARepository
+                        } else {
+                            crate::core::entity::GitCheck::Repository
+                        },
                         worktrees: Vec::new(),
                         remotes: vec![crate::core::entity::Remote {
                             name: "origin".into(),

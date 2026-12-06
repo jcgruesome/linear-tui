@@ -11,10 +11,10 @@ use std::path::Path;
 
 use super::{Refusal, issue};
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, HandoffSettings,
-    HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder, RepoFrom, Show,
-    Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan, harness,
-    is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
+    HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, ProfileFolder,
+    RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind, WorktreePlan,
+    harness, is_identifier, is_issue_worktree, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
 
@@ -239,7 +239,8 @@ pub const WORKTREE_LINE: &str =
 /// changed in between) is not trusted: the hand-off asks to look again.
 /// With what was found, it is refused when the folder is not a git
 /// repository (naming the team's setting when no list of the team's chose
-/// it), when the agent's program is not on `PATH`, and when a worktree of
+/// it), or is a folder inside another git repository rather than one of its
+/// own (naming that repository, where a branch would otherwise be made), when the agent's program is not on `PATH`, and when a worktree of
 /// the issue is already there (one whose path names the identifier between
 /// a `-` or `/` and a `-` or its end; the repository's own folder never
 /// counts). A git worktree is also refused when the issue's branch is
@@ -388,11 +389,20 @@ fn embedded(
         }));
     };
     let shown = repository.display().to_string();
-    if !checkout.is_git {
-        return Err(Refusal::NotARepository {
-            path: shown,
-            team: (from == RepoFrom::Here).then(|| team.to_string()),
-        });
+    match &checkout.git {
+        GitCheck::Repository => {}
+        GitCheck::NotARepository => {
+            return Err(Refusal::NotARepository {
+                path: shown,
+                team: (from == RepoFrom::Here).then(|| team.to_string()),
+            });
+        }
+        GitCheck::Inside(outer) => {
+            return Err(Refusal::NotOwnRepository {
+                path: shown,
+                outer: outer.display().to_string(),
+            });
+        }
     }
     if !checkout.program_found {
         return Err(Refusal::NotOnPath(program));
@@ -1668,7 +1678,7 @@ mod tests {
             repository: PathBuf::from("/r/acme-app"),
             branch: "me/eng-42-checkout".into(),
             program: "goose".into(),
-            is_git: true,
+            git: GitCheck::Repository,
             worktrees: Vec::new(),
             remotes: vec![Remote {
                 name: "origin".into(),
@@ -1854,7 +1864,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_not_git_is_refused() {
         let found = Checkout {
-            is_git: false,
+            git: GitCheck::NotARepository,
             ..checkout()
         };
         assert_eq!(
@@ -1866,6 +1876,28 @@ mod tests {
         );
     }
 
+    /// A folder inside another git repository is refused, naming that
+    /// repository: a branch and a worktree would be made there.
+    #[test]
+    fn a_folder_inside_another_repository_is_refused() {
+        let found = Checkout {
+            git: GitCheck::Inside(PathBuf::from("/r")),
+            ..checkout()
+        };
+        let refusal = embedded_with(&settings(WorktreeKind::Git), Some(&found)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NotOwnRepository {
+                path: "/r/acme-app".into(),
+                outer: "/r".into()
+            }
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "/r/acme-app is inside the git repository /r, not a git repository of its own"
+        );
+    }
+
     /// When the team has no repositories set and linear-tui runs in a folder
     /// that is not git, the refusal names the team's setting.
     #[test]
@@ -1874,7 +1906,7 @@ mod tests {
         settings.teams.clear();
         let found = Checkout {
             repository: PathBuf::from("/r/here"),
-            is_git: false,
+            git: GitCheck::NotARepository,
             ..checkout()
         };
         let refusal = embedded_with(&settings, Some(&found)).unwrap_err();

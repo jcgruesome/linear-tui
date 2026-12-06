@@ -254,6 +254,10 @@ pub enum Refusal {
     /// the team key when no list of the team's chose it.
     #[error("{path} is not a git repository{}", repositories_hint(team.as_deref()))]
     NotARepository { path: String, team: Option<String> },
+    /// The repository a hand-off chose is a folder inside another git
+    /// repository, not one of its own.
+    #[error("{path} is inside the git repository {outer}, not a git repository of its own")]
+    NotOwnRepository { path: String, outer: String },
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),

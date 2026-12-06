@@ -210,12 +210,25 @@ pub struct Checkout {
     pub branch: String,
     /// The program looked for, as the [`Inspect`] named it.
     pub program: String,
-    pub is_git: bool,
+    /// Whether the folder is a git repository of its own.
+    pub git: GitCheck,
     /// The repository's worktrees, its own left out, each resolved.
     pub worktrees: Vec<PathBuf>,
     pub remotes: Vec<Remote>,
     pub branch_exists: bool,
     pub program_found: bool,
+}
+
+/// Whether a folder looked at is a git repository of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GitCheck {
+    /// The top of a git repository's work tree.
+    Repository,
+    /// Not in any git repository, or missing.
+    NotARepository,
+    /// A folder inside the git repository whose top is this one, not a
+    /// repository of its own.
+    Inside(PathBuf),
 }
 
 /// A git remote, and its default branch as known locally.

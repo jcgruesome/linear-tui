@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::core::entity::{Checkout, Inspect, Remote};
+use crate::core::entity::{Checkout, GitCheck, Inspect, Remote};
 
 /// Look at what `inspect` names, the program looked up on the `PATH` of
 /// linear-tui's own environment. Runs off the async threads.
@@ -24,7 +24,8 @@ pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
 /// Look at what `inspect` names, the program looked up on `path`.
 ///
 /// A folder that is not in a git repository (or does not exist) is
-/// `is_git: false`, and nothing else is asked of git. `git` that cannot be
+/// `NotARepository`, and one inside a repository whose top is another folder
+/// is `Inside` that one; either way nothing else is asked of git. `git` that cannot be
 /// run at all is an error. `git_env` is set for every git call: nothing in
 /// production, the person's own git configuration shut out in tests.
 pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -> Result<Checkout> {
@@ -36,7 +37,7 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
         repository: repository.clone(),
         branch: inspect.branch.clone(),
         program: inspect.program.clone(),
-        is_git: false,
+        git: GitCheck::NotARepository,
         worktrees: Vec::new(),
         remotes: Vec::new(),
         branch_exists: false,
@@ -46,8 +47,12 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
     if !top.status.success() {
         return Ok(checkout);
     }
-    checkout.is_git = true;
     let own = resolve(PathBuf::from(text(&top.stdout).trim()));
+    if own != resolve(repository.clone()) {
+        checkout.git = GitCheck::Inside(own);
+        return Ok(checkout);
+    }
+    checkout.git = GitCheck::Repository;
 
     let list = succeeded(
         repository,
@@ -232,19 +237,31 @@ mod tests {
         let plain = lab.dir.join("plain");
         fs::create_dir_all(&plain).unwrap();
         let checkout = lab.look(&plain, "me/eng-42-fix");
-        assert!(!checkout.is_git);
+        assert_eq!(checkout.git, GitCheck::NotARepository);
         assert!(checkout.remotes.is_empty() && checkout.worktrees.is_empty());
         assert!(!checkout.branch_exists);
         assert_eq!(checkout.repository, plain);
         let missing = lab.look(&lab.dir.join("missing"), "");
-        assert!(!missing.is_git);
+        assert_eq!(missing.git, GitCheck::NotARepository);
+    }
+
+    /// A folder inside a repository is not one of its own: the look says
+    /// which repository it is in, and asks git nothing more.
+    #[test]
+    fn a_folder_inside_a_repository_is_not_one_of_its_own() {
+        let lab = Lab::new("inside");
+        let sub = lab.repo().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let checkout = lab.look(&sub, "");
+        assert_eq!(checkout.git, GitCheck::Inside(lab.repo()));
+        assert!(checkout.remotes.is_empty());
     }
 
     #[test]
     fn a_clone_has_its_remote_and_default_branch() {
         let lab = Lab::new("clone");
         let checkout = lab.look(&lab.repo(), "");
-        assert!(checkout.is_git);
+        assert_eq!(checkout.git, GitCheck::Repository);
         assert_eq!(
             checkout.remotes,
             [Remote {
