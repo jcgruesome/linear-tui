@@ -40,6 +40,9 @@ pub struct Row {
     pub definition: &'static Definition,
     pub value: Option<Value>,
     pub origin: Origin,
+    /// Why a value the file does not set is what it is, when a rule rather
+    /// than a fixed default gives it (where agents start).
+    pub because: Option<&'static str>,
 }
 
 /// **See every setting**, with its value and where that value is from.
@@ -51,7 +54,12 @@ pub struct Row {
 /// keyed by its path; without one they are left out. With teams, each
 /// team's repositories follow the directory's rows, keyed by the team's key,
 /// in the order the teams are given; without teams no team's row is listed.
-/// Credentials (`auth`) are never listed, even when the file holds some.
+/// Where agents start (`agent.terminal`), when the file does not set it,
+/// follows a rule rather than a default, and the row says which: the
+/// hand-off command when one is set (under `[agent]`, or with a directory,
+/// that directory's own), "because a hand-off command is set"; else
+/// linear-tui's own terminal, "because no hand-off command is set". No
+/// other row gives a reason. Credentials (`auth`) are never listed, even when the file holds some.
 pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec<Row> {
     DEFINITIONS
         .iter()
@@ -70,19 +78,49 @@ pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec
                         segment => segment.to_string(),
                     })
                     .collect());
-                let (value, origin) = match settings.values.get(&key) {
-                    Some(value) => (Some(value.clone()), Origin::File),
-                    None => (default_value(definition), Origin::Default),
+                let (value, origin, because) = match settings.values.get(&key) {
+                    Some(value) => (Some(value.clone()), Origin::File, None),
+                    None if definition.path == ["agent", "terminal"] => {
+                        let (terminal, because) = unset_terminal(settings, directory);
+                        (
+                            Some(Value::Text(terminal.to_string())),
+                            Origin::Default,
+                            Some(because),
+                        )
+                    }
+                    None => (default_value(definition), Origin::Default, None),
                 };
                 Row {
                     key,
                     definition,
                     value,
                     origin,
+                    because,
                 }
             })
         })
         .collect()
+}
+
+/// Where agents start when the file does not say, and why: the hand-off
+/// command when one is set under `[agent]` or for `directory`, else
+/// linear-tui's own terminal. A blank command counts as none, as config
+/// reads it.
+fn unset_terminal(settings: &Settings, directory: Option<&str>) -> (&'static str, &'static str) {
+    let set = |key: Key| matches!(settings.values.get(&key), Some(Value::Text(text)) if !text.trim().is_empty());
+    let general = set(Key(vec!["agent".into(), "handoff".into()]));
+    let here = directory.is_some_and(|directory| {
+        set(Key(vec![
+            "workspaces".into(),
+            directory.to_string(),
+            "handoff".into(),
+        ]))
+    });
+    if general || here {
+        ("command", "a hand-off command is set")
+    } else {
+        ("embedded", "no hand-off command is set")
+    }
 }
 
 /// The definition's default as a value. Every default satisfies its own kind
@@ -348,13 +386,13 @@ mod tests {
         assert_eq!(team.origin, Origin::Default);
     }
 
-    /// With a directory, its six settings follow, keyed by its path.
+    /// With a directory, its eleven settings follow, keyed by its path.
     #[test]
     fn a_directorys_settings_follow_when_one_is_given() {
         let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
         let rows = list(&settings, Some("/r"), &[]);
         let general = list(&settings, None, &[]).len();
-        assert_eq!(rows.len(), general + 6);
+        assert_eq!(rows.len(), general + 11);
         let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
         assert_eq!(
             keys,
@@ -365,6 +403,11 @@ mod tests {
                 r#"workspaces."/r".show"#,
                 r#"workspaces."/r".harness"#,
                 r#"workspaces."/r".harness_profile"#,
+                r#"workspaces."/r".terminal"#,
+                r#"workspaces."/r".worktree"#,
+                r#"workspaces."/r".worktree_dir"#,
+                r#"workspaces."/r".worktree_command"#,
+                r#"workspaces."/r".setup"#,
             ]
         );
         assert_eq!(rows[general].value, Some(Value::Text("ENG".into())));
@@ -380,7 +423,7 @@ mod tests {
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
         );
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 19);
     }
 
     /// Credentials are never listed, even when the file holds some.
@@ -657,6 +700,76 @@ mod tests {
         assert_eq!(named_entry(&entries(), Path::new("/r")), Some("~/r"));
         assert_eq!(named_entry(&entries(), Path::new("/r/web/src")), None);
         assert_eq!(named_entry(&entries(), Path::new("/r/docs")), None);
+    }
+
+    /// The row of `key` in `rows`.
+    fn row<'a>(rows: &'a [Row], key_text: &str) -> &'a Row {
+        rows.iter().find(|r| r.key == key(key_text)).unwrap()
+    }
+
+    /// Unset, where agents start is linear-tui's own terminal when no
+    /// hand-off command is set, and the row says why.
+    #[test]
+    fn an_unset_terminal_is_embedded_with_no_hand_off_command() {
+        let rows = list(&Settings::default(), None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+        assert_eq!(terminal.origin, Origin::Default);
+        assert_eq!(terminal.because, Some("no hand-off command is set"));
+    }
+
+    /// Unset, where agents start is the hand-off command when one is set,
+    /// and the row says why.
+    #[test]
+    fn an_unset_terminal_is_command_when_a_hand_off_command_is_set() {
+        let settings = file_with(&[("agent.handoff", Value::Text("run".into()))]);
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("command".into())));
+        assert_eq!(terminal.origin, Origin::Default);
+        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        assert!(
+            rows.iter()
+                .filter(|r| r.key != key("agent.terminal"))
+                .all(|r| r.because.is_none())
+        );
+    }
+
+    /// The directory's own hand-off command counts for the terminal too.
+    #[test]
+    fn a_directorys_hand_off_command_counts_for_the_terminal() {
+        let settings = file_with(&[(r#"workspaces."/r".handoff"#, Value::Text("run".into()))]);
+        let rows = list(&settings, Some("/r"), &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("command".into())));
+        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+    }
+
+    /// A terminal the file sets is shown from the file, with no reason.
+    #[test]
+    fn a_terminal_the_file_sets_has_no_because() {
+        let settings = file_with(&[
+            ("agent.terminal", Value::Text("embedded".into())),
+            ("agent.handoff", Value::Text("run".into())),
+        ]);
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+        assert_eq!(terminal.origin, Origin::File);
+        assert_eq!(terminal.because, None);
+    }
+
+    /// cmux is not a terminal yet: it is refused, naming the two there are.
+    #[test]
+    fn cmux_is_not_a_terminal_yet() {
+        let refusal = change(&Settings::default(), "agent.terminal", Some("cmux")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "agent.terminal: must be one of embedded, command"
+        );
     }
 
     /// A list of repositories is split on commas, each path trimmed, and

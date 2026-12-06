@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::HARNESS_CHOICES;
 use super::pane::DEFAULT_LEAVE_KEY;
+use super::{HARNESS_CHOICES, TERMINALS, WORKTREES};
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -221,7 +221,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Coding agent",
-        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT.",
+        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT. In linear-tui's own terminal a hand-off needs it.",
     },
     Definition {
         path: &["agent", "harness_command"],
@@ -238,6 +238,46 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Agents,
         label: "Profile folder",
         help: "The folder the agent keeps its account in. It needs the agent to be set.",
+    },
+    Definition {
+        path: &["agent", "terminal"],
+        kind: Kind::Choice(TERMINALS),
+        default: None,
+        section: Section::Agents,
+        label: "Where agents start",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded.",
+    },
+    Definition {
+        path: &["agent", "worktree"],
+        kind: Kind::Choice(WORKTREES),
+        default: Some("git"),
+        section: Section::Agents,
+        label: "Worktree",
+        help: "Git makes a worktree and a branch for the issue from the remote's default branch; command runs the worktree command; none works in the repository itself.",
+    },
+    Definition {
+        path: &["agent", "worktree_dir"],
+        kind: Kind::Text,
+        default: Some("../{repo}-worktrees"),
+        section: Section::Agents,
+        label: "Worktree folder",
+        help: "Where a git worktree is made, relative to the repository; {repo} stands for the repository's folder name.",
+    },
+    Definition {
+        path: &["agent", "worktree_command"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Worktree command",
+        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree.",
+    },
+    Definition {
+        path: &["agent", "setup"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Setup command",
+        help: "A shell command run in the new worktree before the agent starts, such as pnpm install.",
     },
     Definition {
         path: &["agent", "leave_key"],
@@ -294,6 +334,46 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Directory,
         label: "Profile folder",
         help: "The folder the agent keeps its account in for this directory. It needs the agent to be set.",
+    },
+    Definition {
+        path: &["workspaces", "*", "terminal"],
+        kind: Kind::Choice(TERMINALS),
+        default: None,
+        section: Section::Directory,
+        label: "Where agents start",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree"],
+        kind: Kind::Choice(WORKTREES),
+        default: None,
+        section: Section::Directory,
+        label: "Worktree",
+        help: "Git makes a worktree and a branch for the issue from the remote's default branch; command runs the worktree command; none works in the repository itself. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree_dir"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Worktree folder",
+        help: "Where a git worktree is made, relative to the repository; {repo} stands for the repository's folder name. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree_command"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Worktree command",
+        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "setup"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Setup command",
+        help: "A shell command run in the new worktree before the agent starts, such as pnpm install. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["teams", "*", "repositories"],

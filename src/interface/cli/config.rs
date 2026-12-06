@@ -51,7 +51,10 @@ fn list(args: &[String], host: &impl Host) -> Result<String> {
             "| {} | {} | {} |\n",
             row.key,
             row.value.as_ref().map_or("-".to_string(), cell),
-            origin_name(row.origin)
+            match row.because {
+                Some(because) => format!("{} ({because})", origin_name(row.origin)),
+                None => origin_name(row.origin).to_string(),
+            }
         ));
     }
     let json = json!({ "settings": rows.iter().map(row_json).collect::<Vec<_>>() });
@@ -208,6 +211,7 @@ fn row_json(row: &Row) -> Json {
             Origin::File => "file",
             Origin::Default => "default",
         },
+        "because": row.because,
         "kind": kind,
         "choices": choices,
         "help": row.definition.help,
@@ -562,6 +566,27 @@ mod tests {
         assert_eq!(find("ui.sidebar")["value"], true);
         assert_eq!(find("ui.items_per_page")["value"], 50);
         assert_eq!(find("ui.items_per_page")["choices"], Json::Null);
+    }
+
+    /// `config list` says which rule gave an unset terminal its value.
+    #[test]
+    fn config_list_says_why_the_terminal_is_what_it_is() {
+        let host = FakeHost::with(&[]);
+        let out = run(&args(&["list"]), &host).unwrap();
+        assert!(
+            out.contains("| agent.terminal | embedded | default (no hand-off command is set) |\n"),
+            "{out}"
+        );
+        let out = run(&args(&["list", "--json"]), &host).unwrap();
+        let json: Json = serde_json::from_str(&out).unwrap();
+        let rows = json["settings"].as_array().unwrap();
+        let find = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap();
+        assert_eq!(
+            find("agent.terminal")["because"],
+            "no hand-off command is set"
+        );
+        assert_eq!(find("agent.terminal")["origin"], "default");
+        assert_eq!(find("ui.theme")["because"], Json::Null);
     }
 
     /// `config list` shows the repositories of each team config.toml has an

@@ -203,12 +203,18 @@ fn draw_rows(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// How a row's value reads, and whether it is the file's own: as the file
-/// sets it, with "(default)" after it when it is the default, "(none)"
-/// when there is none.
+/// sets it, with "(default)" after it when it is the default (or, when a
+/// rule gave it, "(default: <why>)"), "(none)" when there is none.
 fn value_text(row: &Row) -> (String, Option<Origin>) {
     match (&row.value, row.origin) {
         (None, _) => ("(none)".to_string(), None),
-        (Some(value), Origin::Default) => (format!("{value} (default)"), Some(Origin::Default)),
+        (Some(value), Origin::Default) => match row.because {
+            Some(because) => (
+                format!("{value} (default: {because})"),
+                Some(Origin::Default),
+            ),
+            None => (format!("{value} (default)"), Some(Origin::Default)),
+        },
         (Some(value), Origin::File) => (value.to_string(), Some(Origin::File)),
     }
 }

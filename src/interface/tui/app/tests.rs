@@ -2244,6 +2244,11 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
             key("show"),
             key("harness"),
             key("harness_profile"),
+            key("terminal"),
+            key("worktree"),
+            key("worktree_dir"),
+            key("worktree_command"),
+            key("setup"),
         ]
     );
     assert_eq!(rows[0].value, Some(Value::Text("WEB".into())));

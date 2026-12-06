@@ -1,5 +1,6 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, is_full_path, is_team_key, plain_words};
+use crate::core::entity::{TERMINALS, Terminal, WORKTREES};
 use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -44,6 +45,11 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "harness",
             "harness_command",
             "harness_profile",
+            "terminal",
+            "worktree",
+            "worktree_dir",
+            "worktree_command",
+            "setup",
         ],
     ),
     (
@@ -75,6 +81,11 @@ const WORKSPACE_KEYS: &[&str] = &[
     "show",
     "harness",
     "harness_profile",
+    "terminal",
+    "worktree",
+    "worktree_dir",
+    "worktree_command",
+    "setup",
 ];
 
 /// The keys a `[teams.<KEY>]` table understands.
@@ -110,6 +121,23 @@ pub struct WorkspaceConfig {
     /// The agent's profile folder here, in place of `[agent]`'s.
     #[serde(default)]
     pub harness_profile: Option<String>,
+    /// Where a hand-off starts its agent here, in place of `[agent]`'s:
+    /// one of `TERMINALS`. Checked when the file is loaded.
+    #[serde(default)]
+    pub terminal: Option<String>,
+    /// How the agent's checkout is made: one of `WORKTREES`. Checked when
+    /// the file is loaded.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// Where a git worktree is made, relative to the repository.
+    #[serde(default)]
+    pub worktree_dir: Option<String>,
+    /// The shell command that adds the worktree when `worktree` is command.
+    #[serde(default)]
+    pub worktree_command: Option<String>,
+    /// The shell command run in the new worktree before the agent.
+    #[serde(default)]
+    pub setup: Option<String>,
 }
 
 /// How coding agents may work with linear-tui.
@@ -142,6 +170,23 @@ pub struct AgentConfig {
     /// The folder the agent keeps its account in.
     #[serde(default)]
     pub harness_profile: Option<String>,
+    /// Where a hand-off starts its agent: one of `TERMINALS`. Checked when
+    /// the file is loaded.
+    #[serde(default)]
+    pub terminal: Option<String>,
+    /// How the agent's checkout is made: one of `WORKTREES`. Checked when
+    /// the file is loaded.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// Where a git worktree is made, relative to the repository.
+    #[serde(default)]
+    pub worktree_dir: Option<String>,
+    /// The shell command that adds the worktree when `worktree` is command.
+    #[serde(default)]
+    pub worktree_command: Option<String>,
+    /// The shell command run in the new worktree before the agent.
+    #[serde(default)]
+    pub setup: Option<String>,
     /// The key that moves the keyboard between an agent's terminal and
     /// linear-tui, spelled as `PaneKey::leave_key` reads it. A value that
     /// does not read as a key fails the load ([`Config::parse`]).
@@ -163,6 +208,11 @@ impl Default for AgentConfig {
             harness: None,
             harness_command: None,
             harness_profile: None,
+            terminal: None,
+            worktree: None,
+            worktree_dir: None,
+            worktree_command: None,
+            setup: None,
             leave_key: default_leave_key(),
         }
     }
@@ -441,6 +491,7 @@ impl Config {
         })?;
         config.validate();
         config.check_harness()?;
+        config.check_choices()?;
         config.check_teams(&table)?;
         for warning in &config.warnings {
             tracing::warn!(%warning, "config.toml");
@@ -493,6 +544,39 @@ impl Config {
             anyhow::bail!(
                 "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -"
             );
+        }
+        Ok(())
+    }
+
+    /// Refuse a terminal or a worktree off its list, under `[agent]` or a
+    /// directory, naming the key and the value, as `harness` is.
+    fn check_choices(&self) -> Result<()> {
+        let entries = std::iter::once((
+            "agent".to_string(),
+            &self.agent.terminal,
+            &self.agent.worktree,
+        ))
+        .chain(self.workspaces.iter().map(|(path, entry)| {
+            (
+                format!("workspaces.\"{path}\""),
+                &entry.terminal,
+                &entry.worktree,
+            )
+        }));
+        for (table, terminal, worktree) in entries {
+            for (name, value, choices) in [
+                ("terminal", terminal, TERMINALS),
+                ("worktree", worktree, WORKTREES),
+            ] {
+                if let Some(value) = set(value)
+                    && !choices.contains(&value)
+                {
+                    anyhow::bail!(
+                        "{table}.{name} = \"{value}\" in config.toml must be one of {}",
+                        choices.join(", ")
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -584,6 +668,24 @@ impl Config {
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.handoff))
             .or_else(|| set(&self.agent.handoff))
+    }
+
+    /// Where a hand-off for `workspace` (or `cwd`) starts its agent: the
+    /// directory's own `terminal`, else `[agent]`'s, else the rule: the
+    /// hand-off command when one is set for the directory, else linear-tui's
+    /// own terminal. A blank value counts as none.
+    #[allow(dead_code, reason = "read by the hand-off once it judges the terminal")]
+    pub fn terminal(&self, workspace: &Path, cwd: &Path) -> Terminal {
+        let set_here = self
+            .workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.terminal))
+            .or_else(|| set(&self.agent.terminal));
+        match set_here {
+            Some(id) => Terminal::from_id(id)
+                .unwrap_or_else(|| panic!("terminal {id:?} passed the load's check")),
+            None if self.handoff_command(workspace, cwd).is_some() => Terminal::Command,
+            None => Terminal::Embedded,
+        }
     }
 
     /// The coding agent a hand-off starts for `workspace` (or `cwd`): the
@@ -1478,6 +1580,76 @@ mod tests {
         assert!(config.warnings.is_empty(), "{:?}", config.warnings);
     }
 
+    /// Unset, where agents start is the hand-off command when one is set
+    /// (under `[agent]` or for the directory), else linear-tui's own terminal.
+    #[test]
+    fn the_terminal_follows_the_rule_when_unset() {
+        let (r, other) = (Path::new("/r"), Path::new("/other"));
+        assert_eq!(Config::default().terminal(r, r), Terminal::Embedded);
+        let config = Config::parse("[agent]\nhandoff = \"run\"\n").unwrap();
+        assert_eq!(config.terminal(r, r), Terminal::Command);
+        let config = Config::parse("[workspaces.\"/r\"]\nhandoff = \"run\"\n").unwrap();
+        assert_eq!(config.terminal(r, r), Terminal::Command);
+        assert_eq!(config.terminal(other, other), Terminal::Embedded);
+    }
+
+    /// A directory's own terminal wins over `[agent]`'s and over the rule.
+    #[test]
+    fn a_directorys_terminal_wins() {
+        let config = Config::parse(
+            "[agent]\nterminal = \"command\"\nhandoff = \"run\"\n\
+             [workspaces.\"/r\"]\nterminal = \"embedded\"\n",
+        )
+        .unwrap();
+        let (r, other) = (Path::new("/r"), Path::new("/other"));
+        assert_eq!(config.terminal(r, r), Terminal::Embedded);
+        assert_eq!(config.terminal(other, other), Terminal::Command);
+    }
+
+    /// A terminal off the list fails the load, naming the key and value.
+    #[test]
+    fn an_unknown_terminal_fails_the_load() {
+        let error = Config::parse("[agent]\nterminal = \"cmux\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("agent.terminal") && text.contains("cmux"),
+            "{text}"
+        );
+        let error = Config::parse("[workspaces.\"/r\"]\nterminal = \"tmux\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains(".terminal") && text.contains("tmux"),
+            "{text}"
+        );
+    }
+
+    /// A worktree off the list fails the load, naming the key and value.
+    #[test]
+    fn an_unknown_worktree_fails_the_load() {
+        let error = Config::parse("[agent]\nworktree = \"jj\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("agent.worktree") && text.contains("jj"),
+            "{text}"
+        );
+        let error = Config::parse("[workspaces.\"/r\"]\nworktree = \"jj\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(".worktree") && text.contains("jj"), "{text}");
+    }
+
+    /// The hand-off's new keys are known, under `[agent]` and a directory.
+    #[test]
+    fn the_hand_off_keys_are_known() {
+        let config = Config::parse(
+            "[agent]\nterminal = \"embedded\"\nworktree = \"git\"\nworktree_dir = \"../w\"\n\
+             worktree_command = \"make-lane\"\nsetup = \"pnpm install\"\n\
+             [workspaces.\"/r\"]\nterminal = \"command\"\nworktree = \"none\"\n\
+             worktree_dir = \"../w\"\nworktree_command = \"x\"\nsetup = \"y\"\n",
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+
     #[test]
     fn a_valid_file_has_no_warnings() {
         let config = Config::parse("[ui]\ntheme = \"light\"\nitems_per_page = 100\n").unwrap();
@@ -1502,6 +1674,11 @@ mod tests {
                 show: Some("show-agent".into()),
                 harness: Some("pi".into()),
                 harness_profile: Some("~/profiles/pi".into()),
+                terminal: Some("command".into()),
+                worktree: Some("none".into()),
+                worktree_dir: Some("../w".into()),
+                worktree_command: Some("make-lane".into()),
+                setup: Some("pnpm install".into()),
             },
         );
         config.agent.handoff = Some("run-agent".into());
@@ -1511,6 +1688,11 @@ mod tests {
         config.agent.harness_command = Some("my-agent --flag".into());
         config.agent.harness_profile = Some("~/profiles/agent".into());
         config.agent.leave_key = "alt+x".into();
+        config.agent.terminal = Some("embedded".into());
+        config.agent.worktree = Some("git".into());
+        config.agent.worktree_dir = Some("../w".into());
+        config.agent.worktree_command = Some("make-lane".into());
+        config.agent.setup = Some("pnpm install".into());
         config.teams.insert(
             "ENG".into(),
             TeamConfig {
