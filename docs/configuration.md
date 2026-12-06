@@ -146,6 +146,9 @@ a tenth value, `custom`, runs a command you give.
   written into the `handoff` line. To go back to the variable, unset the
   setting.
 - `harness` under `[workspaces."<path>"]` wins for that directory.
+- After a hand-off, the status line and `linear-tui issue handoff` name the
+  agent set here (`ENG-42: handed off to Claude Code`). Unset, they name none,
+  since the recipe chose it.
 
 The recipes in [examples/handoff](../examples/handoff/README.md) follow the
 setting with no edit. Hand-off command lines you wrote yourself do not: they
@@ -253,7 +256,10 @@ harness_profile = "~/.claude-globex"
 
 A hand-off in `~/dev/acme-app` starts Claude Code with `CLAUDE_CONFIG_DIR` set
 to the full path of `~/.claude-acme`; one in `~/dev/globex-app` uses
-`~/.claude-globex`. Each agent's variable is in the table above.
+`~/.claude-globex`. Each agent's variable is in the table above. The status
+line, and `linear-tui issue handoff`, name the agent and the folder once it
+has started (`ENG-42: handed off to Claude Code under ~/.claude-acme`), so a
+hand-off under the wrong account shows at once.
 
 - It needs `harness` to be set. Unset, linear-tui cannot know which variable
   to use, and a hand-off is refused: "A profile folder is set: set

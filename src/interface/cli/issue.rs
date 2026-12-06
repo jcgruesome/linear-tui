@@ -779,7 +779,7 @@ async fn handoff(
         &usecase::agent::Chosen {
             harness: harness.as_deref(),
             command: harness_command.as_deref(),
-            profile: harness_profile.as_deref(),
+            profile: harness_profile.as_ref(),
         },
     )?;
     let answer = linear
@@ -823,6 +823,8 @@ async fn handoff(
             "assigned": done.assigned,
             "from": done.from,
             "to": done.to,
+            "agent": done.agent,
+            "profile": done.profile,
         }),
     ))
 }
@@ -1543,11 +1545,52 @@ mod tests {
         assert_eq!(launch.agent.unwrap().command, ["gemini", "-i"]);
     }
 
+    /// The hand-off's line names the agent started and the profile folder it
+    /// ran under, and so does its JSON.
+    #[tokio::test]
+    async fn handoff_names_the_agent_and_its_profile_folder() {
+        let profile = crate::core::entity::ProfileFolder {
+            path: "/".into(),
+            shown: "~/.claude-acme".into(),
+        };
+        let chosen = || (Some("claude".to_string()), None, Some(profile.clone()));
+        let out = handoff(
+            &FakeLinear::default(),
+            &args(&["web-7"]),
+            Some("run".into()),
+            chosen(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out,
+            "WEB-7: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+             Todo → In Progress)"
+        );
+        let out = handoff(
+            &FakeLinear::default(),
+            &args(&["web-7", "--json"]),
+            Some("run".into()),
+            chosen(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let json: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(json["agent"], "Claude Code");
+        assert_eq!(json["profile"], "~/.claude-acme");
+    }
+
     /// A profile folder with no agent chosen is refused before anything runs.
     #[tokio::test]
     async fn handoff_with_a_profile_and_no_agent_fails_and_sends_nothing() {
         let linear = FakeLinear::default();
-        let chosen = (None, None, Some(std::path::PathBuf::from("/profile")));
+        let profile = crate::core::entity::ProfileFolder {
+            path: "/profile".into(),
+            shown: "/profile".into(),
+        };
+        let chosen = (None, None, Some(profile));
         let err = handoff(
             &linear,
             &args(&["web-7"]),
@@ -1634,7 +1677,10 @@ mod tests {
         let json: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             json,
-            json!({ "issue": "WEB-7", "assigned": true, "from": "Todo", "to": "In Progress" })
+            json!({
+                "issue": "WEB-7", "assigned": true, "from": "Todo", "to": "In Progress",
+                "agent": null, "profile": null
+            })
         );
     }
 

@@ -185,11 +185,24 @@ pub struct Launch {
 /// The agent a hand-off starts, when the settings choose one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentStart {
+    /// The agent as the user knows it: its name in the table, such as
+    /// `Claude Code`, or a custom agent's first word.
+    pub name: String,
     /// The program and the words before the prompt, such as `goose run -s
     /// -t`. Never empty.
     pub command: Vec<String>,
     /// The variable that names the agent's profile folder, and the folder.
-    pub profile: Option<(&'static str, PathBuf)>,
+    pub profile: Option<(&'static str, ProfileFolder)>,
+}
+
+/// The folder an agent keeps its account in, as the settings give it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileFolder {
+    /// The folder as the agent is given it, the home directory expanded.
+    pub path: PathBuf,
+    /// The folder as the user reads it, the home directory written as `~`,
+    /// such as `~/.claude-acme`.
+    pub shown: String,
 }
 
 #[cfg(test)]

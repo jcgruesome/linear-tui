@@ -1,5 +1,5 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
-use crate::core::entity::{HARNESS_CHOICES, plain_words};
+use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, plain_words};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ratatui::style::Color;
@@ -530,13 +530,18 @@ impl Config {
     }
 
     /// The agent's profile folder for `workspace` (or `cwd`), chosen as the
-    /// agent is, with a leading `~/` taken as the home directory.
-    pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<PathBuf> {
+    /// agent is, with a leading `~/` taken as the home directory; shown with
+    /// the home directory written as `~`.
+    pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<ProfileFolder> {
         let profile = self
             .workspace(workspace, cwd)
             .and_then(|entry| set(&entry.harness_profile))
             .or_else(|| set(&self.agent.harness_profile))?;
-        Some(expand_home(profile))
+        let path = expand_home(profile);
+        Some(ProfileFolder {
+            shown: home_relative(&path),
+            path,
+        })
     }
 
     /// The command that lists the agents, chosen as the hand-off command is.
@@ -1138,11 +1143,39 @@ mod tests {
             .home_dir()
             .to_path_buf();
         let (r, other) = (Path::new("/r"), Path::new("/other"));
-        assert_eq!(config.harness_profile(r, r), Some(home.join("profiles/pi")));
+        assert_eq!(
+            config.harness_profile(r, r),
+            Some(ProfileFolder {
+                path: home.join("profiles/pi"),
+                shown: "~/profiles/pi".into(),
+            })
+        );
         assert_eq!(
             config.harness_profile(other, other),
-            Some(PathBuf::from("/shared"))
+            Some(ProfileFolder {
+                path: PathBuf::from("/shared"),
+                shown: "/shared".into(),
+            })
         );
+    }
+
+    /// A profile folder written as a full path under the home directory is
+    /// shown from `~`, so a status line stays short.
+    #[test]
+    fn a_profile_under_home_is_shown_from_tilde() {
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        let text = format!(
+            "[agent]\nharness_profile = \"{}\"\n",
+            home.join(".claude-acme").display()
+        );
+        let config = Config::parse(&text).unwrap();
+        let r = Path::new("/r");
+        let profile = config.harness_profile(r, r).unwrap();
+        assert_eq!(profile.path, home.join(".claude-acme"));
+        assert_eq!(profile.shown, "~/.claude-acme");
     }
 
     /// A leading `~/` is the home directory found; with none found, the

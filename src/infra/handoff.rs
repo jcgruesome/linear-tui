@@ -59,7 +59,8 @@ async fn launch_in(
     // Checked before anything is written: a missing profile folder would
     // start the agent with a fresh, empty profile. So would a relative one:
     // the command runs in the workspace, not where linear-tui does.
-    if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+    if let Some((_, profile)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+        let folder = &profile.path;
         // The config expands a leading `~/` whenever a home directory is
         // found, so one still here means none was.
         if folder.to_str().is_some_and(|f| f.starts_with("~/")) {
@@ -105,7 +106,7 @@ async fn launch_in(
         envs.push(("LINEAR_TUI_AGENT", program.clone().into()));
         envs.push(("LINEAR_TUI_AGENT_COMMAND", agent.command.join(" ").into()));
         if let Some((var, folder)) = &agent.profile {
-            envs.push((var, folder.clone().into()));
+            envs.push((var, folder.path.clone().into()));
             envs.push(("LINEAR_TUI_AGENT_PROFILE_VAR", (*var).into()));
         }
     }
@@ -429,8 +430,12 @@ mod tests {
         profile: Option<(&'static str, PathBuf)>,
     ) -> crate::core::entity::AgentStart {
         crate::core::entity::AgentStart {
+            name: command[0].into(),
             command: command.iter().map(|w| w.to_string()).collect(),
-            profile,
+            profile: profile.map(|(var, path)| {
+                let shown = path.display().to_string();
+                (var, crate::core::entity::ProfileFolder { path, shown })
+            }),
         }
     }
 
