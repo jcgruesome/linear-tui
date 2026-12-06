@@ -217,6 +217,8 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | `worktree = "command"` and no `worktree_command` | `agent.worktree_command` |
 | The repository is not a git repository | `teams.<KEY>.repositories` (named when the team has no list) |
 | The folder is inside another git repository, not one of its own (the refusal names that repository) | `teams.<KEY>.repositories`, to the repository's top folder |
+| The repository is bare | `teams.<KEY>.repositories`, to a clone or one of its worktrees |
+| git will not work in the repository, as someone else owns it ("dubious ownership") | git's `safe.directory`, or the folder's owner |
 | The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` linear-tui was started with |
 | A worktree of the issue exists (a path holding `-eng-42-`, `/eng-42` and the like, any case; never the repository's own folder) | Remove it, or work in it |
 | `worktree = "git"` and the issue's branch exists | Delete or rename the branch |

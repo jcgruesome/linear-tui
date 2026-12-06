@@ -45,6 +45,15 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
     };
     let top = git(repository, &["rev-parse", "--show-toplevel"])?;
     if !top.status.success() {
+        checkout.git = if says_untrusted(&text(&top.stderr)) {
+            GitCheck::Untrusted
+        } else {
+            let bare = git(repository, &["rev-parse", "--is-bare-repository"])?;
+            match bare.status.success() && text(&bare.stdout).trim() == "true" {
+                true => GitCheck::Bare,
+                false => GitCheck::NotARepository,
+            }
+        };
         return Ok(checkout);
     }
     let own = resolve(PathBuf::from(text(&top.stdout).trim()));
@@ -92,6 +101,11 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
         checkout.branch_exists = found.status.success();
     }
     Ok(checkout)
+}
+
+/// Whether git refused a repository as owned by someone else.
+fn says_untrusted(stderr: &str) -> bool {
+    stderr.contains("dubious ownership")
 }
 
 /// Whether `program` is an executable file: as given when it holds a path
@@ -243,6 +257,25 @@ mod tests {
         assert_eq!(checkout.repository, plain);
         let missing = lab.look(&lab.dir.join("missing"), "");
         assert_eq!(missing.git, GitCheck::NotARepository);
+    }
+
+    /// A bare repository is said to be one.
+    #[test]
+    fn a_bare_repository_says_so() {
+        let lab = Lab::new("bare");
+        assert_eq!(
+            lab.look(&lab.dir.join("remote.git"), "").git,
+            GitCheck::Bare
+        );
+    }
+
+    /// git's refusal of a repository someone else owns is told apart.
+    #[test]
+    fn git_refusing_a_repository_of_another_owner_is_told_apart() {
+        assert!(says_untrusted(
+            "fatal: detected dubious ownership in repository at '/r'\n"
+        ));
+        assert!(!says_untrusted("fatal: not a git repository"));
     }
 
     /// A folder inside a repository is not one of its own: the look says

@@ -240,7 +240,9 @@ pub const WORKTREE_LINE: &str =
 /// With what was found, it is refused when the folder is not a git
 /// repository (naming the team's setting when no list of the team's chose
 /// it), or is a folder inside another git repository rather than one of its
-/// own (naming that repository, where a branch would otherwise be made), when the agent's program is not on `PATH`, and when a worktree of
+/// own (naming that repository, where a branch would otherwise be made), is
+/// a bare repository, or is one git will not work in as someone else owns
+/// it (each said as such), when the agent's program is not on `PATH`, and when a worktree of
 /// the issue is already there (one whose path names the identifier between
 /// a `-` or `/` and a `-` or its end; the repository's own folder never
 /// counts). A git worktree is also refused when the issue's branch is
@@ -397,6 +399,8 @@ fn embedded(
                 team: (from == RepoFrom::Here).then(|| team.to_string()),
             });
         }
+        GitCheck::Bare => return Err(Refusal::BareRepository(shown)),
+        GitCheck::Untrusted => return Err(Refusal::UntrustedRepository(shown)),
         GitCheck::Inside(outer) => {
             return Err(Refusal::NotOwnRepository {
                 path: shown,
@@ -1896,6 +1900,28 @@ mod tests {
             refusal.to_string(),
             "/r/acme-app is inside the git repository /r, not a git repository of its own"
         );
+    }
+
+    /// A bare repository, and one git will not work in for its owner, are
+    /// refused, each said as such.
+    #[test]
+    fn a_bare_or_untrusted_repository_is_refused_as_such() {
+        for (git, refusal) in [
+            (
+                GitCheck::Bare,
+                Refusal::BareRepository("/r/acme-app".into()),
+            ),
+            (
+                GitCheck::Untrusted,
+                Refusal::UntrustedRepository("/r/acme-app".into()),
+            ),
+        ] {
+            let found = Checkout { git, ..checkout() };
+            assert_eq!(
+                embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+                Err(refusal)
+            );
+        }
     }
 
     /// When the team has no repositories set and linear-tui runs in a folder

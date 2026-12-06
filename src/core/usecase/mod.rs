@@ -258,6 +258,16 @@ pub enum Refusal {
     /// repository, not one of its own.
     #[error("{path} is inside the git repository {outer}, not a git repository of its own")]
     NotOwnRepository { path: String, outer: String },
+    /// The repository a hand-off chose is a bare repository.
+    #[error(
+        "{0} is a bare repository: set the team's repositories to a clone or one of its worktrees"
+    )]
+    BareRepository(String),
+    /// git will not work in the repository, as someone else owns it.
+    #[error(
+        "git will not work in {0}, as it is owned by someone else (dubious ownership): see `git help config` for safe.directory"
+    )]
+    UntrustedRepository(String),
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),

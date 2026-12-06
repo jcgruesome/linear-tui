@@ -229,6 +229,11 @@ pub enum GitCheck {
     /// A folder inside the git repository whose top is this one, not a
     /// repository of its own.
     Inside(PathBuf),
+    /// A bare repository: it has no work tree to make a worktree from.
+    Bare,
+    /// A repository git will not work in, as someone else owns it
+    /// (git's "dubious ownership").
+    Untrusted,
 }
 
 /// A git remote, and its default branch as known locally.
