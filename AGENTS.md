@@ -105,7 +105,7 @@ wires the two outer layers together, and what every outer layer is handed.
       it on launch, or open the issue `linear-tui open` names), `notes.rs`,
       `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
       the app holds it: who has the keys, the exit guard, paste, scrolling,
-      the wheel),
+      the wheel; `pane/paste.rs` a paste, `pane/tests.rs` its tests),
       `settings.rs` (the
       settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and
