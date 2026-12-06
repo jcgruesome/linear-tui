@@ -165,7 +165,9 @@ pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> 
             continue;
         }
         let path = entry.path().join("stat");
-        let stat = match fs::read_to_string(&path) {
+        // Bytes: a process's name need not be UTF-8 (the kernel cuts it at
+        // 15 bytes, inside a character as like as not).
+        let stat = match fs::read(&path) {
             Ok(stat) => stat,
             // It ended between the listing and the read.
             Err(error)
@@ -180,12 +182,13 @@ pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> 
             std::io::Error::new(
                 ErrorKind::InvalidData,
                 format!(
-                    "{} does not read as a process's stat: {stat:?}",
-                    path.display()
+                    "{} does not read as a process's stat: {:?}",
+                    path.display(),
+                    String::from_utf8_lossy(&stat)
                 ),
             )
         })?;
-        if member_of == group.as_raw_nonzero().get() && !matches!(state, 'Z' | 'X' | 'x') {
+        if member_of == group.as_raw_nonzero().get() && !matches!(state, b'Z' | b'X' | b'x') {
             return Ok(true);
         }
     }
@@ -193,18 +196,19 @@ pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> 
 }
 
 /// A process's state and process group from its `/proc/<pid>/stat`:
-/// `pid (comm) state ppid pgrp …`, where `comm` may hold spaces and
-/// parentheses, so the fields are read after its last `)`.
+/// `pid (comm) state ppid pgrp …`, where `comm` may hold spaces,
+/// parentheses and bytes that are not UTF-8, so the fields are read after
+/// its last `)`. They are ASCII.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn state_and_group(stat: &str) -> Option<(char, i32)> {
-    let (_, fields) = stat.rsplit_once(')')?;
+pub(super) fn state_and_group(stat: &[u8]) -> Option<(u8, i32)> {
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
     let mut fields = fields.split_whitespace();
     let state = fields.next()?;
     let _ppid = fields.next()?;
     let group = fields.next()?.parse().ok()?;
-    let mut state = state.chars();
-    match (state.next(), state.next()) {
-        (Some(state), None) => Some((state, group)),
+    match state.as_bytes() {
+        [state] => Some((*state, group)),
         _ => None,
     }
 }

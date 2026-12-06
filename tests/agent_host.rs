@@ -203,13 +203,17 @@ fn pid(raw: u32) -> Pid {
 /// Whether `raw` runs: it exists and is not a zombie, which a process
 /// whose parent is gone may stay where nothing reaps orphans (a container
 /// without an init). Its state is read from `/proc/<pid>/stat`, past the
-/// command's name in parentheses.
+/// command's name in parentheses, which need not be UTF-8.
 #[cfg(target_os = "linux")]
 fn alive(raw: u32) -> bool {
     let path = format!("/proc/{raw}/stat");
-    match std::fs::read_to_string(&path) {
+    match std::fs::read(&path) {
         Ok(stat) => {
-            let (_, fields) = stat.rsplit_once(')').expect("a process's stat");
+            let end = stat
+                .iter()
+                .rposition(|byte| *byte == b')')
+                .expect("a process's stat");
+            let fields = std::str::from_utf8(&stat[end + 1..]).expect("a process's stat");
             let state = fields.split_whitespace().next().expect("a process's state");
             !matches!(state, "Z" | "X" | "x")
         }

@@ -446,10 +446,10 @@ async fn written_pid(dir: &Path) -> rustix::process::Pid {
 #[cfg(target_os = "linux")]
 fn runs(pid: rustix::process::Pid) -> bool {
     let path = format!("/proc/{}/stat", pid.as_raw_nonzero());
-    match std::fs::read_to_string(&path) {
+    match std::fs::read(&path) {
         Ok(stat) => {
             let (state, _) = super::pty::state_and_group(&stat).expect("a process's stat");
-            !matches!(state, 'Z' | 'X' | 'x')
+            !matches!(state, b'Z' | b'X' | b'x')
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => false,
@@ -562,6 +562,23 @@ fn a_group_is_left_with_its_live_members_only() {
     std::fs::create_dir_all(proc.join("703")).unwrap(); // gone mid-read
     assert!(!others_in_group(&proc, group).unwrap());
     fake_stat(&proc, 704, 'S', 700);
+    assert!(others_in_group(&proc, group).unwrap());
+}
+
+/// A process whose name is not UTF-8 (a name cut at 15 bytes, inside a
+/// character) is read like any other: it neither fails the look nor hides
+/// a member.
+#[test]
+fn a_process_named_in_bytes_that_are_not_utf8_is_read() {
+    let proc = scratch("proc-bytes");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    let stranger = proc.join("702");
+    std::fs::create_dir_all(&stranger).unwrap();
+    std::fs::write(stranger.join("stat"), b"702 (caf\xc3) S 1 900 900 0 -1 0").unwrap();
+    assert!(!others_in_group(&proc, group).unwrap());
+    let member = proc.join("703");
+    std::fs::create_dir_all(&member).unwrap();
+    std::fs::write(member.join("stat"), b"703 (\xff\xfe) S 1 700 700 0 -1 0").unwrap();
     assert!(others_in_group(&proc, group).unwrap());
 }
 
