@@ -130,7 +130,10 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// Settings screen, a change asked for while another is being written waits
 /// its turn, and is judged and written once that one is done; switching
 /// workspace or quitting waits until every change asked for is written, so
-/// none is dropped.
+/// none is dropped. Two programs changing config.toml at once (the screen
+/// and `linear-tui config`, or two linear-tuis) take turns, so neither loses
+/// the other's change; a change that cannot take its turn within a couple
+/// of seconds fails, saying so, and writes nothing.
 pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {
     let no_such = || Refusal::NoSuchSetting(key.to_string());
     let parsed = Key::parse(key).ok_or_else(no_such)?;

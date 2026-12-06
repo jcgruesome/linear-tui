@@ -609,35 +609,77 @@ pub fn read_file(path: &Path) -> Result<Option<String>> {
 
 /// Held while config.toml is read, checked, and written back, so two tasks
 /// of one process never interleave and one's change never drops the
-/// other's. (Another process is not held off.)
+/// other's. Another process is held off by the lock file (see
+/// [`while_writing`]).
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Hold off every other write of config.toml from this process until the
-/// guard is dropped.
-pub fn lock_for_writing() -> Result<std::sync::MutexGuard<'static, ()>> {
-    WRITING
+/// How long a write of config.toml waits for another process's write to
+/// finish before it gives up. A write takes milliseconds, so a lock held
+/// longer is a process stuck or gone astray, not one about to let go.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run `work`, a read, check, and write back of the config file at `path`,
+/// with every other write of it held off: another task of this process
+/// waits its turn, and another process is kept out by an advisory lock on
+/// `<path>.lock` beside it (created owner-only, and never removed, so two
+/// processes always lock the same file).
+///
+/// A lock another process holds is waited for a short while
+/// ([`LOCK_PATIENCE`]), then the write fails, saying so: it never waits
+/// forever, and `work` never runs without the lock.
+pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _this_process = WRITING
         .lock()
-        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))
+        .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))?;
+    let name = path
+        .file_name()
+        .with_context(|| format!("{} has no file name", path.display()))?;
+    let lock_path = path.with_file_name(format!("{}.lock", name.to_string_lossy()));
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    }
+    let file = crate::private_file::open_append(&lock_path)
+        .with_context(|| format!("Failed to open {}", lock_path.display()))?;
+    let mut lock = fd_lock::RwLock::new(file);
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    let _other_processes = loop {
+        match lock.try_write() {
+            Ok(guard) => break guard,
+            Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => {
+                return Err(e).with_context(|| format!("Failed to lock {}", lock_path.display()));
+            }
+            Err(_) if std::time::Instant::now() >= deadline => anyhow::bail!(
+                "config.toml is being changed by another linear-tui ({} has been locked for \
+                 over {}s): nothing was written, try again",
+                lock_path.display(),
+                LOCK_PATIENCE.as_secs()
+            ),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    work()
 }
 
 /// Set or remove each key of `changes` in the config file at `path`, keep
 /// everything else, and write the file back owner-only: it can hold an API
 /// key and a client secret. Refused, with the file untouched, when the
 /// result no longer parses as a config. Changes that leave the text as it
-/// was write nothing, so an absent file stays absent.
+/// was write nothing, so an absent file stays absent. Held off while
+/// another write is under way ([`while_writing`]).
 pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -> Result<()> {
-    let _writing = lock_for_writing()?;
-    let original = read_file(path)?.unwrap_or_default();
-    let mut text = original.clone();
-    for (key, value) in changes {
-        let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
-        text = edit(&text, &key, value.clone())?;
-    }
-    if text == original {
-        return Ok(());
-    }
-    Config::parse(&text).context("The change would leave config.toml unreadable")?;
-    crate::private_file::write(path, text.as_bytes())
+    while_writing(path, || {
+        let original = read_file(path)?.unwrap_or_default();
+        let mut text = original.clone();
+        for (key, value) in changes {
+            let key: Vec<String> = key.iter().map(|segment| segment.to_string()).collect();
+            text = edit(&text, &key, value.clone())?;
+        }
+        if text == original {
+            return Ok(());
+        }
+        Config::parse(&text).context("The change would leave config.toml unreadable")?;
+        crate::private_file::write(path, text.as_bytes())
+    })
 }
 
 /// `text` with one key set or removed, everything else as it was.
@@ -1587,7 +1629,7 @@ mod tests {
             std::env::temp_dir().join(format!("linear-tui-config-turns-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
-        let other = lock_for_writing().unwrap();
+        let other = held_here(&path);
         let writer = {
             let path = path.clone();
             std::thread::spawn(move || {
@@ -1602,6 +1644,97 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "[auth]\napi_key = \"k\"\n"
+        );
+    }
+
+    /// Hold config.toml at `path` for writing from another task of this
+    /// process, until the returned sender is dropped. Returns once it is
+    /// held.
+    fn held_here(path: &Path) -> std::sync::mpsc::Sender<()> {
+        let path = path.to_path_buf();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            while_writing(&path, || {
+                held.send(()).unwrap();
+                let _ = released.recv();
+                Ok(())
+            })
+            .unwrap();
+        });
+        is_held.recv().unwrap();
+        release
+    }
+
+    /// A config file path in a fresh temporary directory, holding `text`.
+    fn config_in(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Hold config.toml's lock file as another process would, through a
+    /// handle of its own, until something is sent on the returned channel
+    /// (or it is dropped). Returns once the lock is held.
+    fn held_elsewhere(path: &Path) -> std::sync::mpsc::Sender<()> {
+        let lock_path = path.with_file_name("config.toml.lock");
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&lock_path)
+                .unwrap();
+            let mut lock = fd_lock::RwLock::new(file);
+            let _guard = lock.write().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_held.recv().unwrap();
+        release
+    }
+
+    /// While another process holds config.toml, a write waits only a short
+    /// while, then fails saying so and leaves the file as it was: it never
+    /// waits forever, and never writes without the lock.
+    #[test]
+    fn a_write_while_another_process_holds_the_file_fails_and_writes_nothing() {
+        let before = "[ui]\ntheme = \"ocean\"\n";
+        let path = config_in("held", before);
+        let _other = held_elsewhere(&path);
+        let started = std::time::Instant::now();
+        let error = edit_file(&path, &[(&["ui", "theme"], Some("light".into()))]).unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "it waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("another linear-tui"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// A lock another process lets go of soon is waited for, and the write
+    /// then lands.
+    #[test]
+    fn a_write_waits_briefly_for_another_process_to_finish() {
+        let path = config_in("released", "[ui]\ntheme = \"ocean\"\n");
+        let other = held_elsewhere(&path);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            other.send(()).unwrap();
+        });
+        edit_file(&path, &[(&["ui", "theme"], Some("light".into()))]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\ntheme = \"light\"\n"
         );
     }
 

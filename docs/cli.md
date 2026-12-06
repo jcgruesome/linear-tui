@@ -168,7 +168,10 @@ not fit (a number out of range, a choice not among its choices), is an error
 and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A key takes
 Ctrl or Alt and a key, or a function key (`ctrl+]`, `alt+x`, `f12`), kept in
 lower case, and the refusal says what a key looks like ([configuration.md](configuration.md#agent)). A change
-is refused if `config.toml` was edited since the command read it. Only the
+is refused if `config.toml` was edited since the command read it. Two
+programs changing `config.toml` at once take turns, through a lock on
+`config.toml.lock` beside it; a change that cannot take its turn within two
+seconds fails, says so, and writes nothing. Only the
 key's own line changes, and no comment is lost: `unset` removes the line, and a
 comment beside the value stays where the line was, as a line of its own.
 

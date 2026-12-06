@@ -65,7 +65,11 @@ A value that does not fit, such as a sidebar width out of range, is refused
 with the reason in place of the help, and nothing is written. A saved setting
 takes effect at once, except `agent.control`, which waits for the next start.
 Changes made quickly one after another are written in turn, and switching
-workspace or quitting waits until the last is written.
+workspace or quitting waits until the last is written. Another program
+changing `config.toml` at the same moment (`linear-tui config set`, a second
+linear-tui) takes turns with the screen through `config.toml.lock` beside the
+file; a change that cannot take its turn within two seconds is refused with
+the reason, and nothing is written.
 Credentials never appear here: `linear-tui auth` changes them. The screen
 reads the file again each time it opens, so an edit made by hand or with
 `linear-tui config set` shows.
@@ -333,6 +337,7 @@ The record is a small JSON file per running instance under
 | Path | |
 | --- | --- |
 | `~/.config/linear-tui/config.toml` | Settings, and an API key if you use one |
+| `~/.config/linear-tui/config.toml.lock` | Held while `config.toml` is being changed, so two programs take turns; empty |
 | `~/.config/linear-tui/tokens.json` | The OAuth token |
 | `~/.config/linear-tui/debug.log` | The log |
 | `~/.local/state/linear-tui/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |

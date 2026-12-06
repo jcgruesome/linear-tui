@@ -63,6 +63,11 @@ open = "5"
 toml = "0.8"
 toml_edit = "0.22"
 directories = "5"
+# An advisory lock on a file beside config.toml, so two linear-tui processes
+# never interleave a read-modify-write of it. `std::fs::File::try_lock` is
+# stable only from Rust 1.89, after the MSRV. Uses rustix and windows-sys,
+# both already in the tree.
+fd-lock = "4"
 
 # Logging
 tracing = "0.1"
