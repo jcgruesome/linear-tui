@@ -442,14 +442,32 @@ async fn written_pid(dir: &Path) -> rustix::process::Pid {
 /// Whether `pid` runs: it exists and is not a zombie. A killed child of
 /// the agent is a zombie until whoever adopts it reaps it, which in a
 /// container without an init may be never; it runs no more for all that.
+/// On Linux its state is read from `/proc`.
+#[cfg(target_os = "linux")]
 fn runs(pid: rustix::process::Pid) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().to_string()])
-        .output()
-        .unwrap();
-    let state = String::from_utf8_lossy(&out.stdout);
-    let state = state.trim();
-    !state.is_empty() && !state.starts_with('Z')
+    let path = format!("/proc/{}/stat", pid.as_raw_nonzero());
+    match std::fs::read_to_string(&path) {
+        Ok(stat) => {
+            let (state, _) = super::pty::state_and_group(&stat).expect("a process's stat");
+            !matches!(state, 'Z' | 'X' | 'x')
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => false,
+        Err(error) => panic!("reading {path}: {error}"),
+    }
+}
+
+/// Whether `pid` runs: it exists, asked with signal 0. On macOS launchd
+/// reaps an orphan at once, so a killed child of the agent does not stay
+/// a zombie.
+#[cfg(not(target_os = "linux"))]
+fn runs(pid: rustix::process::Pid) -> bool {
+    use rustix::io::Errno;
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) | Err(Errno::PERM) => true,
+        Err(Errno::SRCH) => false,
+        Err(error) => panic!("asking whether {pid:?} runs: {error}"),
+    }
 }
 
 /// Wait for `pid` to run no more, or fail with words.

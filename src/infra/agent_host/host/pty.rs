@@ -196,7 +196,7 @@ pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> 
 /// `pid (comm) state ppid pgrp …`, where `comm` may hold spaces and
 /// parentheses, so the fields are read after its last `)`.
 #[cfg(any(target_os = "linux", test))]
-fn state_and_group(stat: &str) -> Option<(char, i32)> {
+pub(super) fn state_and_group(stat: &str) -> Option<(char, i32)> {
     let (_, fields) = stat.rsplit_once(')')?;
     let mut fields = fields.split_whitespace();
     let state = fields.next()?;

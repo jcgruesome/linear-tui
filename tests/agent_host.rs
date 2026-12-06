@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal};
 use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_linear-tui");
@@ -195,24 +196,45 @@ fn identifiers(list: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-/// Whether `pid` runs: it exists and is not a zombie, which a process
-/// whose parent is gone may stay where nothing reaps orphans.
-fn alive(pid: u32) -> bool {
-    let out = Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
-    let state = text(&out.stdout);
-    let state = state.trim();
-    !state.is_empty() && !state.starts_with('Z')
+fn pid(raw: u32) -> Pid {
+    Pid::from_raw(i32::try_from(raw).unwrap()).unwrap()
 }
 
-fn signal(name: &str, pid: u32) {
-    let sent = Command::new("kill")
-        .args([&format!("-{name}"), &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success(), "kill -{name} {pid}");
+/// Whether `raw` runs: it exists and is not a zombie, which a process
+/// whose parent is gone may stay where nothing reaps orphans (a container
+/// without an init). Its state is read from `/proc/<pid>/stat`, past the
+/// command's name in parentheses.
+#[cfg(target_os = "linux")]
+fn alive(raw: u32) -> bool {
+    let path = format!("/proc/{raw}/stat");
+    match std::fs::read_to_string(&path) {
+        Ok(stat) => {
+            let (_, fields) = stat.rsplit_once(')').expect("a process's stat");
+            let state = fields.split_whitespace().next().expect("a process's state");
+            !matches!(state, "Z" | "X" | "x")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => false,
+        Err(error) => panic!("reading {path}: {error}"),
+    }
+}
+
+/// Whether `raw` runs: it exists, asked with signal 0. On macOS launchd
+/// reaps an orphan at once, so nothing stays a zombie for long.
+#[cfg(not(target_os = "linux"))]
+fn alive(raw: u32) -> bool {
+    use rustix::io::Errno;
+    match rustix::process::test_kill_process(pid(raw)) {
+        Ok(()) | Err(Errno::PERM) => true,
+        Err(Errno::SRCH) => false,
+        Err(error) => panic!("asking whether {raw} runs: {error}"),
+    }
+}
+
+/// Send `signal` to `raw`, a host this test started.
+fn signal(signal: Signal, raw: u32) {
+    rustix::process::kill_process(pid(raw), signal)
+        .unwrap_or_else(|error| panic!("sending {signal:?} to {raw}: {error}"));
 }
 
 /// The first file called `name` under `dir`.
@@ -233,11 +255,11 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// A host sent `signal` from `lab` stops its agent and the agent's child,
 /// removes its files, and exits.
-fn a_signal_stops_the_host(lab: &Lab, signal_name: &str) {
+fn a_signal_stops_the_host(lab: &Lab, sent: Signal) {
     let host = lab.host_pid("ENG-1");
     let child = lab.child_pid();
     assert!(alive(child));
-    signal(signal_name, host);
+    signal(sent, host);
     eventually("the host exits", || !alive(host));
     eventually("the agent's child ends", || !alive(child));
     assert!(!has_files(&lab.agents_dir()), "no .sock or .lock is left");
@@ -355,11 +377,7 @@ fn a_dead_hosts_socket_is_cleared_and_a_new_start_succeeds() {
     let lab = Lab::new("dead");
     assert!(lab.start("ENG-1", &lab.cat()).status.success());
     let pid = lab.host_pid("ENG-1");
-    let killed = Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    signal(Signal::KILL, pid);
     eventually("the killed host is gone", || !alive(pid));
     assert!(lab.list().is_empty());
     assert!(!lab.agents_dir().join("ENG-1.sock").exists());
@@ -393,7 +411,7 @@ fn a_terminated_host_stops_its_agent() {
     let lab = Lab::new("term");
     let out = lab.start("ENG-1", &lab.parent());
     assert!(out.status.success(), "{}", text(&out.stderr));
-    a_signal_stops_the_host(&lab, "TERM");
+    a_signal_stops_the_host(&lab, Signal::TERM);
 }
 
 /// `SIGTERM` stops the agent even when the host was started from a shell
@@ -409,7 +427,7 @@ fn a_host_started_where_signals_are_ignored_still_stops_on_them() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    a_signal_stops_the_host(&lab, "TERM");
+    a_signal_stops_the_host(&lab, Signal::TERM);
 }
 
 /// `SIGINT` to the host stops its agent too.
@@ -418,7 +436,7 @@ fn an_interrupted_host_stops_its_agent() {
     let lab = Lab::new("int");
     let out = lab.start("ENG-1", &lab.parent());
     assert!(out.status.success(), "{}", text(&out.stderr));
-    a_signal_stops_the_host(&lab, "INT");
+    a_signal_stops_the_host(&lab, Signal::INT);
 }
 
 /// `SIGHUP` to the host, as its starter's terminal closing sends, changes
@@ -428,7 +446,7 @@ fn a_host_outlives_a_hang_up() {
     let lab = Lab::new("hup");
     assert!(lab.start("ENG-1", &lab.cat()).status.success());
     let host = lab.host_pid("ENG-1");
-    signal("HUP", host);
+    signal(Signal::HUP, host);
     // A hang-up that ended the host would have done so by now; one that
     // came late could only let this pass, never fail it.
     std::thread::sleep(Duration::from_millis(300));
@@ -487,16 +505,30 @@ fn the_agent_starts_in_its_directory_and_the_host_in_the_root() {
     });
     let wanted = std::fs::canonicalize(&lab.dir).unwrap();
     assert_eq!(said.trim_end(), wanted.to_str().unwrap());
-    let host = lab.host_pid("ENG-1").to_string();
+    assert_eq!(working_directory(lab.host_pid("ENG-1")), Path::new("/"));
+}
+
+/// The working directory of `raw`, read from `/proc`.
+#[cfg(target_os = "linux")]
+fn working_directory(raw: u32) -> PathBuf {
+    std::fs::read_link(format!("/proc/{raw}/cwd")).unwrap()
+}
+
+/// The working directory of `raw`, from `lsof`: macOS keeps it behind
+/// `proc_pidinfo`, which neither the standard library nor rustix reaches.
+#[cfg(not(target_os = "linux"))]
+fn working_directory(raw: u32) -> PathBuf {
     let out = Command::new("lsof")
-        .args(["-a", "-p", &host, "-d", "cwd", "-Fn"])
+        .args(["-a", "-p", &raw.to_string(), "-d", "cwd", "-Fn"])
         .output()
         .unwrap();
-    assert!(
-        text(&out.stdout).lines().any(|line| line == "n/"),
-        "{}",
-        text(&out.stdout)
-    );
+    assert!(out.status.success(), "lsof: {}", text(&out.stderr));
+    let listed = text(&out.stdout);
+    let path = listed
+        .lines()
+        .find_map(|line| line.strip_prefix('n'))
+        .unwrap_or_else(|| panic!("lsof named no directory: {listed}"));
+    PathBuf::from(path)
 }
 
 /// The host is in a session of its own.
