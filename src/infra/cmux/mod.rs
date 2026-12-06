@@ -261,15 +261,18 @@ pub fn start_with(
 }
 
 /// A program that did not answer within its limit and was stopped.
+#[cfg(unix)]
 #[derive(Debug)]
 pub(crate) struct TimedOut(String);
 
+#[cfg(unix)]
 impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for TimedOut {}
 
 /// `path` as text, or an error naming it: cmux takes its arguments as text.
@@ -998,9 +1001,12 @@ mod windows_tests {
             &state,
             Path::new("x"),
             OsStr::new(""),
-            1,
-            0,
-            Duration::ZERO,
+            Looking {
+                pid: 1,
+                looks: 0,
+                every: Duration::ZERO,
+                open_limit: Duration::ZERO,
+            },
         )
         .unwrap_err();
         assert_eq!(error.to_string(), NEEDS_UNIX);

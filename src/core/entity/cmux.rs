@@ -145,6 +145,10 @@ impl CmuxTree {
 
     /// What the tree holds that linear-tui leaves out, each said in words
     /// for the log: refs and ttys that are not what cmux prints.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn odd_items(&self) -> Vec<String> {
         let mut odd = Vec::new();
         for w in &self.windows {
@@ -217,6 +221,10 @@ impl CmuxTree {
     }
 
     /// The name of `workspace` in `window`, when the tree has it.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn title_of(&self, window: &str, workspace: &str) -> Option<&str> {
         self.workspaces_in(window)
             .find(|ws| ws.reference == workspace)
@@ -225,6 +233,10 @@ impl CmuxTree {
 
     /// Whether `workspace` of `window` is in the tree and holds no surface
     /// of any kind: only then may linear-tui close it.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn is_empty_workspace(&self, window: &str, workspace: &str) -> bool {
         self.workspaces_in(window)
             .find(|ws| ws.reference == workspace)
