@@ -639,7 +639,8 @@ const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// with every other write of it held off: another task of this process
 /// waits its turn, and another process is kept out by an advisory lock on
 /// `<path>.lock` beside it (created owner-only, and never removed, so two
-/// processes always lock the same file). The lock is never taken on
+/// processes always lock the same file). When `path` is a symbolic link,
+/// the lock is beside the file it points to, the one the write replaces. The lock is never taken on
 /// config.toml itself: on Windows a lock is mandatory and would stop the
 /// file being read or replaced.
 ///
@@ -650,10 +651,17 @@ pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result
     let _this_process = WRITING
         .lock()
         .map_err(|_| anyhow::anyhow!("An earlier write of config.toml failed midway"))?;
-    let name = path
+    // Beside the real file, the one the write replaces: a symbolic link is
+    // followed as `private_file::write` follows it.
+    let real = if path.exists() {
+        fs::canonicalize(path).with_context(|| format!("Failed to resolve {}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
+    let name = real
         .file_name()
-        .with_context(|| format!("{} has no file name", path.display()))?;
-    let lock_path = path.with_file_name(format!("{}.lock", name.to_string_lossy()));
+        .with_context(|| format!("{} has no file name", real.display()))?;
+    let lock_path = real.with_file_name(format!("{}.lock", name.to_string_lossy()));
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
     }
@@ -1783,6 +1791,34 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// Through a symbolic link, the lock is taken beside the real file,
+    /// the one the write replaces, so a program writing the real file by
+    /// its own path takes turns with it.
+    #[cfg(unix)]
+    #[test]
+    fn through_a_symbolic_link_the_lock_is_beside_the_real_file() {
+        let real = config_in("link-real", "[ui]\ntheme = \"ocean\"\n");
+        let link_dir =
+            std::env::temp_dir().join(format!("linear-tui-config-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&link_dir);
+        fs::create_dir_all(&link_dir).unwrap();
+        let link = link_dir.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        edit_file(&link, &[(&["ui", "theme"], Some("light".into()))]).unwrap();
+        assert!(real.with_file_name("config.toml.lock").exists());
+        assert!(!link_dir.join("config.toml.lock").exists());
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            "[ui]\ntheme = \"light\"\n"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     /// A lock another process lets go of soon is waited for, and the write
