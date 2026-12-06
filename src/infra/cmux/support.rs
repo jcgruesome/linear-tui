@@ -54,8 +54,11 @@ impl Lab {
         let lab = Lab { dir, path };
         lab.write_stub("cmux", &lab.cmux_stub());
         lab.write_stub("linear-tui", &lab.launcher_stub());
-        fs::write(lab.dir.join("tree.json"), r#"{"windows":[]}"#).unwrap();
         lab.assert_stubs_win(&["cmux", "linear-tui"]);
+        // `ps` and `lsof` are stubs from the start; no terminal yet, and
+        // linear-tui on a tty no terminal has.
+        lab.terminals(&[]);
+        lab.own_tty("ttys999");
         lab
     }
 

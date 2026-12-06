@@ -1195,6 +1195,8 @@ mod tests {
         not_git: bool,
         /// Whether the cmux program looked for is found missing.
         no_cmux: bool,
+        /// Whether a cmux hand-off answers that it found the new terminal.
+        opened: bool,
     }
 
     impl Linear for FakeLinear {
@@ -1285,7 +1287,12 @@ mod tests {
                         cmux: inspect.cmux,
                     }))
                 }
-                Request::Agent(usecase::agent::Request::Launch(launch)) if !self.launch_fails => {
+                Request::Agent(usecase::agent::Request::Launch(mut launch))
+                    if !self.launch_fails =>
+                {
+                    if let (true, Starter::Cmux(cmux)) = (self.opened, &mut launch.starter) {
+                        cmux.opened = Some("surface:9".into());
+                    }
                     Message::HandedOff(Box::new(launch))
                 }
                 Request::Agent(usecase::agent::Request::Launch(launch)) => Message::Failed {
@@ -1697,6 +1704,28 @@ mod tests {
                 [Request::Agent(usecase::agent::Request::Inspect(_))]
             ),
             "{acts:?}"
+        );
+    }
+
+    /// The command line never docks a cmux hand-off, though its terminal
+    /// was found.
+    #[tokio::test]
+    async fn handoff_in_cmux_never_docks() {
+        let linear = FakeLinear {
+            opened: true,
+            ..FakeLinear::default()
+        };
+        handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+            .await
+            .unwrap();
+        assert!(
+            !linear
+                .sent
+                .borrow()
+                .iter()
+                .any(|r| matches!(r, Request::Agent(usecase::agent::Request::Dock(_)))),
+            "{:?}",
+            linear.sent.borrow()
         );
     }
 

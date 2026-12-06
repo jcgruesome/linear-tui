@@ -244,6 +244,14 @@ impl App {
                                 _ => status.push_str("; g w opens its terminal"),
                             }
                         }
+                        if matches!(launch.starter, crate::core::entity::Starter::Cmux(_)) {
+                            match (done.dock, hands) {
+                                (Some(dock), Some(Hands::Keyboard)) => {
+                                    self.request(usecase::agent::Request::Dock(dock))
+                                }
+                                _ => status.push_str("; g w docks it"),
+                            }
+                        }
                         self.set_status(status);
                     }
                     Err(_) => self.set_status(format!(

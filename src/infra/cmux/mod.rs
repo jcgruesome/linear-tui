@@ -41,30 +41,61 @@ pub const OPEN_LIMIT: Duration = crate::infra::handoff::LIMIT;
 #[cfg_attr(unix, allow(dead_code, reason = "only a system without Unix says it"))]
 pub const NEEDS_UNIX: &str = "cmux needs a Unix system";
 
-/// Open the cmux workspace `launch` names, running linear-tui's launcher.
-/// Returns once cmux has opened it. Runs off the async threads.
-pub async fn start(launch: &Launch) -> Result<()> {
+/// Open the cmux workspace `launch` names, running linear-tui's launcher,
+/// from linear-tui's own process: the new workspace's terminal when
+/// linear-tui runs in cmux and found it, for a dock. Returns once cmux has
+/// opened it. Runs off the async threads.
+pub async fn start(launch: &Launch) -> Result<Option<String>> {
     let launch = launch.clone();
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
     let exe = std::env::current_exe()
         .map_err(|error| anyhow::anyhow!("could not find linear-tui's own program: {error}"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    tokio::task::spawn_blocking(move || start_with(&launch, &state_dir, &exe, &path))
-        .await
-        .map_err(|error| anyhow::anyhow!("opening the cmux workspace stopped: {error}"))?
+    let pid = std::process::id();
+    tokio::task::spawn_blocking(move || {
+        start_with(
+            &launch,
+            &state_dir,
+            &exe,
+            &path,
+            pid,
+            dock::LOOKS,
+            dock::EVERY,
+        )
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("opening the cmux workspace stopped: {error}"))?
 }
 
-/// [`start`], with the state directory, linear-tui's own program and the
-/// `PATH` cmux is run with named.
+/// [`start`], with the state directory, linear-tui's own program, the
+/// `PATH` cmux is run with, linear-tui's process and how a new workspace
+/// is looked for named.
 ///
-/// In order: refuse without Unix; check the profile and write the launch
-/// file; quote the launcher's words (`<exe> agent launch --keep-open
-/// <file> -- <agent words>`), a word holding `'`, `\` or a control
-/// character failing, naming it; then `new-workspace --name <identifier>
-/// --cwd <repository> --command <text>`, within [`OPEN_LIMIT`]. Every
-/// failure removes the launch file, which holds the prompt.
+/// In order: refuse without Unix; read the tree and linear-tui's tty
+/// (`ps -o tty= -p <pid>`), cmux not answering failing the hand-off before
+/// anything opens; check the profile and write the launch file; quote the
+/// launcher's words (`<exe> agent launch --keep-open <file> -- <agent
+/// words>`), a word holding `'`, `\` or a control character failing,
+/// naming it; then `new-workspace --name <identifier> --cwd <repository>
+/// --command <text>`, within [`OPEN_LIMIT`]. Every failure until then
+/// removes the launch file, which holds the prompt.
+///
+/// Once `new-workspace` succeeded the hand-off has started, and nothing
+/// after it fails it. When linear-tui's terminal is in the first tree, the
+/// tree is read up to `looks` times, `every` apart, until a new workspace
+/// shows; its one terminal is returned. Otherwise (not in cmux, nothing
+/// new shown, not exactly one new workspace with one terminal) `None` is
+/// returned, and why is logged.
 #[cfg(unix)]
-pub fn start_with(launch: &Launch, state_dir: &Path, exe: &Path, path: &OsStr) -> Result<()> {
+pub fn start_with(
+    launch: &Launch,
+    state_dir: &Path,
+    exe: &Path,
+    path: &OsStr,
+    pid: u32,
+    looks: u32,
+    every: Duration,
+) -> Result<Option<String>> {
     use crate::core::entity::{Starter, command_text, is_identifier};
 
     let Starter::Cmux(cmux) = &launch.starter else {
@@ -77,6 +108,9 @@ pub fn start_with(launch: &Launch, state_dir: &Path, exe: &Path, path: &OsStr) -
             launch.identifier
         );
     }
+    let program = &cmux.cmux.program;
+    let before = tree_with(program, path)?;
+    let tty = own_tty_with(pid, path)?;
     let file = crate::infra::launch::write_file(launch, &cmux.checkout, state_dir)?;
     let opened = (|| {
         let agent = launch
@@ -107,20 +141,64 @@ pub fn start_with(launch: &Launch, state_dir: &Path, exe: &Path, path: &OsStr) -
             "--command".to_string(),
             text,
         ];
-        run(&cmux.cmux.program, &args, path, OPEN_LIMIT)
+        run(program, &args, path, OPEN_LIMIT)
             .map_err(|error| anyhow::anyhow!("cmux could not open a workspace: {error:#}"))?;
         Ok(())
     })();
-    if opened.is_err() {
+    if let Err(error) = opened {
         // Nobody will take it now, and it holds the prompt.
         let _ = std::fs::remove_file(&file);
+        return Err(error);
     }
-    opened
+    if before.place_of_tty(&tty).is_none() {
+        tracing::info!(%tty, "linear-tui is not in a cmux terminal: the new workspace is not docked");
+        return Ok(None);
+    }
+    for _ in 0..looks {
+        std::thread::sleep(every);
+        let now = match tree_with(program, path) {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::warn!("the new workspace is not docked: {error:#}");
+                return Ok(None);
+            }
+        };
+        match now.new_workspaces(&before).as_slice() {
+            [] => continue,
+            [one] => {
+                return Ok(match now.terminals_of(one).as_slice() {
+                    [surface] => Some(surface.to_string()),
+                    others => {
+                        tracing::warn!(
+                            workspace = %one,
+                            terminals = others.len(),
+                            "the new workspace has not one terminal: it is not docked"
+                        );
+                        None
+                    }
+                });
+            }
+            several => {
+                tracing::warn!(?several, "several new workspaces showed: none is docked");
+                return Ok(None);
+            }
+        }
+    }
+    tracing::warn!("cmux did not show the new workspace: it is not docked");
+    Ok(None)
 }
 
 /// Without Unix there is no cmux to open a workspace in.
 #[cfg(not(unix))]
-pub fn start_with(_launch: &Launch, _state_dir: &Path, _exe: &Path, _path: &OsStr) -> Result<()> {
+pub fn start_with(
+    _launch: &Launch,
+    _state_dir: &Path,
+    _exe: &Path,
+    _path: &OsStr,
+    _pid: u32,
+    _looks: u32,
+    _every: Duration,
+) -> Result<Option<String>> {
     bail!(NEEDS_UNIX)
 }
 
@@ -296,6 +374,7 @@ mod tests {
                     setup: None,
                     organization: None,
                 },
+                opened: None,
             })),
             issue_id: "i42".into(),
             identifier: "ENG-42".into(),
@@ -317,15 +396,36 @@ mod tests {
 
     /// Start `launch` with the lab's state directory, `exe` and `PATH`.
     fn start(lab: &Lab, launch: &Launch, exe: &Path, state: &Path) -> Result<()> {
-        let _starting = STUBS.read().unwrap();
-        start_with(launch, state, exe, OsStr::new(&lab.path))
+        start_looking(lab, launch, exe, state, 2).map(|_| ())
     }
 
-    /// The `--command` text of the one `new-workspace` call.
+    /// [`start`], looking `looks` times for the new workspace; its terminal.
+    fn start_looking(
+        lab: &Lab,
+        launch: &Launch,
+        exe: &Path,
+        state: &Path,
+        looks: u32,
+    ) -> Result<Option<String>> {
+        let _starting = STUBS.read().unwrap();
+        start_with(
+            launch,
+            state,
+            exe,
+            OsStr::new(&lab.path),
+            4242,
+            looks,
+            Duration::ZERO,
+        )
+    }
+
+    /// The `--command` text of the one `new-workspace` call, after the
+    /// tree was read.
     fn command_of(lab: &Lab) -> String {
         let calls = lab.calls();
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        calls[0].last().unwrap().clone()
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0][0], "tree");
+        calls[1].last().unwrap().clone()
     }
 
     /// A hand-off opens one workspace named after the issue, in the
@@ -343,7 +443,7 @@ mod tests {
         let calls = lab.calls();
         let text = command_of(&lab);
         assert_eq!(
-            calls,
+            calls[1..],
             [vec![
                 "new-workspace".to_string(),
                 "--name".into(),
@@ -354,7 +454,7 @@ mod tests {
                 text,
             ]]
         );
-        assert_eq!(lab.quiet(), ["1"]);
+        assert_eq!(lab.quiet(), ["1", "1"]);
     }
 
     /// The workspace's command runs linear-tui's launcher with the launch
@@ -444,14 +544,14 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains(&exe.display().to_string()), "{text}");
         assert!(text.contains("'\\''"), "{text}");
-        assert!(lab.calls().is_empty());
+        assert!(!new_workspace_called(&lab));
         lab.assert_no_launch_file(&lab.state());
 
         let state = lab.dir.join("st'ate");
         let error = start(&lab, &launch(&lab, "t", "b", None), &lab.exe(), &state).unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains("st'ate"), "{text}");
-        assert!(lab.calls().is_empty());
+        assert!(!new_workspace_called(&lab));
         lab.assert_no_launch_file(&state);
     }
 
@@ -490,8 +590,95 @@ mod tests {
         .unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains("does not exist"), "{text}");
-        assert!(lab.calls().is_empty());
+        assert!(!new_workspace_called(&lab));
         assert!(!lab.state().join("handoff").exists());
+    }
+
+    /// Whether cmux was asked to open a workspace.
+    fn new_workspace_called(lab: &Lab) -> bool {
+        lab.calls().iter().any(|call| call[0] == "new-workspace")
+    }
+
+    /// linear-tui (`surface:1` on `ttys001`) in `workspace:1`.
+    const LINEAR_TUI_HERE: &str = r#"{"windows":[{"workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]}]}]}"#;
+
+    /// [`LINEAR_TUI_HERE`], and the new `workspace:9` holding `surface:9`.
+    const WITH_THE_NEW_WORKSPACE: &str = r#"{"windows":[{"workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]},{"ref":"workspace:9","title":"ENG-42","panes":[{"ref":"pane:9","surfaces":[{"ref":"surface:9","type":"terminal","tty":"/dev/ttys009"}]}]}]}]}"#;
+
+    /// When linear-tui runs in cmux, the new workspace's terminal is found,
+    /// to dock.
+    #[test]
+    fn a_new_workspace_is_found_to_dock_when_linear_tui_runs_in_cmux() {
+        let lab = Lab::new("cmux-found");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.tree_after(2, WITH_THE_NEW_WORKSPACE);
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            3,
+        );
+        assert_eq!(found.unwrap().as_deref(), Some("surface:9"));
+    }
+
+    /// Outside cmux the new workspace is not looked for: the tree is read
+    /// once, before it opens.
+    #[test]
+    fn outside_cmux_nothing_is_looked_for() {
+        let lab = Lab::new("cmux-outside");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys004");
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            3,
+        );
+        assert_eq!(found.unwrap(), None);
+        let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
+        assert_eq!(asked, ["tree", "new-workspace"]);
+    }
+
+    /// A workspace cmux never shows leaves nothing to dock, and the hand-off
+    /// stands: its launch file is left for the launcher.
+    #[test]
+    fn a_workspace_that_never_shows_leaves_nothing_to_dock() {
+        let lab = Lab::new("cmux-never");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            2,
+        );
+        assert_eq!(found.unwrap(), None);
+        let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
+        assert_eq!(asked, ["tree", "new-workspace", "tree", "tree"]);
+        let left = fs::read_dir(lab.state().join("handoff")).unwrap().count();
+        assert_eq!(left, 1, "the launch file was removed");
+    }
+
+    /// cmux not answering before the workspace fails the hand-off: nothing
+    /// opens and no launch file is written.
+    #[test]
+    fn cmux_not_answering_before_the_workspace_fails_the_hand_off() {
+        let lab = Lab::new("cmux-silent");
+        lab.fail("tree", "no socket");
+        let error = start(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+        )
+        .unwrap_err();
+        assert_eq!(format!("{error:#}"), "cmux did not answer: no socket");
+        assert!(!new_workspace_called(&lab));
+        lab.assert_no_launch_file(&lab.state());
     }
 
     /// A call that outlives its limit is stopped, and fails saying so.
@@ -534,7 +721,16 @@ mod windows_tests {
             agent: None,
         };
         let state = std::env::temp_dir().join("linear-tui-cmux-windows");
-        let error = start_with(&launch, &state, Path::new("x"), OsStr::new("")).unwrap_err();
+        let error = start_with(
+            &launch,
+            &state,
+            Path::new("x"),
+            OsStr::new(""),
+            1,
+            0,
+            Duration::ZERO,
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), NEEDS_UNIX);
         assert!(!state.join("handoff").exists());
     }

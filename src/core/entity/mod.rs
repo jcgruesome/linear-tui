@@ -32,13 +32,9 @@ mod view;
 pub use agent::*;
 // The tree's parts (`cmux::Workspace`, …) stay under `cmux::`: `Workspace`
 // already names a Linear workspace here.
-#[allow(
-    unused_imports,
-    reason = "used by the cmux hand-off, listing and dock, plan tasks 4 to 7"
-)]
 pub use cmux::{
     Cmux, CmuxLaunch, CmuxStep, CmuxTree, Dock, TreeTerminal, command_text, is_surface,
-    issue_in_branch, same_tty,
+    issue_in_branch,
 };
 pub use cycle::*;
 pub use favorite::*;

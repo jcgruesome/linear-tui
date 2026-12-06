@@ -124,6 +124,13 @@ impl App {
     /// with an error saying what could not be looked at and that Linear was
     /// not changed, as a launch that failed does. A `--headless` instance
     /// holds an embedded launch, as it holds a command's.
+    ///
+    /// Once a cmux hand-off has started, its workspace is docked beside
+    /// linear-tui when a person asked for the hand-off with a key and its
+    /// terminal was found. When the control channel asked, or the terminal
+    /// was not found (linear-tui not in a cmux terminal), nothing is docked,
+    /// and the status line adds that `g w` docks it. A dock that then fails
+    /// says so as any failed request does; the hand-off stands.
     pub fn hand_off(&mut self) {
         let Some(issue) = self.focused_issue() else {
             return;
@@ -1237,5 +1244,77 @@ mod tests {
             ..command_settings(None)
         });
         assert!(app.reaches_agents());
+    }
+
+    /// A cmux hand-off of ENG-42 asked for by `hands`, carried out with the
+    /// new workspace's terminal `opened`: the app once it has started.
+    fn cmux_handed_off(hands: Hands, opened: Option<&str>) -> App {
+        let mut app = app_embedded();
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..embedded_settings()
+        });
+        app.hands = hands;
+        press(&mut app, "gh");
+        app.hands = Hands::Keyboard;
+        app.outbox.requests.clear();
+        let looked = crate::core::entity::Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..found("i1", true)
+        };
+        app.handle_message(Message::Inspected(Box::new(looked)));
+        let mut launch = app
+            .outbox
+            .requests
+            .iter()
+            .find_map(|r| match r {
+                Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .expect("a launch");
+        app.outbox.requests.clear();
+        if let crate::core::entity::Starter::Cmux(cmux) = &mut launch.starter {
+            cmux.opened = opened.map(String::from);
+        }
+        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app
+    }
+
+    fn docks(app: &App) -> bool {
+        app.outbox.requests.iter().any(|r| {
+            matches!(
+                r,
+                Request::Agent(crate::core::usecase::agent::Request::Dock(_))
+            )
+        })
+    }
+
+    /// A person's cmux hand-off docks its workspace beside linear-tui at
+    /// once.
+    #[test]
+    fn a_persons_cmux_hand_off_docks_at_once() {
+        let app = cmux_handed_off(Hands::Keyboard, Some("surface:9"));
+        assert!(docks(&app), "{:?}", app.outbox.requests);
+    }
+
+    /// A cmux hand-off asked through the control channel docks nothing, and
+    /// says `g w` docks it.
+    #[test]
+    fn a_control_channel_cmux_hand_off_docks_nothing() {
+        let app = cmux_handed_off(Hands::Control, Some("surface:9"));
+        assert!(!docks(&app), "{:?}", app.outbox.requests);
+        let status = app.view.status_message.clone().unwrap_or_default();
+        assert!(status.ends_with("; g w docks it"), "{status}");
+    }
+
+    /// A cmux hand-off whose terminal was not found docks nothing, and says
+    /// `g w` docks it.
+    #[test]
+    fn a_cmux_hand_off_with_nothing_to_dock_says_g_w_docks_it() {
+        let app = cmux_handed_off(Hands::Keyboard, None);
+        assert!(!docks(&app));
+        let status = app.view.status_message.clone().unwrap_or_default();
+        assert!(status.ends_with("; g w docks it"), "{status}");
     }
 }

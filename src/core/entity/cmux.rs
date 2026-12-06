@@ -8,11 +8,6 @@
 //! [{"ref"?,"surfaces":[{"ref","type","tty"?}]}]}]}]}`. Other fields are
 //! ignored.
 
-#![allow(
-    dead_code,
-    reason = "used by the cmux hand-off, listing and dock, plan tasks 4 to 7"
-)]
-
 use serde::Deserialize;
 
 use super::Embedded;
@@ -83,6 +78,10 @@ impl CmuxTree {
     }
 
     /// Every surface of type `terminal` with a tty, in tree order.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn terminals(&self) -> Vec<TreeTerminal> {
         self.workspaces()
             .flat_map(|ws| {
@@ -126,6 +125,10 @@ impl CmuxTree {
     }
 
     /// Workspaces in `self` that `before` does not have, in tree order.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn new_workspaces(&self, before: &CmuxTree) -> Vec<&str> {
         let old: Vec<&str> = before.workspaces().map(|w| w.reference.as_str()).collect();
         self.workspaces()
@@ -135,6 +138,10 @@ impl CmuxTree {
     }
 
     /// The terminal surfaces of `workspace`, in tree order.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
     pub fn terminals_of(&self, workspace: &str) -> Vec<&str> {
         self.workspaces()
             .filter(|ws| ws.reference == workspace)
@@ -154,6 +161,10 @@ pub fn same_tty(a: &str, b: &str) -> bool {
 
 /// The issue a branch names: the first `[A-Za-z][A-Za-z0-9]*-[0-9]+`, upper
 /// case, as `cmux-agents.sh` reads it. A character outside ASCII ends a run.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "read only by the cmux of a Unix system")
+)]
 pub fn issue_in_branch(branch: &str) -> Option<String> {
     let bytes = branch.as_bytes();
     let mut start = 0;
@@ -190,6 +201,10 @@ pub fn is_surface(text: &str) -> bool {
 /// joined by spaces, so `sh`, `bash`, `zsh` and `fish` all read back the
 /// same words. `Err(c)` for the first `'`, `\` or control character, which
 /// no quoting reads the same in all four.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "read only by the cmux of a Unix system")
+)]
 pub fn command_text(words: &[String]) -> Result<String, char> {
     let mut quoted = Vec::with_capacity(words.len());
     for word in words {
@@ -218,6 +233,9 @@ pub struct Cmux {
 pub struct CmuxLaunch {
     pub cmux: Cmux,
     pub checkout: Embedded,
+    /// The new workspace's terminal, filled in once opened, when linear-tui
+    /// runs in cmux and found it.
+    pub opened: Option<String>,
 }
 
 /// A dock asked for: the cmux it is made in, the issue, and the agent's

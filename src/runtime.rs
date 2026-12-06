@@ -1106,6 +1106,7 @@ mod tests {
                         setup: None,
                         organization: None,
                     },
+                    opened: None,
                 })),
                 issue_id: "i1".into(),
                 identifier: "ENG-42".into(),

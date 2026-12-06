@@ -661,6 +661,7 @@ fn own_launcher(
                 setup: resolved.setup.clone(),
                 organization: None,
             },
+            opened: None,
         })),
     };
     Ok(Request::Launch(Launch {
@@ -807,6 +808,9 @@ pub struct PickedUp {
     /// The identifier of the agent's pane, for an agent started in
     /// linear-tui's own terminal; `None` for the user's hand-off command.
     pub pane: Option<String>,
+    /// The dock that would bring a cmux agent's new workspace beside
+    /// linear-tui, when its terminal was found; `None` for any other.
+    pub dock: Option<Dock>,
 }
 
 impl PickedUp {
@@ -863,7 +867,10 @@ impl PickedUp {
 ///
 /// An agent started in linear-tui's own terminal has a pane, named by the
 /// issue's identifier, for the caller to open; one the user's command
-/// started, or one in a cmux workspace, has none.
+/// started, or one in a cmux workspace, has none. A cmux workspace whose
+/// terminal was found once it opened (linear-tui runs in cmux) can be
+/// docked beside linear-tui: the caller is given that dock, for the cmux
+/// program, the issue and that terminal. Any other hand-off has none.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -927,6 +934,14 @@ pub fn handed_off(
             .and_then(|a| a.profile.as_ref())
             .map(|(_, folder)| folder.shown.clone()),
         pane: matches!(launch.starter, Starter::Embedded(_)).then(|| launch.identifier.clone()),
+        dock: match &launch.starter {
+            Starter::Cmux(cmux) => cmux.opened.as_ref().map(|surface| Dock {
+                cmux: cmux.cmux.clone(),
+                identifier: launch.identifier.clone(),
+                surface: surface.clone(),
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -2945,6 +2960,57 @@ mod tests {
         let mut store = store_in_acme();
         let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.pane, None);
+    }
+
+    /// A cmux launch of ENG-42 whose new terminal is `opened`.
+    fn cmux_launch_opened(opened: Option<&str>) -> Launch {
+        let mut launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout()))
+        {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        if let Starter::Cmux(cmux) = &mut launch.starter {
+            cmux.opened = opened.map(String::from);
+        }
+        launch
+    }
+
+    /// A cmux hand-off whose new terminal was found can be docked: the
+    /// dock names the cmux program, the issue and that terminal.
+    #[test]
+    fn a_cmux_hand_off_whose_terminal_was_found_can_be_docked() {
+        let mut store = store_in_acme();
+        let launch = cmux_launch_opened(Some("surface:9"));
+        let Starter::Cmux(cmux) = &launch.starter else {
+            panic!("{launch:?}");
+        };
+        let wanted = Dock {
+            cmux: cmux.cmux.clone(),
+            identifier: "ENG-42".into(),
+            surface: "surface:9".into(),
+        };
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, Some(wanted));
+    }
+
+    /// One whose new terminal was not found has nothing to dock.
+    #[test]
+    fn one_whose_terminal_was_not_found_has_nothing_to_dock() {
+        let mut store = store_in_acme();
+        let launch = cmux_launch_opened(None);
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, None);
+    }
+
+    /// An embedded or a command hand-off has nothing to dock.
+    #[test]
+    fn an_embedded_or_command_hand_off_has_nothing_to_dock() {
+        let mut store = store_in_acme();
+        let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, None);
+        let mut store = store_with_eng_42();
+        assert_eq!(picked_up(&mut store, &mut Notes::default()).dock, None);
     }
 
     // ----------------------------------------------------- hosted agents
