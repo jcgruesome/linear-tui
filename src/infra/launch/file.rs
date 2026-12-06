@@ -96,6 +96,41 @@ impl From<WorktreePlanFile> for WorktreePlan {
     }
 }
 
+/// The folder of the prompt and launch files, `<state_dir>/handoff/`,
+/// made if missing. On Unix it is made readable by its owner alone (`0700`),
+/// as the agents' folder is: it holds first messages. One an older
+/// linear-tui left open to others is tightened to `0700`; one that is not
+/// the user's own is refused.
+pub fn handoff_dir(state_dir: &Path) -> Result<PathBuf> {
+    let dir = state_dir.join("handoff");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("could not make {}", dir.display()))?;
+        let metadata =
+            fs::metadata(&dir).with_context(|| format!("could not read {}", dir.display()))?;
+        let me = rustix::process::getuid().as_raw();
+        if metadata.uid() != me {
+            bail!(
+                "{} belongs to user {}, not to you (user {me}): use a state directory of your own",
+                dir.display(),
+                metadata.uid()
+            );
+        }
+        if metadata.mode() & 0o777 != 0o700 {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("could not make {} private", dir.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(&dir).with_context(|| format!("could not make {}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Write `file` to `<dir>/<identifier>-<milliseconds>.json`, owner-only,
 /// and say where.
 pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
@@ -433,6 +468,23 @@ mod tests {
         let (state, path) = written("check-mode");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         refused(&path, &state, "mode 644");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    /// The folder is made readable by its owner alone, and one an older
+    /// linear-tui left open to others is made so.
+    #[cfg(unix)]
+    #[test]
+    fn the_handoff_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = scratch("handoff-dir");
+        let dir = handoff_dir(&state).unwrap();
+        assert_eq!(dir, state.join("handoff"));
+        let mode = |dir: &Path| fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        handoff_dir(&state).unwrap();
+        assert_eq!(mode(&dir), 0o700);
         let _ = fs::remove_dir_all(&state);
     }
 

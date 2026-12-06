@@ -43,7 +43,7 @@ async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
         .as_ref()
         .expect("an embedded launch always names its agent");
     crate::infra::handoff::check_profile(agent)?;
-    let dir = state_dir.join("handoff");
+    let dir = file::handoff_dir(state_dir)?;
     let written = LaunchFile {
         version: file::VERSION,
         identifier: launch.identifier.clone(),
