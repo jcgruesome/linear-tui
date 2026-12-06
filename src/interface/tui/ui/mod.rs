@@ -487,7 +487,11 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let mut spans: Vec<Span> = Vec::new();
     // A hand-off under way stays in view until its command has answered.
-    if let Some(issue) = app.handing_off.as_ref().and_then(|id| app.store.issue(id)) {
+    if let Some(issue) = app
+        .handing_off
+        .as_ref()
+        .and_then(|(id, _)| app.store.issue(id))
+    {
         spans.push(Span::styled(
             format!(" \u{21bb} handing {} off\u{2026} ", issue.identifier),
             Style::default().fg(th.warning),

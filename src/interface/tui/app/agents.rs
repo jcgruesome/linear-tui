@@ -88,13 +88,22 @@ impl App {
     /// a second waits for the first. In linear-tui's own terminal the
     /// repository is looked at first, and the hand-off goes on when what was
     /// found comes back ([`App::inspected`]).
+    ///
+    /// Once an agent has started in linear-tui's own terminal, its pane
+    /// opens when a person asked for the hand-off with a key. When the
+    /// control channel asked, it does not, since the control channel never
+    /// moves the keys into a pane: the status line adds that `g w` opens
+    /// its terminal. A look at the repository that failed ends the hand-off
+    /// with an error saying what could not be looked at and that Linear was
+    /// not changed, as a launch that failed does. A `--headless` instance
+    /// holds an embedded launch, as it holds a command's.
     pub fn hand_off(&mut self) {
         let Some(issue) = self.focused_issue() else {
             return;
         };
         let (id, identifier) = (issue.id.clone(), issue.identifier.clone());
         let team_id = self.issue_team_id(issue).cloned();
-        if let Some(under_way) = &self.handing_off {
+        if let Some((under_way, _)) = &self.handing_off {
             let under_way = self
                 .store
                 .issue(under_way)
@@ -102,7 +111,7 @@ impl App {
             self.set_status(format!("A hand-off of {under_way} is under way"));
             return;
         }
-        let Some(asked) = self.judge_hand_off(&id, None) else {
+        let Some(asked) = self.judge_hand_off(&id, self.hands, None) else {
             return;
         };
         // The team's states are wanted when the agent has started. Asked
@@ -117,21 +126,25 @@ impl App {
     /// looked at: the hand-off goes on with it. An answer about any other
     /// issue is ignored.
     pub fn inspected(&mut self, checkout: &crate::core::entity::Checkout) {
-        if self.handing_off.as_ref() != Some(&checkout.issue_id) {
+        let Some((id, hands)) = self.handing_off.clone() else {
+            return;
+        };
+        if id != checkout.issue_id {
             return;
         }
-        let id = checkout.issue_id.clone();
-        if let Some(asked) = self.judge_hand_off(&id, Some(checkout)) {
+        if let Some(asked) = self.judge_hand_off(&id, hands, Some(checkout)) {
             self.request(asked);
         }
     }
 
-    /// What the hand-off of `id` asks for, with what was found of its
-    /// repository if anything: the hand-off is then under way, and the
-    /// status says what it does. A refusal ends it, and says why.
+    /// What the hand-off of `id`, asked for by `hands`, asks for, with what
+    /// was found of its repository if anything: the hand-off is then under
+    /// way, and the status says what it does. A refusal ends it, and says
+    /// why.
     fn judge_hand_off(
         &mut self,
         id: &IssueId,
+        hands: Hands,
         looked: Option<&crate::core::entity::Checkout>,
     ) -> Option<usecase::agent::Request> {
         let Some(settings) = self.handoff_settings.as_ref() else {
@@ -162,7 +175,7 @@ impl App {
                 return None;
             }
         };
-        self.handing_off = Some(id.clone());
+        self.handing_off = Some((id.clone(), hands));
         self.set_status(status);
         outcome.ok()
     }
@@ -895,5 +908,107 @@ mod tests {
             Request::Agent(crate::core::usecase::agent::Request::Launch(l))
                 if l.starter == crate::core::entity::Starter::Command("run".into())
         )));
+    }
+
+    /// The launch that what was found for ENG-42 makes, after `g h` pressed
+    /// with `hands` on linear-tui; the outbox is left empty.
+    fn embedded_launch_with(app: &mut App, hands: Hands) -> crate::core::entity::Launch {
+        app.hands = hands;
+        press(app, "gh");
+        app.hands = Hands::Keyboard;
+        app.outbox.requests.clear();
+        app.handle_message(Message::Inspected(Box::new(found("i1", true))));
+        let launch = app
+            .outbox
+            .requests
+            .iter()
+            .find_map(|r| match r {
+                Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .expect("a launch");
+        app.outbox.requests.clear();
+        launch
+    }
+
+    fn opens_a_pane(app: &App) -> bool {
+        app.outbox.requests.iter().any(|r| {
+            matches!(
+                r,
+                Request::Agent(crate::core::usecase::agent::Request::OpenPane { .. })
+            )
+        })
+    }
+
+    /// Once an agent a person handed off has started in linear-tui's own
+    /// terminal, its pane opens.
+    #[test]
+    fn an_embedded_hand_off_opens_the_pane_for_a_person() {
+        let mut app = app_embedded();
+        let launch = embedded_launch_with(&mut app, Hands::Keyboard);
+        app.handle_message(Message::HandedOff(Box::new(launch)));
+        assert!(app.outbox.requests.contains(&Request::Agent(
+            crate::core::usecase::agent::Request::OpenPane {
+                identifier: "ENG-42".into()
+            }
+        )));
+    }
+
+    /// A hand-off the control channel asked for starts the agent but opens
+    /// no pane, and says how a person opens it.
+    #[test]
+    fn a_hand_off_asked_through_the_control_channel_opens_no_pane() {
+        let mut app = app_embedded();
+        let launch = embedded_launch_with(&mut app, Hands::Control);
+        app.handle_message(Message::HandedOff(Box::new(launch)));
+        assert!(!opens_a_pane(&app), "{:?}", app.outbox.requests);
+        assert!(app.pane.is_none());
+        let status = app.view.status_message.clone().unwrap_or_default();
+        assert!(status.ends_with("; g w opens its terminal"), "{status}");
+        assert!(
+            status.starts_with("ENG-42: handed off to Claude Code"),
+            "{status}"
+        );
+    }
+
+    /// The user's own hand-off command has no pane of linear-tui's to open.
+    #[test]
+    fn a_command_hand_off_opens_no_pane() {
+        let mut app = app_with_command();
+        press(&mut app, "gh");
+        app.outbox.requests.clear();
+        app.handle_message(Message::HandedOff(Box::new(launch())));
+        assert!(!opens_a_pane(&app), "{:?}", app.outbox.requests);
+    }
+
+    /// A look at the repository that failed ends the hand-off, saying what
+    /// could not be looked at and that Linear was not changed.
+    #[test]
+    fn a_failed_look_ends_the_hand_off_and_says_linear_was_not_changed() {
+        let mut app = app_embedded();
+        press(&mut app, "gh");
+        let inspect = app
+            .outbox
+            .requests
+            .iter()
+            .find(|r| {
+                matches!(
+                    r,
+                    Request::Agent(crate::core::usecase::agent::Request::Inspect(_))
+                )
+            })
+            .cloned()
+            .expect("a look");
+        app.outbox.requests.clear();
+        app.handle_message(Message::Failed {
+            request: Box::new(inspect),
+            error: "git could not be run".into(),
+        });
+        assert!(app.handing_off.is_none());
+        assert!(app.outbox.requests.is_empty());
+        assert_eq!(
+            app.view.error_popup.as_deref(),
+            Some("Could not look at /r/acme-app: git could not be run\n\nLinear was not changed.")
+        );
     }
 }

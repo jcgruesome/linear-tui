@@ -237,8 +237,10 @@ pub struct App {
     /// The command that brings an agent beside linear-tui or sends it back,
     /// outside herdr.
     pub show: Option<String>,
-    /// The issue whose hand-off is under way: its command has not answered.
-    pub handing_off: Option<IssueId>,
+    /// The issue whose hand-off is under way (its repository is being looked
+    /// at, or its agent has not started), and whose hands asked for it: a
+    /// person at the keyboard, or the control channel.
+    pub handing_off: Option<(IssueId, Hands)>,
     /// A snapshot being reopened, while it still has steps to take.
     restore: Option<restore::Restore>,
     /// The signed-in Linear workspaces, as the main loop read them.
