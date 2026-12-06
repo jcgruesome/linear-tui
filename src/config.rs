@@ -705,7 +705,7 @@ pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -
 /// Tables on the way to the key are created when missing.
 ///
 /// A replaced value keeps the spacing and the comment that followed the old
-/// one. A key whose way runs through something other than a table is
+/// one. A file whose lines end in CRLF keeps CRLF on every line. A key whose way runs through something other than a table is
 /// refused, and so is replacing a table with a value.
 ///
 /// A removal never deletes a comment. The comment above a removed key moves
@@ -721,7 +721,13 @@ pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Res
         Some(value) => set_key(document.as_table_mut(), tables, name, value)?,
         None => remove_key(&mut document, tables, name)?,
     }
-    Ok(document.to_string())
+    let edited = document.to_string();
+    // `toml_edit` prints every line with LF; a file written with CRLF keeps
+    // CRLF on every line, the comment kept from an unset key's line too.
+    if text.contains("\r\n") {
+        return Ok(edited.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    Ok(edited)
 }
 
 /// Set `name` in the table `tables` leads to, creating the tables.
@@ -1564,6 +1570,17 @@ mod tests {
         let path = vec!["workspaces".into(), "~/a".into(), "team".into()];
         let after = edit(before, &path, None).unwrap();
         assert_eq!(after, "[workspaces]\n# a's\n\"~/b\".team = \"B\"\n");
+    }
+
+    /// In a file whose lines end in CRLF, every line still ends in CRLF
+    /// after an edit, the comment kept from beside an unset value too.
+    #[test]
+    fn a_kept_comment_ends_its_line_as_the_file_does() {
+        let before = "[ui]\r\ntheme = \"light\" # beside\r\nsidebar = true\r\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\r\n# beside\r\nsidebar = true\r\n");
+        let after = edit(before, &key("ui.sidebar"), Some(false.into())).unwrap();
+        assert_eq!(after, before.replace("true", "false"));
     }
 
     /// The nearest entry applies whole: from `app/docs/x`, with entries for
