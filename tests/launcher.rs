@@ -644,6 +644,26 @@ fn a_failed_launch_records_its_step() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// A remote name that reads as an option reaches git as a name, never as an
+/// option: `--upload-pack=…` runs nothing.
+#[test]
+fn a_remote_that_reads_as_an_option_is_only_a_name() {
+    let lab = Lab::new("option-remote");
+    let pwned = lab.out("pwned");
+    let (_, mut plan) = lab.git_plan(&lab.repo());
+    plan["remote"] = format!("--upload-pack=touch {}", pwned.display()).into();
+    let file = lab.launch_file(&lab.repo(), plan, None, None);
+    let ran = lab.launch(&file, &["claude"]);
+    ran.assert_failed();
+    assert!(
+        ran.stderr().contains("making the worktree failed"),
+        "{}",
+        ran.stderr()
+    );
+    assert!(!pwned.exists(), "the remote's name ran as an option");
+    assert!(!lab.agent_ran());
+}
+
 #[test]
 fn a_missing_launch_file_is_refused() {
     let lab = Lab::new("missing");

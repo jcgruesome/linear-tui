@@ -217,7 +217,8 @@ mod unix {
             } => {
                 println!("Making the worktree {}", path.display());
                 run_inherited(
-                    git(repository).args(["fetch", remote]),
+                    // A name from the launch file is never read as an option.
+                    git(repository).args(["fetch", "--end-of-options", remote]),
                     &format!("`git fetch {remote}`"),
                 )
                 .map_err(|reason| failed(reason, None))?;
@@ -225,6 +226,7 @@ mod unix {
                 run_inherited(
                     git(repository)
                         .args(["worktree", "add", "--no-track", "-b", branch])
+                        .arg("--end-of-options")
                         .arg(path)
                         .arg(&start),
                     &format!("`git worktree add --no-track -b {branch} … {start}`"),

@@ -82,7 +82,10 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
         .filter(|n| !n.is_empty())
     {
         let reference = format!("refs/remotes/{name}/HEAD");
-        let head = git(repository, &["symbolic-ref", "--short", &reference])?;
+        let head = git(
+            repository,
+            &["symbolic-ref", "--short", "--end-of-options", &reference],
+        )?;
         let head = head
             .status
             .success()
@@ -97,7 +100,16 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
 
     if !inspect.branch.is_empty() {
         let reference = format!("refs/heads/{}", inspect.branch);
-        let found = git(repository, &["show-ref", "--verify", "--quiet", &reference])?;
+        let found = git(
+            repository,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &reference,
+            ],
+        )?;
         checkout.branch_exists = found.status.success();
     }
     Ok(checkout)
