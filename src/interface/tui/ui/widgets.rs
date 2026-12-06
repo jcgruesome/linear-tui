@@ -20,6 +20,7 @@ pub fn agent_glyph(status: crate::core::entity::AgentStatus, theme: &Theme) -> S
         AgentStatus::Blocked => ("\u{25b2}", theme.warning),
         AgentStatus::Working => ("\u{25cf}", theme.accent),
         AgentStatus::Done => ("\u{2713}", theme.success),
+        AgentStatus::Failed => ("\u{2717}", theme.error),
         AgentStatus::Idle => ("\u{25cb}", theme.success),
         AgentStatus::Unknown => ("\u{00b7}", theme.muted),
     };

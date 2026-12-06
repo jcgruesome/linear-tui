@@ -70,7 +70,19 @@ pub(super) async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hos
         }
     }
     found.sort_by_key(|(index, _)| *index);
-    Ok(found.into_iter().map(|(_, hosted)| hosted).collect())
+    // A host whose agent has exited may be a launcher that stopped before
+    // the agent started: it recorded why beside the launch files.
+    let handoff = state_dir.join("handoff");
+    Ok(found
+        .into_iter()
+        .map(|(_, mut hosted)| {
+            if hosted.status == AgentStatus::Done {
+                hosted.launch_failed =
+                    crate::infra::launch::file::recorded_failure(&handoff, &hosted.identifier);
+            }
+            hosted
+        })
+        .collect())
 }
 
 /// What the host of `identifier` says it runs, `Unknown` when it holds its
@@ -104,6 +116,8 @@ pub async fn start(start: &HostStart) -> Result<()> {
     let agents = Agents::open(&state)?;
     let identifier = &start.identifier;
     let socket = agents.socket(identifier)?;
+    // A failure an earlier launcher recorded is not this host's.
+    crate::infra::launch::file::clear_failure(&state.join("handoff"), identifier)?;
     if exited_host_answers(&socket).await {
         client::stop(&socket, STOP_LIMIT)
             .await
@@ -304,6 +318,7 @@ fn hosted(identifier: String, hello: HostHello) -> Hosted {
         cwd: hello.cwd,
         status: hello.status,
         title: hello.title,
+        launch_failed: None,
     }
 }
 
@@ -317,6 +332,7 @@ fn unknown(identifier: String) -> Hosted {
         status: AgentStatus::Unknown,
         title: String::new(),
         showable: false,
+        launch_failed: None,
     }
 }
 

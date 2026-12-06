@@ -122,7 +122,10 @@ fn table(listed: &[&Hosted]) -> String {
     let mut out =
         String::from("| Issue | State | Command | Directory |\n| --- | --- | --- | --- |\n");
     for hosted in listed {
-        let mut state = hosted.status.label().to_string();
+        let mut state = match &hosted.launch_failed {
+            Some(failed) => format!("launch failed ({})", failed.step),
+            None => hosted.status.label().to_string(),
+        };
         if !hosted.showable && hosted.status != crate::core::entity::AgentStatus::Unknown {
             state.push_str(ANOTHER_VERSION);
         }
@@ -305,6 +308,7 @@ mod tests {
             status,
             title: "t".into(),
             showable,
+            launch_failed: None,
         }
     }
 
@@ -421,7 +425,8 @@ mod tests {
                 "cwd": "/w/ENG-42",
                 "status": "working",
                 "title": "t",
-                "showable": true
+                "showable": true,
+                "launch_failed": null
             }])
         );
     }
@@ -452,6 +457,33 @@ mod tests {
             serde_json::from_str(&list(&args(&["--json"]), &host).await.unwrap()).unwrap();
         assert_eq!(json[0]["agent"], "claude");
         assert_eq!(json[0]["command"].as_array().unwrap().len(), 7);
+    }
+
+    /// An agent whose launch failed is listed as a failed launch with its
+    /// step, not as done, and `--json` carries the step and the reason.
+    #[tokio::test]
+    async fn agent_list_says_a_launch_failed() {
+        let failed = Hosted {
+            launch_failed: Some(crate::core::entity::LaunchFailure {
+                step: "running setup".into(),
+                reason: "setup ended with exit status 1".into(),
+            }),
+            ..hosted("ENG-42", AgentStatus::Done, true)
+        };
+        let host = FakeHost::new(vec![failed]);
+        let table = list(&[], &host).await.unwrap();
+        assert!(
+            table.contains("| ENG-42 | launch failed (running setup) |"),
+            "{table}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&list(&args(&["--json"]), &host).await.unwrap()).unwrap();
+        assert_eq!(json[0]["launch_failed"]["step"], "running setup");
+        assert_eq!(
+            json[0]["launch_failed"]["reason"],
+            "setup ended with exit status 1"
+        );
+        assert_eq!(json[0]["status"], "done");
     }
 
     /// A prompt of 500 characters on many lines, as a hand-off passes.

@@ -139,8 +139,11 @@ has no list), else the team's first. Before anything changes, the hand-off is
 refused when the repository is not git, the agent is not on `PATH`, the issue
 already has a worktree or its branch exists, or the worktree cannot be made
 from a known default branch; each refusal names what to change. The steps
-after that (the worktree, `setup`, the agent) run in the pane, where a failure
-shows and the worktree it made is left in place. Every setting, refusal, and
+after that (the worktree, `setup`, the agent) run in the pane, after the
+issue was picked up: a failure shows there, the worktree it made is left in
+place, and the issue's row and `linear-tui agent list` say the launch failed
+and at which step, so it is seen with no pane open too. A step that waits for
+input (an SSH passphrase on `git fetch`) waits in the pane; `g` `w` opens it. Every setting, refusal, and
 what happens when a step fails are in
 [configuration.md](configuration.md#the-built-in-hand-off). It needs a
 linear-tui built with the embedded terminal; without one it says so.

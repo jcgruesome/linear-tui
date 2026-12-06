@@ -503,6 +503,7 @@ mod tests {
             status,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 

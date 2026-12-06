@@ -84,27 +84,45 @@ pub fn launch_from_args(args: &[String]) -> Failure {
         return reading(USAGE.to_string());
     }
     let path = Path::new(file);
-    if let Err(error) = checked(path) {
-        return reading(format!("{error:#}"));
+    let handoff = match checked(path) {
+        Ok(handoff) => handoff,
+        Err(error) => return reading(format!("{error:#}")),
+    };
+    let launch = match file::take(path) {
+        Ok(launch) => launch,
+        Err(error) => return reading(format!("{error:#}")),
+    };
+    let mut failure = run(&launch, words);
+    // The person may not be watching the pane: `agent list` and the issue's
+    // row read this record, so a failed launch is told apart from an agent
+    // that finished.
+    let recorded = crate::core::entity::LaunchFailure {
+        step: failure.step.doing().to_string(),
+        reason: failure.reason.clone(),
+    };
+    if let Err(error) = file::record_failure(&handoff, &launch.identifier, &recorded) {
+        failure.reason = format!(
+            "{} (and recording the failure failed: {error:#})",
+            failure.reason
+        );
     }
-    match file::take(path) {
-        Ok(launch) => run(&launch, words),
-        Err(error) => reading(format!("{error:#}")),
-    }
+    failure
 }
 
 /// Refuse a path that is not a launch file linear-tui wrote, under the
-/// state directory the app uses, before it is read or deleted.
+/// state directory the app uses, before it is read or deleted; the
+/// launch files' folder when it is one.
 #[cfg(unix)]
-fn checked(path: &Path) -> anyhow::Result<()> {
+fn checked(path: &Path) -> anyhow::Result<std::path::PathBuf> {
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
-    file::check(path, &state_dir)
+    file::check(path, &state_dir)?;
+    Ok(state_dir.join("handoff"))
 }
 
 /// Without a Unix system the launcher cannot become the agent, so it
 /// touches nothing, the launch file included.
 #[cfg(not(unix))]
-fn checked(_path: &Path) -> anyhow::Result<()> {
+fn checked(_path: &Path) -> anyhow::Result<std::path::PathBuf> {
     anyhow::bail!("the launcher needs a Unix system")
 }
 

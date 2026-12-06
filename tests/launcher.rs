@@ -625,6 +625,25 @@ fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
     assert!(!lab.agent_ran());
 }
 
+/// A launch that fails records the step and why beside the launch files,
+/// for `agent list` and the issue's row; one that succeeds records nothing.
+#[test]
+fn a_failed_launch_records_its_step() {
+    let lab = Lab::new("records");
+    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), None, None);
+    lab.launch(&file, &["claude"]).assert_ok();
+    assert!(!record.exists(), "a launch that worked recorded a failure");
+
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
+    lab.launch(&file, &["claude"]).assert_failed();
+    let recorded: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(recorded["step"], "running setup");
+    assert_eq!(recorded["reason"], "setup ended with exit status 1");
+    let mode = fs::metadata(&record).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn a_missing_launch_file_is_refused() {
     let lab = Lab::new("missing");

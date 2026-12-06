@@ -1496,6 +1496,7 @@ mod tests {
             status: crate::core::entity::AgentStatus::Working,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }]);
         press(&mut runtime, "gw");
         runtime.send_queued(Instant::now());
@@ -1529,6 +1530,7 @@ mod tests {
                 status: AgentStatus::Working,
                 title: String::new(),
                 showable: true,
+                launch_failed: None,
             }]);
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
@@ -2102,6 +2104,7 @@ mod tests {
                 status: AgentStatus::Working,
                 title: String::new(),
                 showable: true,
+                launch_failed: None,
             }]);
             app.frame.content_area = Rect::new(26, 0, 174, 39);
             app.frame.pane_area = Rect::new(113, 0, 87, 39);

@@ -676,3 +676,63 @@ fn a_launched_agent_runs_in_its_worktree_and_is_listed_by_name() {
     assert_eq!(list[0]["agent"], "mystub");
     assert_eq!(list[0]["command"][0], BIN);
 }
+
+/// A hand-off's launcher that fails before the agent starts (here its
+/// `setup`) is listed as a failed launch with its step, not as an agent that
+/// finished; a new start on the issue forgets it.
+#[test]
+fn a_failed_launch_is_listed_as_failed() {
+    let lab = Lab::new("launchfail");
+    git(
+        &lab.dir,
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    git(&lab.dir, &["clone", "-q", "remote.git", "repo"]);
+    let repo = std::fs::canonicalize(lab.dir.join("repo")).unwrap();
+    let handoff = lab.dir.join("handoff");
+    std::fs::create_dir_all(&handoff).unwrap();
+    let file = handoff.join("ENG-1-1.json");
+    let launch = serde_json::json!({
+        "version": 1,
+        "identifier": "ENG-1",
+        "title": "t",
+        "branch": "",
+        "repository": repo,
+        "worktree": {"kind": "none"},
+        "setup": "exit 1",
+        "profile": null,
+        "prompt": "Work on ENG-1",
+    });
+    std::fs::write(&file, launch.to_string()).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = lab.run(&[
+        "agent",
+        "start",
+        "ENG-1",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--",
+        BIN,
+        "agent",
+        "launch",
+        file.to_str().unwrap(),
+        "--",
+        "true",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    eventually("the launch is listed as failed", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["launch_failed"]["step"] == "running setup")
+    });
+    let table = text(&lab.run(&["agent", "list"]).stdout);
+    assert!(table.contains("launch failed (running setup)"), "{table}");
+
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let list = lab.list();
+    assert_eq!(list[0]["launch_failed"], Value::Null);
+}

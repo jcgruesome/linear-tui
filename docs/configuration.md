@@ -236,7 +236,13 @@ in place.`), since it may hold a half-finished install worth a look. The issue
 was already picked up when the agent's terminal started, so it stays assigned
 and started; hand it off again once the cause is fixed (remove the worktree
 and, for a git worktree, its branch first). The pane says the agent exited,
-and its host keeps the last screen for 10 minutes.
+and its host keeps the last screen for 10 minutes. With no pane open (a
+hand-off from the command line or the control channel, or a pane you
+closed), the failure still shows: the issue's row is marked `✗` for a failed
+launch, not `✓` for an agent that finished, and `linear-tui agent list`
+reads `launch failed (running setup)`, with the reason in `--json`. A step
+waiting for input, such as an SSH passphrase on `git fetch` or a prompt of
+`setup`, waits in the pane: open it with `g` `w` to answer.
 
 **Where the agent is.** A hand-off from the keyboard opens the agent's pane.
 One asked through the control channel (`linear-tui tui press "g h"`) starts

@@ -443,8 +443,9 @@ directory says ([configuration.md](configuration.md#agent)):
   first, then starts a hosted agent that makes the worktree, runs `setup`, and
   becomes the agent chosen in the settings (`agent.harness`), as
   [configuration.md](configuration.md#the-built-in-hand-off) describes. Nothing
-  opens on screen: `linear-tui agent list` shows the agent, and `g w` in
-  linear-tui opens its terminal.
+  opens on screen, and the worktree and `setup` run after the command
+  returns: `linear-tui agent list` shows whether the agent started or which
+  step failed, and `g w` in linear-tui opens its terminal.
 - **`command`**: with the command set as `handoff`, as before. The command
   starts the agent chosen in the settings (`agent.harness`, with its custom
   command and profile folder).
@@ -463,9 +464,10 @@ under, the home directory written as `~`: `ENG-42: handed off to Claude Code
 under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
 is named as its makers write it, a custom one by the first word of
 `harness_command`. With no agent chosen the recipe decides, and none is
-named. In linear-tui's own terminal a second line follows: `The agent runs in
-linear-tui's own terminal: linear-tui agent list shows it, and g w in
-linear-tui opens it.` `--json` prints `{ "issue": "ENG-42", "assigned": true,
+named. In linear-tui's own terminal a second line follows: ``The agent starts in
+linear-tui's own terminal. Its worktree and setup run after this command
+returns: `linear-tui agent list` shows whether the agent started or which
+step failed, and g w in linear-tui opens its terminal.`` `--json` prints `{ "issue": "ENG-42", "assigned": true,
 "from": "Todo", "to": "In Progress", "agent": "Claude Code", "profile":
 "~/.claude-acme", "terminal": "embedded" }`, where `from` and `to` are the
 same name when the state was kept, `agent` and `profile` are `null` when not
@@ -524,7 +526,9 @@ Every hosted agent, running or exited, by identifier:
 | ENG-7 | done (started by another version: stop and start it to show it) | codex | /work/eng-7 |
 ```
 
-The state is `working`, `waiting for you`, `idle`, `done`, or `unknown` for
+The state is `working`, `waiting for you`, `idle`, `done`, `launch failed
+(<step>)` for a hand-off whose launcher stopped before the agent started
+(`making the worktree`, `running setup`, `starting the agent`), or `unknown` for
 a running host that did not answer within 2 seconds or could not be asked
 (`agent stop` still reaches it). The command is shown on one line, cut to 60
 columns, as `agent start` prints it. A host started by a linear-tui
@@ -533,9 +537,10 @@ and start it again. An agent a hand-off started in linear-tui's own terminal run
 under linear-tui's launcher (`linear-tui agent launch <file> -- claude …`);
 the table shows the agent's own words after `--`. With none it prints `No
 hosted agents.` `--json` prints an array of `{ "identifier", "organization",
-"command", "agent", "cwd", "status", "title", "showable" }`, with `command`
+"command", "agent", "cwd", "status", "title", "showable", "launch_failed" }`, with `command`
 whole, one string per argument (the launcher's too), `agent` the name of the
-agent's program (`claude`),
+agent's program (`claude`), `launch_failed` `{ "step", "reason" }` for a
+failed launch (its `status` is `done`) and `null` otherwise,
 where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
 `showable` is whether this linear-tui can show it.
 

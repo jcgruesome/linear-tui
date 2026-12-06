@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::core::entity::WorktreePlan;
+use crate::core::entity::{LaunchFailure, WorktreePlan, is_identifier};
 
 /// The version of the launch file this build writes and reads.
 pub const VERSION: u32 = 1;
@@ -136,7 +136,7 @@ pub fn check(path: &Path, state_dir: &Path) -> Result<()> {
         .and_then(|name| name.strip_suffix(".json"))
         .and_then(|stem| stem.rsplit_once('-'))
         .is_some_and(|(identifier, millis)| {
-            crate::core::entity::is_identifier(identifier)
+            is_identifier(identifier)
                 && !millis.is_empty()
                 && millis.chars().all(|c| c.is_ascii_digit())
         });
@@ -166,6 +166,65 @@ pub fn check(path: &Path, state_dir: &Path) -> Result<()> {
         bail!("{shown} may be read or written by others (mode {mode:o}, not 600)");
     }
     Ok(())
+}
+
+/// Where the launcher of `identifier` records why it stopped:
+/// `<dir>/<ISSUE>.failed`, beside the launch files. Never a launch file's
+/// name, so [`check`] refuses it.
+pub fn failure_path(dir: &Path, identifier: &str) -> Result<PathBuf> {
+    if !is_identifier(identifier) {
+        bail!("{identifier:?} cannot name a launch failure");
+    }
+    Ok(dir.join(format!("{identifier}.failed")))
+}
+
+/// Record, owner-only, that the launcher of `identifier` stopped at a step
+/// before the agent started, for `agent list` and the issue's row to say.
+pub fn record_failure(dir: &Path, identifier: &str, failure: &LaunchFailure) -> Result<()> {
+    let path = failure_path(dir, identifier)?;
+    let json = serde_json::to_vec(failure).context("could not encode the launch failure")?;
+    crate::private_file::write(&path, &json)
+}
+
+/// What the launcher of `identifier` recorded, if it recorded a failure. A
+/// record that cannot be read or does not parse still says the launch
+/// failed, with why it could not be read.
+// Read and cleared by the hosts' list and start, which only a build with
+// the embedded terminal has.
+#[cfg(any(test, all(unix, feature = "agent-terminal")))]
+pub fn recorded_failure(dir: &Path, identifier: &str) -> Option<LaunchFailure> {
+    let path = failure_path(dir, identifier).ok()?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            return Some(LaunchFailure {
+                step: "an unknown step".into(),
+                reason: format!("{} could not be read: {error}", path.display()),
+            });
+        }
+    };
+    Some(
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| LaunchFailure {
+            step: "an unknown step".into(),
+            reason: format!("{} is not a launch failure: {error}", path.display()),
+        }),
+    )
+}
+
+/// Forget a recorded failure of `identifier`, as a new host for the issue
+/// starts. None recorded is fine.
+// Read and cleared by the hosts' list and start, which only a build with
+// the embedded terminal has.
+#[cfg(any(test, all(unix, feature = "agent-terminal")))]
+pub fn clear_failure(dir: &Path, identifier: &str) -> Result<()> {
+    let path = failure_path(dir, identifier)?;
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("could not delete {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Read the launch file at `path` and delete it, before anything else is
@@ -375,6 +434,32 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         refused(&path, &state, "mode 644");
         let _ = fs::remove_dir_all(&state);
+    }
+
+    /// A recorded failure reads back until it is cleared; none recorded
+    /// reads as none, and clearing none is fine.
+    #[test]
+    fn a_recorded_failure_reads_back_until_cleared() {
+        let dir = scratch("failure");
+        assert_eq!(recorded_failure(&dir, "ENG-42"), None);
+        let failure = LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        };
+        record_failure(&dir, "ENG-42", &failure).unwrap();
+        assert_eq!(recorded_failure(&dir, "ENG-42"), Some(failure));
+        clear_failure(&dir, "ENG-42").unwrap();
+        assert_eq!(recorded_failure(&dir, "ENG-42"), None);
+        clear_failure(&dir, "ENG-42").unwrap();
+        assert!(record_failure(&dir, "../x", &failure_of()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn failure_of() -> LaunchFailure {
+        LaunchFailure {
+            step: "s".into(),
+            reason: "r".into(),
+        }
     }
 
     /// A name that would put the file elsewhere is refused before anything

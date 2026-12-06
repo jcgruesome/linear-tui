@@ -54,6 +54,19 @@ pub struct Hosted {
     pub title: String,
     /// Whether this linear-tui can show it: same protocol and emulator.
     pub showable: bool,
+    /// Why linear-tui's launcher stopped before the agent started, for a
+    /// host whose launch failed; `None` for any other.
+    pub launch_failed: Option<LaunchFailure>,
+}
+
+/// A step of an embedded hand-off's launcher that failed before the agent
+/// started, as the launcher recorded it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchFailure {
+    /// The step, as the launcher words it: `running setup`.
+    pub step: String,
+    /// Why it failed.
+    pub reason: String,
 }
 
 impl Hosted {
@@ -89,7 +102,10 @@ impl Hosted {
             workspace: None,
             workspace_label: None,
             agent,
-            status: self.status,
+            status: match self.launch_failed {
+                Some(_) => AgentStatus::Failed,
+                None => self.status,
+            },
             cwd: Some(self.cwd.clone()),
             issue: Some(self.identifier.clone()),
             source: AgentSource::Host,
@@ -114,6 +130,9 @@ pub enum AgentStatus {
     Blocked,
     Idle,
     Done,
+    /// linear-tui's launcher stopped before the agent started (the
+    /// worktree, `setup`, or the agent itself failed).
+    Failed,
     #[serde(other)]
     Unknown,
 }
@@ -125,19 +144,21 @@ impl AgentStatus {
             Self::Blocked => "waiting for you",
             Self::Idle => "idle",
             Self::Done => "done",
+            Self::Failed => "launch failed",
             Self::Unknown => "unknown",
         }
     }
 
     /// Which of several agents on one issue to show: the one that needs you,
-    /// then the one at work.
+    /// then one whose launch failed, then the one at work.
     pub fn rank(self) -> u8 {
         match self {
             Self::Blocked => 0,
-            Self::Working => 1,
-            Self::Done => 2,
-            Self::Idle => 3,
-            Self::Unknown => 4,
+            Self::Failed => 1,
+            Self::Working => 2,
+            Self::Done => 3,
+            Self::Idle => 4,
+            Self::Unknown => 5,
         }
     }
 }
@@ -244,6 +265,7 @@ mod tests {
     fn an_agent_waiting_for_you_shows_before_one_at_work() {
         let order = [
             AgentStatus::Blocked,
+            AgentStatus::Failed,
             AgentStatus::Working,
             AgentStatus::Done,
             AgentStatus::Idle,
@@ -261,12 +283,20 @@ mod tests {
             AgentStatus::Blocked,
             AgentStatus::Idle,
             AgentStatus::Done,
+            AgentStatus::Failed,
             AgentStatus::Unknown,
         ]
         .map(AgentStatus::label);
         assert_eq!(
             labels,
-            ["working", "waiting for you", "idle", "done", "unknown"]
+            [
+                "working",
+                "waiting for you",
+                "idle",
+                "done",
+                "launch failed",
+                "unknown"
+            ]
         );
     }
 
@@ -280,7 +310,29 @@ mod tests {
             status: AgentStatus::Working,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
+    }
+
+    /// A host whose launcher failed is marked as a failed launch, not as an
+    /// agent that finished.
+    #[test]
+    fn a_host_whose_launch_failed_is_marked_so() {
+        let mut host = host_running(&[
+            "/x/linear-tui",
+            "agent",
+            "launch",
+            "/s/f.json",
+            "--",
+            "claude",
+        ]);
+        host.status = AgentStatus::Done;
+        assert_eq!(host.link().status, AgentStatus::Done);
+        host.launch_failed = Some(LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        });
+        assert_eq!(host.link().status, AgentStatus::Failed);
     }
 
     /// A host running linear-tui's launcher is named after the agent the

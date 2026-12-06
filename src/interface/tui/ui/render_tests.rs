@@ -738,6 +738,7 @@ fn an_issue_a_hosted_agent_works_on_carries_its_state() {
         status: crate::core::entity::AgentStatus::Working,
         title: String::new(),
         showable: true,
+        launch_failed: None,
     }]);
     let lines = render(&mut app, 120, 20);
     let row = |id: &str| lines.iter().find(|l| l.contains(id)).unwrap().clone();

@@ -60,7 +60,10 @@ pub struct HostedRows {
 /// ones still running mark their issue's row and count as working on it. One
 /// that has exited marks its row as done for as long as its host keeps its
 /// last screen, which `g w` shows; it does not count as working, so its issue
-/// can be handed off again.
+/// can be handed off again. One whose launch failed before the agent started
+/// (the worktree, `setup`, or the agent itself, in linear-tui's own
+/// terminal) marks its row as a failed launch, not as done, so it is not
+/// taken for an agent that finished; it counts as exited too.
 pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
     let hosted: Vec<Hosted> = hosted
         .iter()
@@ -73,7 +76,13 @@ pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows 
 
 /// Whether a link is a hosted agent still running.
 fn is_running_hosted(agent: &AgentLink) -> bool {
-    agent.source == AgentSource::Host && agent.status != AgentStatus::Done
+    agent.source == AgentSource::Host && !has_exited(agent.status)
+}
+
+/// Whether a status is that of an agent that has exited: it finished, or
+/// its launch failed before it started.
+fn has_exited(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Done | AgentStatus::Failed)
 }
 
 /// **See which agent works on an issue.**
@@ -296,7 +305,7 @@ fn issue_to_hand_off<'a>(
     let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
     let working: Vec<AgentLink> = agents
         .iter()
-        .filter(|a| !(a.source == AgentSource::Host && a.status == AgentStatus::Done))
+        .filter(|a| !(a.source == AgentSource::Host && has_exited(a.status)))
         .cloned()
         .collect();
     if agent_for(&working, &issue.identifier).is_some() {
@@ -557,7 +566,8 @@ pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
 /// **List hosted agents** (`linear-tui agent list`).
 ///
 /// Every agent the host runs, running or exited, in order of their
-/// identifiers.
+/// identifiers. One whose launch failed before the agent started says so,
+/// with the step that failed, apart from an agent that finished.
 pub fn list(hosted: &[Hosted]) -> Vec<&Hosted> {
     let mut all: Vec<&Hosted> = hosted.iter().collect();
     all.sort_by(|a, b| a.identifier.cmp(&b.identifier));
@@ -2146,6 +2156,7 @@ mod tests {
             status,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 
@@ -2315,6 +2326,31 @@ mod tests {
         assert_eq!(rows.links[0].status, AgentStatus::Done);
         assert_eq!(rows.links[0].issue.as_deref(), Some("ENG-42"));
         assert_eq!(rows.hosted.len(), 1);
+    }
+
+    /// A hosted agent whose launch failed marks its row as a failed launch,
+    /// not as done, and counts as exited: its issue can be handed off again.
+    #[test]
+    fn a_hosted_agent_whose_launch_failed_marks_its_row_so() {
+        let mut failed = hosted("ENG-42", AgentStatus::Done);
+        failed.launch_failed = Some(crate::core::entity::LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        });
+        let rows = hosted_rows(&[failed], Some("acme"));
+        assert_eq!(rows.links[0].status, AgentStatus::Failed);
+        assert!(
+            hand_off(
+                &store_with_eng_42(),
+                &rows.links,
+                &Notes::default(),
+                &eng_42(),
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
+            )
+            .is_ok()
+        );
     }
 
     /// A running hosted agent marks its row as any agent does.
