@@ -213,6 +213,7 @@ fn a_worktree_belongs_to_its_repository() {
 }
 
 /// This process runs, and one that has been reaped does not.
+#[cfg(unix)]
 #[test]
 fn a_process_runs_until_it_is_reaped() {
     assert!(is_running(std::process::id()));
@@ -225,9 +226,21 @@ fn a_process_runs_until_it_is_reaped() {
 /// An id no process can have does not run, however `kill` would read it:
 /// 0 is the caller's own process group, and an id past `i32::MAX` reads as
 /// -1, every process the caller may signal.
+#[cfg(unix)]
 #[test]
 fn an_id_no_process_can_have_does_not_run() {
     assert!(!is_running(0));
     assert!(!is_running(u32::MAX));
     assert!(!is_running(u32::try_from(i32::MAX).unwrap() + 1));
+}
+
+/// Off Unix nothing asks whether a process runs, so every instance reads as
+/// running: an instance is gone only once it closed, and pruning never
+/// takes a running instance's snapshot for a gone one.
+#[cfg(not(unix))]
+#[test]
+fn off_unix_every_instance_reads_as_running() {
+    assert!(is_running(std::process::id()));
+    assert!(is_running(0));
+    assert!(is_running(u32::MAX));
 }

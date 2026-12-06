@@ -79,7 +79,9 @@ pub fn workspace_of(cwd: &Path) -> PathBuf {
 /// snapshot's age says how much to trust it. Asked with signal 0, which
 /// starts no process, so a busy system cannot make a running instance read
 /// as gone. An id no process can have (0, or past `i32::MAX`, which `kill`
-/// would read as a process group or every process) does not run.
+/// would read as a process group or every process) does not run. Off Unix
+/// it is not asked, and every process reads as running, so an instance
+/// there is gone only once it closed.
 pub fn is_running(pid: u32) -> bool {
     #[cfg(unix)]
     {
