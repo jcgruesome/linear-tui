@@ -622,7 +622,9 @@ const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// with every other write of it held off: another task of this process
 /// waits its turn, and another process is kept out by an advisory lock on
 /// `<path>.lock` beside it (created owner-only, and never removed, so two
-/// processes always lock the same file).
+/// processes always lock the same file). The lock is never taken on
+/// config.toml itself: on Windows a lock is mandatory and would stop the
+/// file being read or replaced.
 ///
 /// A lock another process holds is waited for a short while
 /// ([`LOCK_PATIENCE`]), then the write fails, saying so: it never waits
@@ -638,7 +640,7 @@ pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
     }
-    let file = crate::private_file::open_append(&lock_path)
+    let file = crate::private_file::open_for_lock(&lock_path)
         .with_context(|| format!("Failed to open {}", lock_path.display()))?;
     let mut lock = fd_lock::RwLock::new(file);
     let deadline = std::time::Instant::now() + LOCK_PATIENCE;
@@ -1685,11 +1687,7 @@ mod tests {
         let (held, is_held) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
-            let file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&lock_path)
-                .unwrap();
+            let file = crate::private_file::open_for_lock(&lock_path).unwrap();
             let mut lock = fd_lock::RwLock::new(file);
             let _guard = lock.write().unwrap();
             held.send(()).unwrap();
