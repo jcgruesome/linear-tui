@@ -68,6 +68,10 @@ Credentials never appear here: `linear-tui auth` changes them. The screen
 reads the file again each time it opens, so an edit made by hand or with
 `linear-tui config set` shows.
 
+A change rewrites only that setting's line, and no comment is lost. Unsetting
+removes the line; a comment beside the value (`theme = "ocean"  # calm`) stays
+where the line was, as a comment line of its own.
+
 This directory's settings are filed under the path `config.toml` already
 spells for it, when it has an entry, and otherwise under the repository's path
 with your home directory written as `~`.

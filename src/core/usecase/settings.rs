@@ -116,6 +116,12 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
+/// Only the setting's own line of config.toml changes, and no comment is
+/// lost. Unsetting removes the line; a comment beside the value stays where
+/// the line was, as a comment line of its own, and the comments above it and
+/// everywhere else stay as written. A new value keeps the comment beside the
+/// old one.
+///
 /// The change carries the reading of the file it was judged against, so a
 /// file edited in the meantime is noticed when it is written.
 pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {

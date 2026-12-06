@@ -641,7 +641,8 @@ pub fn edit_file(path: &Path, changes: &[(&[&str], Option<toml_edit::Value>)]) -
 ///
 /// A removal never deletes a comment. The comment above a removed key moves
 /// to what follows it: the next key of its table, else the end of the
-/// table. A table the removal left empty is removed too, unless a comment
+/// table. So does the comment beside the removed value, as a comment line of
+/// its own at the key's indentation, so it reads where the line was. A table the removal left empty is removed too, unless a comment
 /// belongs to it: above or beside its header, or between its header and the
 /// next one (or the end of the file). That table keeps its empty header.
 pub fn edit(text: &str, path: &[String], value: Option<toml_edit::Value>) -> Result<String> {
@@ -700,9 +701,17 @@ fn remove_key(document: &mut toml_edit::DocumentMut, tables: &[String], name: &s
     };
     let above = match table.get(name) {
         None => return Ok(()),
-        Some(toml_edit::Item::Value(_)) => {
+        Some(toml_edit::Item::Value(value)) => {
             let key = table.key(name).context("a key without its name")?;
-            Some(raw_text(key.leaf_decor().prefix())?.to_string()).filter(|text| text.contains('#'))
+            let prefix = raw_text(key.leaf_decor().prefix())?;
+            // The comment beside the value becomes a line of its own, at
+            // the key's indentation: the prefix ends with it.
+            let beside = raw_text(value.decor().suffix())?.trim();
+            if beside.starts_with('#') {
+                Some(format!("{prefix}{beside}\n"))
+            } else {
+                Some(prefix.to_string()).filter(|text| text.contains('#'))
+            }
         }
         Some(_) => anyhow::bail!(
             "`{}` in config.toml is a table, not a value",
@@ -1332,13 +1341,21 @@ mod tests {
         assert_eq!(after.trim(), "");
     }
 
-    /// The lines of `text` that are a comment, trimmed and sorted, so two
-    /// texts can be compared for having lost or gained one.
+    /// The comments of `text`, trimmed and sorted, so two texts can be
+    /// compared for having lost or gained one: a line that is a comment, and
+    /// the comment beside a value (from a `#` after a space; the texts
+    /// compared hold no `#` inside a string).
     fn comment_lines(text: &str) -> Vec<&str> {
         let mut lines: Vec<&str> = text
             .lines()
             .map(str::trim)
-            .filter(|line| line.starts_with('#'))
+            .filter_map(|line| {
+                if line.starts_with('#') {
+                    Some(line)
+                } else {
+                    line.find(" #").map(|at| line[at..].trim())
+                }
+            })
             .collect();
         lines.sort_unstable();
         lines
@@ -1447,6 +1464,37 @@ mod tests {
         );
         let after = edit(&after, &path("~/b"), None).unwrap();
         assert_eq!(after, "[workspaces]\n# here\n# there\n");
+    }
+
+    /// The comment beside a removed value stays where the line was, as a
+    /// comment line of its own at the key's indentation; the comment above
+    /// the key stays above it.
+    #[test]
+    fn unsetting_a_key_keeps_the_comment_beside_it_as_its_own_line() {
+        let before = "[ui]\ntheme = \"light\"   # the look\nsidebar = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# the look\nsidebar = true\n");
+
+        // Above and beside at once, the last key of a table before the next.
+        let before = "[ui]\nsidebar = true\n# above\n  theme = \"light\" # beside\n\n[agent]\ncontrol = true\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(
+            after,
+            "[ui]\nsidebar = true\n# above\n  # beside\n\n[agent]\ncontrol = true\n"
+        );
+        assert_eq!(comment_lines(&after), comment_lines(before));
+
+        // The last key of the file, whose table then keeps its header.
+        let before = "[ui]\ntheme = \"light\" # beside\n";
+        let after = edit(before, &key("ui.theme"), None).unwrap();
+        assert_eq!(after, "[ui]\n# beside\n");
+        Config::parse(&after).unwrap();
+
+        // Written with dotted keys, beside a value of a dotted table.
+        let before = "[workspaces]\n\"~/a\".team = \"A\" # a's\n\"~/b\".team = \"B\"\n";
+        let path = vec!["workspaces".into(), "~/a".into(), "team".into()];
+        let after = edit(before, &path, None).unwrap();
+        assert_eq!(after, "[workspaces]\n# a's\n\"~/b\".team = \"B\"\n");
     }
 
     /// A directory is filed under the spelling the file already has for it,

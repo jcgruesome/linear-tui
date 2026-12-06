@@ -270,6 +270,21 @@ mod tests {
         );
     }
 
+    /// Unsetting a key keeps the comment beside its value, as a line of its
+    /// own where the key's line was (`usecase::settings::change`).
+    #[test]
+    fn unsetting_keeps_the_comment_beside_the_value() {
+        let path = scratch("unset-beside");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[ui]\ntheme = \"ocean\" # calm\nsidebar = true\n").unwrap();
+        let revision = read(&path).unwrap().revision;
+        write(&path, &change("ui.theme", None, revision)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[ui]\n# calm\nsidebar = true\n"
+        );
+    }
+
     /// Writes from two tasks of one process take turns: a write waits while
     /// another (here, `linear-tui auth`'s kind) holds config.toml, so the
     /// two never interleave their read, check, and write.
