@@ -2826,14 +2826,17 @@ mod tests {
 
         /// While the person reads back, the agent's output does not move the
         /// view: it stays where it was put, and the count in the title grows.
+        /// The stub prints one line for each step file the test makes, so
+        /// every line is waited for, not timed.
         #[tokio::test]
         async fn reading_back_stays_put_while_the_agent_prints() {
-            let (_running, mut runtime, mut terminal) = shown(
+            let (running, mut runtime, mut terminal) = shown(
                 "rt-sb-b",
-                "seq 1 200; while :; do echo tick; sleep 0.1; done",
+                "seq 1 200; n=0; while :; do if [ -e step$n ]; then echo tick$n; \
+                 n=$((n+1)); else sleep 0.01; fi; done",
             )
             .await;
-            open(&mut runtime, &mut terminal, "tick").await;
+            open(&mut runtime, &mut terminal, "200").await;
             page(&mut runtime, true);
             until(&mut runtime, &mut terminal, "a page back", |runtime, _| {
                 back(runtime) > 0
@@ -2841,15 +2844,21 @@ mod tests {
             .await;
             let read = pane_text(&runtime);
             let first = back(&runtime);
-            let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(1) {
-                runtime.send_queued(Instant::now());
-                runtime.settle(false, Instant::now());
-                runtime.draw(&mut terminal).unwrap();
-                assert_eq!(pane_text(&runtime), read, "the view moved");
-                tokio::time::sleep(ms(5)).await;
+            for step in 0..5 {
+                std::fs::write(running.scratch.join(format!("step{step}")), b"").unwrap();
+                let lines = first + step + 1;
+                until(
+                    &mut runtime,
+                    &mut terminal,
+                    "the next line",
+                    |runtime, text| {
+                        assert_eq!(pane_text(runtime), read, "the view moved");
+                        back(runtime) == lines
+                            && title_row(text).contains(&format!("{lines} lines back"))
+                    },
+                )
+                .await;
             }
-            assert!(back(&runtime) > first, "{} then {}", first, back(&runtime));
         }
 
         /// A key typed after reading back shows the bottom again.
