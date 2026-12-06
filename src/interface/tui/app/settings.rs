@@ -42,7 +42,8 @@ impl App {
         self.nav.screen = self.nav.settings_return;
     }
 
-    /// The sections down the left: this directory's only once it is known.
+    /// The sections down the left: this directory's only once it is known,
+    /// the teams' repositories only when there is a team.
     pub fn settings_sections(&self) -> Vec<setting::Section> {
         let mut sections = vec![
             setting::Section::General,
@@ -52,7 +53,26 @@ impl App {
         if self.settings_directory.is_some() {
             sections.push(setting::Section::Directory);
         }
+        if !self.settings_teams().is_empty() {
+            sections.push(setting::Section::Teams);
+        }
         sections
+    }
+
+    /// The teams the Repositories section has a row for: each team the app
+    /// holds and each team config.toml has an entry for, once each, by key.
+    fn settings_teams(&self) -> Vec<&str> {
+        let held = self.store.teams.iter().map(|team| team.key.as_str());
+        let filed = self
+            .settings
+            .values
+            .keys()
+            .filter_map(|key| match key.0.as_slice() {
+                [first, team, _] if first == "teams" => Some(team.as_str()),
+                _ => None,
+            });
+        let teams: std::collections::BTreeSet<&str> = held.chain(filed).collect();
+        teams.into_iter().collect()
     }
 
     /// The section the cursor is in.
@@ -65,7 +85,8 @@ impl App {
     /// The rows of the section the cursor is in, as the use case lists them.
     pub fn settings_rows(&self) -> Vec<Row> {
         let section = self.settings_section();
-        settings_usecase::list(&self.settings, self.settings_directory.as_deref())
+        let teams = self.settings_teams();
+        settings_usecase::list(&self.settings, self.settings_directory.as_deref(), &teams)
             .into_iter()
             .filter(|row| row.definition.section == section)
             .collect()
@@ -94,8 +115,8 @@ impl App {
     }
 
     /// Enter on a row: a switch is flipped, a choice offers its choices on
-    /// the current one, and text or a number opens a field holding the
-    /// current value.
+    /// the current one, and text, a number, or a list opens a field holding
+    /// the current value (a list's paths separated by commas).
     pub fn change_setting_under_cursor(&mut self) {
         let Some(row) = self.setting_under_cursor() else {
             return;
@@ -117,7 +138,7 @@ impl App {
                     .unwrap_or(0);
                 self.show_popup(Popup::SettingChoice(row.key), index);
             }
-            Kind::Text | Kind::Words | Kind::Number { .. } | Kind::KeyPress => {
+            Kind::Text | Kind::Words | Kind::Number { .. } | Kind::KeyPress | Kind::Paths => {
                 let current = row.value.map(|value| value.to_string());
                 self.view.setting = Input::with(current.as_deref().unwrap_or_default());
                 self.view.setting_key = Some(row.key);

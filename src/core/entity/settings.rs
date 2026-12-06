@@ -85,6 +85,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// A key a person presses, spelled as `PaneKey::leave_key` reads it.
     KeyPress,
+    /// A list of full paths (or paths from `~/`), typed separated by commas.
+    Paths,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,7 @@ pub enum Value {
     Text(String),
     Number(i64),
     Switch(bool),
+    List(Vec<String>),
 }
 
 impl fmt::Display for Value {
@@ -101,6 +104,7 @@ impl fmt::Display for Value {
             Self::Number(number) => write!(f, "{number}"),
             Self::Switch(true) => f.write_str("on"),
             Self::Switch(false) => f.write_str("off"),
+            Self::List(items) => f.write_str(&items.join(", ")),
         }
     }
 }
@@ -111,12 +115,14 @@ pub enum Section {
     Appearance,
     Agents,
     Directory,
+    /// Each team's own settings, one row per team: its repositories.
+    Teams,
 }
 
 /// One setting linear-tui understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Definition {
-    /// "*" stands for a directory's path.
+    /// "*" stands for a directory's path, or under `teams` for a team's key.
     pub path: &'static [&'static str],
     pub kind: Kind,
     /// As typed; `None` means "not set".
@@ -289,7 +295,31 @@ pub const DEFINITIONS: &[Definition] = &[
         label: "Profile folder",
         help: "The folder the agent keeps its account in for this directory. It needs the agent to be set.",
     },
+    Definition {
+        path: &["teams", "*", "repositories"],
+        kind: Kind::Paths,
+        default: None,
+        section: Section::Teams,
+        label: "Repositories",
+        help: "The repositories this team's issues are worked in. The first is used, unless linear-tui runs in another of them. Full paths or from ~/, separated by commas.",
+    },
 ];
+
+/// Whether `path` is written in full, or from the home directory (`~/`),
+/// as every path a setting holds must be: a relative path would depend on
+/// where linear-tui happens to run.
+pub fn is_full_path(path: &str) -> bool {
+    path.starts_with("~/") || path.starts_with('/') || std::path::Path::new(path).is_absolute()
+}
+
+/// Whether `key` is spelled as Linear spells a team's key: upper-case
+/// letters and digits, as in `ENG`.
+pub fn is_team_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
 
 /// The definition of the setting `key` names, if linear-tui has one. A
 /// directory's settings are defined for any path.
@@ -370,7 +400,7 @@ mod tests {
             };
             let name = definition.path.join(".");
             match definition.kind {
-                Kind::Text | Kind::Words => {}
+                Kind::Text | Kind::Words | Kind::Paths => {}
                 Kind::Number { min, max } => {
                     let number: i64 = default.parse().unwrap_or_else(|_| panic!("{name}"));
                     assert!((min..=max).contains(&number), "{name}");

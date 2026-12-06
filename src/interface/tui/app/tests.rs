@@ -2257,6 +2257,53 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
     );
 }
 
+/// The Repositories section lists each team the app holds and each team
+/// config.toml has an entry for, once each, by key; a row's field opens
+/// holding its list, separated by commas.
+#[test]
+fn the_repositories_section_lists_the_teams_held_and_those_in_the_file() {
+    let web = settings_with(
+        "teams.WEB.repositories",
+        Value::List(vec!["~/dev/acme-app".into(), "/srv/x".into()]),
+        3,
+    );
+    let mut app = settings_app(web);
+    app.store.teams = vec![team("t1", "WEB"), team("t2", "ENG")];
+    assert_eq!(
+        app.settings_sections().last(),
+        Some(&crate::core::entity::Section::Teams)
+    );
+    let last = app.settings_sections().len() - 1;
+    let mut app = {
+        press(&mut app, &chars("gs"));
+        press(&mut app, &vec![KeyCode::Tab; last]);
+        app.outbox.requests.clear();
+        let read = app.settings.clone();
+        app.handle_message(Message::SettingsRead(read));
+        app
+    };
+    let keys: Vec<String> = app
+        .settings_rows()
+        .iter()
+        .map(|r| r.key.to_string())
+        .collect();
+    assert_eq!(keys, ["teams.ENG.repositories", "teams.WEB.repositories"]);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Enter]);
+    assert_eq!(app.view.input_mode, InputMode::Setting);
+    assert_eq!(app.view.setting.value, "~/dev/acme-app, /srv/x");
+}
+
+/// With no team held and none in the file, there is no Repositories section.
+#[test]
+fn the_repositories_section_is_hidden_with_no_team() {
+    let mut app = settings_app(Settings::default());
+    app.store.teams.clear();
+    assert!(
+        !app.settings_sections()
+            .contains(&crate::core::entity::Section::Teams)
+    );
+}
+
 #[test]
 fn a_snapshot_on_settings_records_the_screen_it_was_opened_from() {
     let mut app = settings_app(Settings::default());

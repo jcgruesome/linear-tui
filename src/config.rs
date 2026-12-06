@@ -1,5 +1,5 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
-use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, plain_words};
+use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, is_full_path, is_team_key, plain_words};
 use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -20,6 +20,9 @@ pub struct Config {
     /// Settings for one directory, keyed by its path (`~` allowed).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, WorkspaceConfig>,
+    /// Settings for one team, keyed by its key (`ENG`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub teams: BTreeMap<String, TeamConfig>,
     /// What was wrong with the file as loaded — unknown keys, values out of
     /// range — for the app to surface. Never written back.
     #[serde(skip)]
@@ -29,7 +32,7 @@ pub struct Config {
 /// The keys each table of `config.toml` understands. A key outside these is
 /// almost always a typo, which serde would otherwise ignore without a word.
 const KNOWN_KEYS: &[(&str, &[&str])] = &[
-    ("", &["auth", "ui", "agent", "workspaces"]),
+    ("", &["auth", "ui", "agent", "workspaces", "teams"]),
     (
         "agent",
         &[
@@ -73,6 +76,18 @@ const WORKSPACE_KEYS: &[&str] = &[
     "harness",
     "harness_profile",
 ];
+
+/// The keys a `[teams.<KEY>]` table understands.
+const TEAM_KEYS: &[&str] = &["repositories"];
+
+/// One team's settings: where its issues are worked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TeamConfig {
+    /// The repositories the team's issues are worked in, each a full path
+    /// or from `~/`. The first is used unless linear-tui runs in another.
+    #[serde(default)]
+    pub repositories: Vec<String>,
+}
 
 /// How linear-tui opens in one directory. An entry here wins over the view
 /// remembered for the directory.
@@ -238,6 +253,13 @@ fn unknown_keys(table: &toml::Table) -> Vec<String> {
             unknown.push(format!(
                 "unknown key `workspaces.\"{path}\".{key}` is ignored"
             ));
+        }
+    }
+    let teams = table.get("teams").and_then(toml::Value::as_table);
+    for (team, entry) in teams.into_iter().flatten() {
+        let keys = entry.as_table().into_iter().flat_map(|t| t.keys());
+        for key in keys.filter(|k| !TEAM_KEYS.contains(&k.as_str())) {
+            unknown.push(format!("unknown key `teams.{team}.{key}` is ignored"));
         }
     }
     unknown
@@ -419,6 +441,7 @@ impl Config {
         })?;
         config.validate();
         config.check_harness()?;
+        config.check_teams(&table)?;
         for warning in &config.warnings {
             tracing::warn!(%warning, "config.toml");
         }
@@ -470,6 +493,36 @@ impl Config {
             anyhow::bail!(
                 "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -"
             );
+        }
+        Ok(())
+    }
+
+    /// Refuse a team key that is not upper-case letters and digits, an empty
+    /// list of repositories, and a repository that is neither a full path
+    /// nor from `~/`, naming the key. `table` is the file as read, so a list
+    /// written empty is told from one not written at all.
+    fn check_teams(&self, table: &toml::Table) -> Result<()> {
+        for (team, entry) in &self.teams {
+            let key = format!("teams.{team}.repositories");
+            if !is_team_key(team) {
+                anyhow::bail!(
+                    "{key} in config.toml: a team key is upper-case letters and digits, as in ENG"
+                );
+            }
+            let written = table
+                .get("teams")
+                .and_then(|teams| teams.get(team))
+                .and_then(|entry| entry.get("repositories"))
+                .is_some();
+            if written && entry.repositories.is_empty() {
+                anyhow::bail!("{key} in config.toml is empty: unset it instead");
+            }
+            if let Some(path) = entry.repositories.iter().find(|p| !is_full_path(p)) {
+                anyhow::bail!(
+                    "{key} in config.toml: each path must be a full path or start with ~/, \
+                     not {path}"
+                );
+            }
         }
         Ok(())
     }
@@ -1361,6 +1414,70 @@ mod tests {
         assert_eq!(Config::default().show_command(r, r), None);
     }
 
+    /// A team's repositories are read as written, in order.
+    #[test]
+    fn a_teams_repositories_are_read() {
+        let config = Config::parse(
+            "[teams.ENG]\nrepositories = [\"~/dev/acme-app\", \"~/dev/acme-infra\"]\n",
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert_eq!(
+            config.teams["ENG"].repositories,
+            ["~/dev/acme-app", "~/dev/acme-infra"]
+        );
+    }
+
+    /// An empty list of repositories fails the load, naming the key.
+    #[test]
+    fn an_empty_repository_list_fails_the_load() {
+        let error = Config::parse("[teams.ENG]\nrepositories = []\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("teams.ENG.repositories"), "{text}");
+        assert!(text.contains("is empty"), "{text}");
+    }
+
+    /// A relative repository fails the load, naming the key.
+    #[test]
+    fn a_relative_repository_fails_the_load() {
+        let error = Config::parse("[teams.ENG]\nrepositories = [\"dev/acme-app\"]\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("teams.ENG.repositories"), "{text}");
+        assert!(
+            text.contains("must be a full path or start with ~/"),
+            "{text}"
+        );
+    }
+
+    /// A team key that is not upper-case letters and digits fails the load.
+    #[test]
+    fn a_lower_case_team_key_fails_the_load() {
+        let error =
+            Config::parse("[teams.eng]\nrepositories = [\"~/dev/acme-app\"]\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("teams.eng.repositories"), "{text}");
+        assert!(text.contains("upper-case letters and digits"), "{text}");
+    }
+
+    /// A key under a team that linear-tui does not know warns, as any
+    /// unknown key does.
+    #[test]
+    fn an_unknown_key_under_a_team_warns() {
+        let config =
+            Config::parse("[teams.ENG]\nrepositories = [\"~/a\"]\nrepos = [\"~/b\"]\n").unwrap();
+        assert_eq!(
+            config.warnings,
+            ["unknown key `teams.ENG.repos` is ignored"]
+        );
+    }
+
+    /// The `[teams]` table is known: it raises no warning.
+    #[test]
+    fn the_teams_table_is_known() {
+        let config = Config::parse("[teams.ENG]\nrepositories = [\"~/dev/acme-app\"]\n").unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+
     #[test]
     fn a_valid_file_has_no_warnings() {
         let config = Config::parse("[ui]\ntheme = \"light\"\nitems_per_page = 100\n").unwrap();
@@ -1394,6 +1511,12 @@ mod tests {
         config.agent.harness_command = Some("my-agent --flag".into());
         config.agent.harness_profile = Some("~/profiles/agent".into());
         config.agent.leave_key = "alt+x".into();
+        config.teams.insert(
+            "ENG".into(),
+            TeamConfig {
+                repositories: vec!["~/dev/acme-app".into()],
+            },
+        );
         let written = toml::to_string(&config).unwrap();
         assert!(Config::parse(&written).unwrap().warnings.is_empty());
         let table: toml::Table = toml::from_str(&written).unwrap();
@@ -1412,6 +1535,8 @@ mod tests {
         }
         let entry = table["workspaces"]["~/dev/app"].as_table().unwrap();
         assert_eq!(entry.len(), WORKSPACE_KEYS.len(), "{entry:?}");
+        let team = table["teams"]["ENG"].as_table().unwrap();
+        assert_eq!(team.len(), TEAM_KEYS.len(), "{team:?}");
     }
 
     #[test]
@@ -1451,7 +1576,8 @@ mod tests {
         let workspace = WORKSPACE_KEYS
             .iter()
             .map(|key| vec!["workspaces", "~/dev/app", *key]);
-        for path in known.chain(workspace) {
+        let team = TEAM_KEYS.iter().map(|key| vec!["teams", "ENG", *key]);
+        for path in known.chain(workspace).chain(team) {
             let key = Key(path.iter().map(|segment| segment.to_string()).collect());
             assert!(definition(&key).is_some(), "{key} has no setting");
         }
@@ -1939,11 +2065,13 @@ mod tests {
                 .path
                 .iter()
                 .map(|segment| match *segment {
+                    "*" if definition.path[0] == "teams" => "ENG".to_string(),
                     "*" => "~/dev/app".to_string(),
                     segment => segment.to_string(),
                 })
                 .collect();
             let value: toml_edit::Value = match definition.kind {
+                Kind::Paths => toml_edit::Value::Array(["~/dev/app"].into_iter().collect()),
                 Kind::Text | Kind::Words => "some text".into(),
                 Kind::Number { min, .. } => min.into(),
                 Kind::Switch => false.into(),

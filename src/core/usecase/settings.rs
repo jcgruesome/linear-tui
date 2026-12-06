@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
-    DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition, plain_words,
+    DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition,
+    is_full_path, is_team_key, plain_words,
 };
 
 /// What the settings use cases ask of the disk.
@@ -47,34 +48,38 @@ pub struct Row {
 /// General, Appearance, Agents. A setting the file sets shows that value,
 /// from the file; one it does not set shows its default, or no value when
 /// it has none. With a directory, that directory's six settings follow,
-/// keyed by its path; without one they are left out. Credentials (`auth`)
-/// are never listed, even when the file holds some.
-pub fn list(settings: &Settings, directory: Option<&str>) -> Vec<Row> {
+/// keyed by its path; without one they are left out. With teams, each
+/// team's repositories follow the directory's rows, keyed by the team's key,
+/// in the order the teams are given; without teams no team's row is listed.
+/// Credentials (`auth`) are never listed, even when the file holds some.
+pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec<Row> {
     DEFINITIONS
         .iter()
-        .filter_map(|definition| {
-            let key = if definition.section == Section::Directory {
-                let directory = directory?;
-                Key(definition
+        .flat_map(|definition| {
+            let places: Vec<&str> = match definition.section {
+                Section::Directory => directory.into_iter().collect(),
+                Section::Teams => teams.to_vec(),
+                _ => vec![""],
+            };
+            places.into_iter().map(move |place| {
+                let key = Key(definition
                     .path
                     .iter()
                     .map(|segment| match *segment {
-                        "*" => directory.to_string(),
+                        "*" => place.to_string(),
                         segment => segment.to_string(),
                     })
-                    .collect())
-            } else {
-                Key(definition.path.iter().map(|s| s.to_string()).collect())
-            };
-            let (value, origin) = match settings.values.get(&key) {
-                Some(value) => (Some(value.clone()), Origin::File),
-                None => (default_value(definition), Origin::Default),
-            };
-            Some(Row {
-                key,
-                definition,
-                value,
-                origin,
+                    .collect());
+                let (value, origin) = match settings.values.get(&key) {
+                    Some(value) => (Some(value.clone()), Origin::File),
+                    None => (default_value(definition), Origin::Default),
+                };
+                Row {
+                    key,
+                    definition,
+                    value,
+                    origin,
+                }
             })
         })
         .collect()
@@ -89,6 +94,7 @@ fn default_value(definition: &Definition) -> Option<Value> {
         Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => {
             Value::Text(default.to_string())
         }
+        Kind::Paths => Value::List(default.split(',').map(|p| p.trim().to_string()).collect()),
         Kind::Number { .. } => Value::Number(
             default
                 .parse()
@@ -116,7 +122,13 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// `on`, `off`, `true`, or `false`. A choice must be one of its choices, in
 /// lower case, and the refusal lists them. A key takes a key with Ctrl or Alt,
 /// or a function key, and is kept in one spelling (`Ctrl+]` is kept as
-/// `ctrl+]`); a value that does not read as one is refused. No value unsets the setting,
+/// `ctrl+]`); a value that does not read as one is refused. A list of paths
+/// (a team's repositories) is typed separated by commas: it is split on
+/// them, each path trimmed, and kept in the order typed. A list with
+/// nothing in it is refused (unset it instead), and so is an empty path
+/// between two commas, or a path that is neither full nor from `~/`. A
+/// team's key (the `ENG` of `teams.ENG.repositories`) is upper-case letters
+/// and digits, as Linear's are; any other is refused, naming the key. No value unsets the setting,
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
@@ -145,6 +157,12 @@ pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Cha
         return Err(no_such());
     }
     let definition = definition(&parsed).ok_or_else(no_such)?;
+    if definition.section == Section::Teams && !is_team_key(&parsed.0[1]) {
+        return Err(Refusal::BadValue {
+            key: parsed.to_string(),
+            reason: "a team key is upper-case letters and digits, as in ENG".to_string(),
+        });
+    }
     let value = value
         .map(|text| {
             parse_value(definition.kind, text).map_err(|reason| Refusal::BadValue {
@@ -185,6 +203,19 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         Kind::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_string())),
         Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
         Kind::KeyPress => PaneKey::leave_key(text).map(|key| Value::Text(key.spelling())),
+        Kind::Paths => {
+            let paths: Vec<&str> = text.split(',').map(str::trim).collect();
+            if paths.iter().all(|path| path.is_empty()) {
+                return Err("is empty: unset it instead".to_string());
+            }
+            if paths.iter().any(|path| path.is_empty()) {
+                return Err("has an empty path between two commas".to_string());
+            }
+            if !paths.iter().all(|path| is_full_path(path)) {
+                return Err("each path must be a full path or start with ~/".to_string());
+            }
+            Ok(Value::List(paths.into_iter().map(str::to_string).collect()))
+        }
     }
 }
 
@@ -273,11 +304,11 @@ mod tests {
     /// Every setting is listed in the order the screen shows them.
     #[test]
     fn every_setting_is_listed_in_screen_order() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         let paths: Vec<_> = rows.iter().map(|r| r.key.to_string()).collect();
         let wanted: Vec<_> = DEFINITIONS
             .iter()
-            .filter(|d| d.section != Section::Directory)
+            .filter(|d| !matches!(d.section, Section::Directory | Section::Teams))
             .map(|d| d.path.join("."))
             .collect();
         assert_eq!(paths, wanted);
@@ -290,7 +321,7 @@ mod tests {
     #[test]
     fn a_setting_the_file_sets_shows_its_value_from_the_file() {
         let settings = file_with(&[("ui.theme", Value::Text("ocean".into()))]);
-        let rows = list(&settings, None);
+        let rows = list(&settings, None, &[]);
         let row = rows.iter().find(|r| r.key == key("ui.theme")).unwrap();
         assert_eq!(row.value, Some(Value::Text("ocean".into())));
         assert_eq!(row.origin, Origin::File);
@@ -300,7 +331,7 @@ mod tests {
     /// it has none.
     #[test]
     fn a_setting_the_file_leaves_out_shows_its_default() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         let width = rows
             .iter()
             .find(|r| r.key == key("ui.sidebar_width"))
@@ -321,8 +352,8 @@ mod tests {
     #[test]
     fn a_directorys_settings_follow_when_one_is_given() {
         let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
-        let rows = list(&settings, Some("/r"));
-        let general = list(&settings, None).len();
+        let rows = list(&settings, Some("/r"), &[]);
+        let general = list(&settings, None, &[]).len();
         assert_eq!(rows.len(), general + 6);
         let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
         assert_eq!(
@@ -344,7 +375,7 @@ mod tests {
     /// Without a directory, the directory settings are left out.
     #[test]
     fn without_a_directory_its_settings_are_left_out() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         assert!(
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
@@ -356,9 +387,12 @@ mod tests {
     #[test]
     fn credentials_are_never_listed() {
         let settings = file_with(&[("auth.api_key", Value::Text("secret".into()))]);
-        let rows = list(&settings, Some("/r"));
+        let rows = list(&settings, Some("/r"), &[]);
         assert!(rows.iter().all(|r| r.key.0[0] != "auth"));
-        assert_eq!(rows.len(), list(&Settings::default(), Some("/r")).len());
+        assert_eq!(
+            rows.len(),
+            list(&Settings::default(), Some("/r"), &[]).len()
+        );
     }
 
     /// A custom command may hold only plain words: a quote is refused, and the
@@ -623,6 +657,100 @@ mod tests {
         assert_eq!(named_entry(&entries(), Path::new("/r")), Some("~/r"));
         assert_eq!(named_entry(&entries(), Path::new("/r/web/src")), None);
         assert_eq!(named_entry(&entries(), Path::new("/r/docs")), None);
+    }
+
+    /// A list of repositories is split on commas, each path trimmed, and
+    /// kept in the order typed.
+    #[test]
+    fn repositories_are_kept_in_order_and_trimmed() {
+        let change = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some(" ~/dev/acme-app , /srv/acme-infra"),
+        )
+        .unwrap();
+        assert_eq!(
+            change.value,
+            Some(Value::List(vec![
+                "~/dev/acme-app".into(),
+                "/srv/acme-infra".into()
+            ]))
+        );
+    }
+
+    /// A repository that is neither a full path nor from `~/` is refused.
+    #[test]
+    fn a_relative_repository_is_refused() {
+        let refusal = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some("~/dev/acme-app, dev/acme-infra"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "teams.ENG.repositories: each path must be a full path or start with ~/"
+        );
+    }
+
+    /// A list with nothing in it is refused: unset it instead.
+    #[test]
+    fn an_empty_repository_list_is_refused() {
+        let refusal =
+            change(&Settings::default(), "teams.ENG.repositories", Some(" , ")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "teams.ENG.repositories: is empty: unset it instead"
+        );
+        let refusal = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some("~/a,,~/b"),
+        )
+        .unwrap_err();
+        assert!(refusal.to_string().contains("an empty path"), "{refusal}");
+    }
+
+    /// A team key is upper-case letters and digits, as Linear's are: any
+    /// other is refused, naming the key.
+    #[test]
+    fn a_team_key_in_lower_case_is_refused() {
+        let refusal = change(
+            &Settings::default(),
+            "teams.eng.repositories",
+            Some("~/dev/acme-app"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::BadValue {
+                key: "teams.eng.repositories".into(),
+                reason: "a team key is upper-case letters and digits, as in ENG".into(),
+            }
+        );
+    }
+
+    /// With teams, each team's repositories follow the directory's rows, in
+    /// the order the teams are given.
+    #[test]
+    fn each_teams_repositories_follow_when_teams_are_given() {
+        let rows = list(&Settings::default(), None, &["ENG", "WEB"]);
+        let general = list(&Settings::default(), None, &[]).len();
+        assert_eq!(rows.len(), general + 2);
+        let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
+        assert_eq!(keys, ["teams.ENG.repositories", "teams.WEB.repositories"]);
+        for row in &rows[general..] {
+            assert_eq!(row.origin, Origin::Default);
+            assert_eq!(row.value, None);
+            assert_eq!(row.definition.section, Section::Teams);
+        }
+    }
+
+    /// Without teams, no team's row is listed.
+    #[test]
+    fn without_teams_no_team_row_is_listed() {
+        let rows = list(&Settings::default(), Some("/r"), &[]);
+        assert!(rows.iter().all(|r| r.definition.section != Section::Teams));
     }
 
     /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.
