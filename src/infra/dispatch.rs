@@ -114,17 +114,30 @@ async fn run_request(
         Request::Agent(agent::Request::OpenPane { .. } | agent::Request::ClosePane) => {
             bail!("the pane is the runtime's to open and close")
         }
-        Request::Settings(settings::Request::Read) => {
-            Ok(match crate::infra::settings::read(config) {
-                Ok(settings) => Message::SettingsRead(settings),
-                Err(e) => Message::SettingsRefused(format!("{e:#}")),
-            })
-        }
-        Request::Settings(settings::Request::Write(change)) => {
-            Ok(match crate::infra::settings::write(config, change) {
-                Ok(settings) => Message::SettingsChanged(settings),
-                Err(e) => Message::SettingsRefused(format!("{e:#}")),
-            })
+        Request::Settings(request) => Ok(settings_off_thread(config, request.clone()).await),
+    }
+}
+
+/// Read or write config.toml on a thread for blocking work, not on the
+/// async runtime's: a write may wait up to two seconds for another
+/// process's lock, and must not hold up the runtime meanwhile. Any failure,
+/// a panic of that work among them, answers [`Message::SettingsRefused`].
+async fn settings_off_thread(config: &Path, request: settings::Request) -> Message {
+    let config = config.to_path_buf();
+    let work = tokio::task::spawn_blocking(move || match request {
+        settings::Request::Read => match crate::infra::settings::read(&config) {
+            Ok(settings) => Message::SettingsRead(settings),
+            Err(e) => Message::SettingsRefused(format!("{e:#}")),
+        },
+        settings::Request::Write(change) => match crate::infra::settings::write(&config, &change) {
+            Ok(settings) => Message::SettingsChanged(settings),
+            Err(e) => Message::SettingsRefused(format!("{e:#}")),
+        },
+    });
+    match work.await {
+        Ok(message) => message,
+        Err(e) => {
+            Message::SettingsRefused(format!("The settings could not be read or written: {e}"))
         }
     }
 }
@@ -430,6 +443,44 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// A settings write waiting for config.toml's lock does not hold up the
+    /// runtime's other work: it waits off the async threads. The runtime
+    /// here has one thread, so a write waiting on it would stop the timer.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_settings_write_waiting_for_the_lock_leaves_the_runtime_free() {
+        let path = config_file("off-thread", "[ui]\ntheme = \"ocean\"\n");
+        let before = crate::infra::settings::read(&path).unwrap();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                crate::config::while_writing(&path, || {
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        is_held.recv().unwrap();
+        let change = settings::Change {
+            key: Key::parse("ui.theme").unwrap(),
+            value: Some(Value::Text("light".into())),
+            revision: before.revision,
+        };
+        let request = Request::Settings(settings::Request::Write(change));
+        let write = tokio::spawn({
+            let path = path.clone();
+            async move { execute_request(&no_client(), request, 50, &path).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!write.is_finished(), "the write did not wait for the lock");
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(matches!(write.await.unwrap(), Message::SettingsChanged(_)));
     }
 
     #[tokio::test]
