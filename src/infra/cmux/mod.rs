@@ -87,9 +87,10 @@ pub async fn start(launch: &Launch) -> Result<Option<String>> {
 /// Once `new-workspace` succeeded the hand-off has started, and nothing
 /// after it fails it. When linear-tui's terminal is in the first tree, the
 /// tree is read up to `looks` times, `every` apart, until a new workspace
-/// shows; its one terminal is returned. Otherwise (not in cmux, nothing
-/// new shown, not exactly one new workspace with one terminal) `None` is
-/// returned, and why is logged.
+/// named after the issue shows; its one terminal is returned. A new
+/// workspace of any other name is never the hand-off's. Otherwise (not in
+/// cmux, none shown, several, or one without exactly one terminal) `None`
+/// is returned, and why is logged.
 #[cfg(unix)]
 pub fn start_with(
     launch: &Launch,
@@ -172,7 +173,15 @@ pub fn start_with(
                 return Ok(None);
             }
         };
-        match now.new_workspaces(&before).as_slice() {
+        // Only a new workspace named after the issue (`--name`) is the
+        // hand-off's: one the user or another linear-tui opened meanwhile
+        // never is.
+        let named: Vec<&str> = now
+            .new_workspaces(&before)
+            .into_iter()
+            .filter(|workspace| now.title_of(workspace) == Some(launch.identifier.as_str()))
+            .collect();
+        match named.as_slice() {
             [] => continue,
             [one] => {
                 return Ok(match now.terminals_of(one).as_slice() {
@@ -188,7 +197,10 @@ pub fn start_with(
                 });
             }
             several => {
-                tracing::warn!(?several, "several new workspaces showed: none is docked");
+                tracing::warn!(
+                    ?several,
+                    "several new workspaces are named after the issue: none is docked"
+                );
                 return Ok(None);
             }
         }
@@ -633,6 +645,71 @@ mod tests {
             3,
         );
         assert_eq!(found.unwrap().as_deref(), Some("surface:9"));
+    }
+
+    /// A workspace opened meanwhile under another name is never taken for
+    /// the hand-off's: only the one named after the issue is docked.
+    #[test]
+    fn a_new_workspace_of_another_name_is_not_the_hand_offs() {
+        let lab = Lab::new("cmux-other-name");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        let both = WITH_THE_NEW_WORKSPACE.replace(
+            r#"{"ref":"workspace:9""#,
+            r#"{"ref":"workspace:8","title":"scratch","panes":[{"ref":"pane:8","surfaces":[{"ref":"surface:8","type":"terminal","tty":"/dev/ttys008"}]}]},{"ref":"workspace:9""#,
+        );
+        lab.tree_after(2, &both);
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            3,
+        );
+        assert_eq!(found.unwrap().as_deref(), Some("surface:9"));
+    }
+
+    /// A new workspace under another name alone leaves nothing to dock.
+    #[test]
+    fn only_another_new_workspace_leaves_nothing_to_dock() {
+        let lab = Lab::new("cmux-only-other");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.tree_after(
+            2,
+            &WITH_THE_NEW_WORKSPACE.replace(r#""title":"ENG-42""#, r#""title":"scratch""#),
+        );
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            2,
+        );
+        assert_eq!(found.unwrap(), None);
+    }
+
+    /// The issue's new workspace with more than one terminal is not docked.
+    #[test]
+    fn the_issues_workspace_with_two_terminals_is_not_docked() {
+        let lab = Lab::new("cmux-two-terms");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.tree_after(
+            2,
+            &WITH_THE_NEW_WORKSPACE.replace(
+                r#"{"ref":"surface:9","type":"terminal","tty":"/dev/ttys009"}"#,
+                r#"{"ref":"surface:9","type":"terminal","tty":"/dev/ttys009"},{"ref":"surface:10","type":"terminal","tty":"/dev/ttys010"}"#,
+            ),
+        );
+        let found = start_looking(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            2,
+        );
+        assert_eq!(found.unwrap(), None);
     }
 
     /// Outside cmux the new workspace is not looked for: the tree is read

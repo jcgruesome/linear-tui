@@ -124,6 +124,13 @@ impl CmuxTree {
         })
     }
 
+    /// The name of `workspace`, when the tree has it.
+    pub fn title_of(&self, workspace: &str) -> Option<&str> {
+        self.workspaces()
+            .find(|ws| ws.reference == workspace)
+            .map(|ws| ws.title.as_str())
+    }
+
     /// Whether `workspace` is in the tree and holds no surface of any kind:
     /// only then may linear-tui close it.
     pub fn is_empty_workspace(&self, workspace: &str) -> bool {
