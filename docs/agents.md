@@ -115,10 +115,47 @@ agent you use. Inside herdr it goes to the agent in the same workspace.
 ## 6. You hand an issue to an agent
 
 `g` `h` on an issue, in the list or the detail view, starts a coding agent on
-it. linear-tui does not start the agent itself: it runs a command you set, and
-that command opens a terminal pane and starts the agent there, in its own
-checkout. Without a command, `g` `h` says which setting to add. From the
-command line it is `linear-tui issue handoff ENG-42 [--note <text>]`.
+it. From the command line it is `linear-tui issue handoff ENG-42 [--note
+<text>]`.
+
+By default linear-tui does it all in its own terminal: it picks the
+repository for the issue's team, looks at it, makes a git worktree on the
+issue's branch from the remote's default branch, runs your `setup` there, and
+starts the agent in the worktree, in a pane beside the board. Name the agent
+once; everything else has a default:
+
+```toml
+[agent]
+harness = "claude"
+setup = "pnpm install"                 # optional
+
+[teams.ENG]
+repositories = ["~/dev/acme-app", "~/dev/acme-infra"]   # optional; the first is the default
+```
+
+With no `harness`, `g` `h` says where to choose one (Agents in Settings, `g`
+`s`). The repository is the one linear-tui runs in when the team lists it (or
+has no list), else the team's first. Before anything changes, the hand-off is
+refused when the repository is not git, the agent is not on `PATH`, the issue
+already has a worktree or its branch exists, or the worktree cannot be made
+from a known default branch; each refusal names what to change. The steps
+after that (the worktree, `setup`, the agent) run in the pane, where a failure
+shows and the worktree it made is left in place. Every setting, refusal, and
+what happens when a step fails are in
+[configuration.md](configuration.md#the-built-in-hand-off). It needs a
+linear-tui built with the embedded terminal; without one it says so.
+
+A hand-off you ask for with a key opens the agent's pane, so its trust prompt,
+if it asks one, is answered there. One an agent asks for through
+`linear-tui tui press "g h"` starts the agent without opening a pane, and
+`linear-tui issue handoff` opens none either: `g` `w` opens it, and
+`linear-tui agent list` shows it.
+
+**Your own command instead.** `terminal = "command"` (or a `handoff` command
+set and `terminal` left unset) runs a command of yours that opens a terminal
+pane and starts the agent there, in its own checkout, exactly as before the
+built-in hand-off. It is the way to do what the settings cannot, such as a
+cmux workspace per agent:
 
 ```toml
 [agent]
@@ -128,12 +165,13 @@ handoff = "path/to/cmux.sh"
 The agent's first message names the issue and its URL, carries the notes you
 wrote about that issue in the order you wrote them, and says how to read more
 with `linear-tui`. Notes about other issues or about the whole view stay
-behind. The command gets the issue's details in environment variables; the
+behind. A command gets the issue's details in environment variables; the
 variables, the 30 second limit, and what the command must do are in
-[configuration.md](configuration.md#agent), and a worked recipe for cmux is in
-[examples/handoff](../examples/handoff/README.md).
+[configuration.md](configuration.md#the-hand-off-command), and a worked
+recipe for cmux is in [examples/handoff](../examples/handoff/README.md).
 
-Once the command has run, the issue is picked up:
+Once the agent's terminal has started (or the command has run), the issue is
+picked up:
 
 - An issue with no assignee is assigned to you; one assigned to someone else
   stays theirs.
@@ -153,14 +191,15 @@ keeps its state, and the status says so: "ENG-42: handed off (assigned to me,
 still Todo, as its team's states were not loaded yet); press s to set its
 state".
 
-If the command fails or does not answer in time, nothing changes in Linear and
-your notes stay. An issue an agent already works on (in herdr) is not handed
+If the hand-off is refused, the command fails or does not answer in time, or
+the agent's terminal cannot start, nothing changes in Linear and your notes
+stay. An issue an agent already works on (in herdr) is not handed
 off a second time: `g` `w` goes to that agent. A second `g` `h` while one
 hand-off is under way is refused ("A hand-off of ENG-42 is under way") until
 the first has answered. Switching workspace while a hand-off is under way
-does not stop it: the agent still starts, but linear-tui does not pick the
+does not stop an agent already starting, but linear-tui does not pick the
 issue up or say how the hand-off went. A `linear-tui --headless` instance
-holds the hand-off: it runs nothing and changes nothing.
+holds the hand-off, either kind: it starts nothing and changes nothing.
 
 While a hand-off is under way linear-tui tells the terminal so, and when it
 ends it sends a desktop notification saying how it went, which terminals show
@@ -193,22 +232,15 @@ instance holds it: nothing is moved. The recipes are in
 
 ### Without a terminal multiplexer
 
-`examples/handoff/host.sh` is a hand-off command that needs neither cmux nor
-herdr. It makes the worktree as `cmux.sh` does, then runs
-`linear-tui agent start`, which runs the agent in a background host process of
-linear-tui's own, so it keeps running when linear-tui or the terminal closes.
-For now the agent's terminal cannot be seen: `linear-tui agent list` shows
-that it runs and its state, and `linear-tui agent stop ENG-42` ends it.
-Showing it inside linear-tui comes in a later release. As you cannot see or
-answer the agent yet, the recipe suits an agent that runs without needing
-answers. The commands are in
-[cli.md](cli.md#linear-tui-agent-start-issue---cwd-dir----command). It needs a
-linear-tui built with the embedded terminal.
+The built-in hand-off ([section 6](#6-you-hand-an-issue-to-an-agent)) needs
+neither cmux nor herdr: the agent runs in a background host process of
+linear-tui's own, so it keeps running when linear-tui or the terminal closes,
+and `g` `w` shows its terminal in a pane. `linear-tui agent list` shows that
+it runs and its state, and `linear-tui agent stop ENG-42` ends it
+([cli.md](cli.md#linear-tui-agent-start-issue---cwd-dir----command)).
 
-```toml
-[agent]
-handoff = "path/to/host.sh"
-```
+`examples/handoff/host.sh` is the same as a hand-off command, for a
+`terminal = "command"` setup that wants to change how the worktree is made.
 
 ## 8. In herdr
 

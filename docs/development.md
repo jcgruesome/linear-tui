@@ -164,6 +164,7 @@ data crosses.
 | interface | intents and state transitions, rendering against ratatui's `TestBackend`, key and palette dispatch, the screen an agent reads, the CLI's output | `src/interface/` |
 | infra | API decoding against `tests/fixtures/`, requests against a `wiremock` server, snapshot files | `src/infra/` |
 | hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
+| built-in hand-off | the launcher (`agent launch`) making a worktree in a scratch repository with a local bare remote, running `setup`, and becoming a stub agent with the prompt whole; the look at a repository | `tests/launcher.rs`, `src/infra/launch/` |
 | agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane.rs`, `src/interface/tui/ui/render_tests.rs` |
 | agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys, and sending a paste (`--features agent-terminal`) | `src/infra/agent_host/pane.rs`, `keys.rs`, `watch.rs` |
 | agent's pane, end to end | the runtime against a stub host on a real PTY, and what `tui screen` shows of the pane (`--features agent-terminal`) | `src/runtime.rs` |

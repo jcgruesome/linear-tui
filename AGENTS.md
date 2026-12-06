@@ -159,10 +159,18 @@ wires the two outer layers together, and what every outer layer is handed.
   - `settings.rs`: linear-tui's own settings in config.toml, read and
     written one key at a time for the settings use cases; credentials are
     never read or written here
-  - `handoff.rs`: the hand-off to a coding agent: writes the first message
-    to a private file under the state dir and runs the user's `handoff`
-    command with `sh -c`, the issue in `LINEAR_TUI_*` variables, within a
-    time limit
+  - `handoff.rs`: the hand-off command (`terminal = "command"`): writes the
+    first message to a private file under the state dir and runs the user's
+    `handoff` command with `sh -c`, the issue in `LINEAR_TUI_*` variables,
+    within a time limit
+  - `launch/`: linear-tui's own hand-off (`terminal = "embedded"`).
+    `inspect.rs` looks at a repository before anything changes (git, its
+    worktrees and remotes, the branch, the agent on `PATH`; never fetches);
+    `file.rs` the private launch file a hand-off hands its launcher;
+    `launcher.rs` the hidden `linear-tui agent launch <file> -- <agent
+    words>`, which `main` runs before any runtime, as `agent host`: it makes
+    the worktree, runs `setup`, and replaces itself with the agent; `mod.rs`
+    writes the launch file and starts the launcher in a host
   - `agent_host/`: agents in host processes of linear-tui's own, which
     outlive it (behind the `agent-terminal` feature; without it every entry
     point fails with `NO_TERMINAL`). `host.rs` (with `host/connection.rs`)
@@ -181,7 +189,10 @@ wires the two outer layers together, and what every outer layer is handed.
   `usecase_spec.rs` (the use case layer reads as the specification, every
   use case can be done from the command line, and every use case has an
   end-to-end scenario), `agent_host.rs` (the real binary starting,
-  listing, and stopping hosted agents; `--features agent-terminal`), `e2e/` (the real binary,
+  listing, and stopping hosted agents; `--features agent-terminal`),
+  `launcher.rs` (the real `agent launch` making worktrees in scratch
+  repositories and becoming stub agents; Unix, default build), `recipes.rs`
+  (the hand-off recipes in `examples/handoff/`), `e2e/` (the real binary,
   headless, against two real Linear test workspaces it empties and seeds;
   `#[ignore]`d — `mise run e2e`, and `.github/workflows/e2e.yml`; see
   `docs/development.md`), and `fixtures/` — API responses for the decoding

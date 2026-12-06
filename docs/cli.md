@@ -146,12 +146,25 @@ settings of that directory (`workspaces."<path>".team` and the like).
 | ui.theme | light | config.toml |
 | ui.items_per_page | 50 | default |
 | agent.handoff | - | default |
+| agent.terminal | embedded | default (no hand-off command is set) |
+| agent.worktree | git | default |
+| agent.worktree_dir | ../{repo}-worktrees | default |
+| agent.setup | pnpm install | config.toml |
+| teams.ENG.repositories | ~/dev/acme-app, ~/dev/acme-infra | config.toml |
 ```
 
-With `--json`, `value` is `null` when there is none, a string, a number, or a
-boolean (a switch), `origin` is `file` or `default`, `kind` is `text`,
-`number`, `switch`, `choice`, or `key` (a key a person presses, such as
-`agent.leave_key`), and `choices` lists a choice's values (else `null`):
+`agent.terminal` with no value in the file says which rule gave it: `default
+(a hand-off command is set)` or `default (no hand-off command is set)`. Each
+team in the file has its `teams.<KEY>.repositories` row.
+
+With `--json`, `value` is `null` when there is none, a string, a number, a
+boolean (a switch), or an array of strings (a list of paths), `origin` is
+`file` or `default`, `because` is the rule that gave a default its value
+(`agent.terminal` only, else `null`), `kind` is `text`, `number`, `switch`,
+`choice`, `key` (a key a person presses, such as `agent.leave_key`), or
+`paths` (a list of full paths, set as paths separated by commas:
+`config set teams.ENG.repositories "~/dev/acme-app, ~/dev/acme-infra"`), and
+`choices` lists a choice's values (else `null`):
 
 ```json
 { "settings": [
@@ -422,15 +435,26 @@ team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 
 ## `linear-tui issue handoff <ID> [--note <text>] [--json]`
 
-Starts a coding agent on the issue with the command set as `handoff` for the
-current directory ([configuration.md](configuration.md#agent)). The command
-starts the agent chosen in the settings (`agent.harness`, with its custom
-command and profile folder). It then picks the issue up: an issue with no assignee is assigned to you, and one in triage, the
+Starts a coding agent on the issue, where `agent.terminal` for the current
+directory says ([configuration.md](configuration.md#agent)):
+
+- **`embedded`** (the default with no `handoff` command): in linear-tui's own
+  terminal, with no script. It looks at the repository of the issue's team
+  first, then starts a hosted agent that makes the worktree, runs `setup`, and
+  becomes the agent chosen in the settings (`agent.harness`), as
+  [configuration.md](configuration.md#the-built-in-hand-off) describes. Nothing
+  opens on screen: `linear-tui agent list` shows the agent, and `g w` in
+  linear-tui opens its terminal.
+- **`command`**: with the command set as `handoff`, as before. The command
+  starts the agent chosen in the settings (`agent.harness`, with its custom
+  command and profile folder).
+
+It then picks the issue up: an issue with no assignee is assigned to you, and one in triage, the
 backlog, or not yet started moves to its team's first started state. Someone
 else's assignee and any other state stay. `--note` is a note about the issue
 that goes into the agent's first message, as a note written in the TUI would;
 `-` reads it from stdin. The
-rules are judged against the issue as read just before the command runs, and
+rules are judged against the issue as read just before the agent starts, and
 the command line always holds that issue, so they apply every time. Prints
 `ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
 changed, or `ENG-42: handed off` when nothing did. When the settings choose
@@ -439,21 +463,31 @@ under, the home directory written as `~`: `ENG-42: handed off to Claude Code
 under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
 is named as its makers write it, a custom one by the first word of
 `harness_command`. With no agent chosen the recipe decides, and none is
-named. `--json` prints `{ "issue": "ENG-42", "assigned": true, "from":
-"Todo", "to": "In Progress", "agent": "Claude Code", "profile":
-"~/.claude-acme" }`, where `from` and `to` are the same name when the state
-was kept, and `agent` and `profile` are `null` when not set.
+named. In linear-tui's own terminal a second line follows: `The agent runs in
+linear-tui's own terminal: linear-tui agent list shows it, and g w in
+linear-tui opens it.` `--json` prints `{ "issue": "ENG-42", "assigned": true,
+"from": "Todo", "to": "In Progress", "agent": "Claude Code", "profile":
+"~/.claude-acme", "terminal": "embedded" }`, where `from` and `to` are the
+same name when the state was kept, `agent` and `profile` are `null` when not
+set, and `terminal` is `embedded` or `command`.
 
-It fails, with nothing changed in Linear, when no command is set (the message
-names the setting), when an agent already works on the issue (one herdr
+It fails, with nothing changed in Linear, when the hand-off is refused (no
+command set with `terminal = "command"`; a build without the embedded
+terminal with `terminal = "embedded"`; no coding agent set; or anything the
+look at the repository refuses, each message naming what to change), when an
+agent already works on the issue (one herdr
 reports, or a running one linear-tui hosts in this workspace; the hosted
-agents must be readable), or when the command fails, exits non-zero, or does not return within 30 seconds; the
+agents must be readable), when the look at the repository or the agent's host
+fails to start, or when the command fails, exits non-zero, or does not return
+within 30 seconds; the
 message is the first line the command wrote to stderr, or its exit status.
-Once the command has run, the agent is running whatever Linear says next: if
+Once the agent has started, it is running whatever Linear says next: if
 Linear refuses to assign or move the issue, every change is still tried, and
 the command fails with a message that begins `ENG-42 was handed off and the
 agent is running, but ` and names each change that did not land, with its
-error. Do not hand the issue off again then; make the change yourself.
+error. Do not hand the issue off again then; make the change yourself. A
+step of the launcher that fails later (the worktree, `setup`) shows in the
+agent's terminal, not here.
 
 ## `linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>`
 
@@ -495,9 +529,13 @@ a running host that did not answer within 2 seconds or could not be asked
 (`agent stop` still reaches it). The command is shown on one line, cut to 60
 columns, as `agent start` prints it. A host started by a linear-tui
 of another version runs on, but this one cannot show its terminal: stop it
-and start it again. With none it prints `No hosted agents.` `--json` prints
-an array of `{ "identifier", "organization", "command", "cwd", "status",
-"title", "showable" }`, with `command` whole, one string per argument,
+and start it again. An agent a hand-off started in linear-tui's own terminal runs
+under linear-tui's launcher (`linear-tui agent launch <file> -- claude …`);
+the table shows the agent's own words after `--`. With none it prints `No
+hosted agents.` `--json` prints an array of `{ "identifier", "organization",
+"command", "agent", "cwd", "status", "title", "showable" }`, with `command`
+whole, one string per argument (the launcher's too), `agent` the name of the
+agent's program (`claude`),
 where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
 `showable` is whether this linear-tui can show it.
 
@@ -509,6 +547,10 @@ It returns as soon as everything in the group has ended, without waiting
 out the 5 seconds. Prints
 `ENG-42: agent stopped`. It fails, sending nothing, when no hosted agent
 works on the issue (`No hosted agent is working on ENG-7`).
+
+`linear-tui agent host` and `linear-tui agent launch` are hidden commands for
+linear-tui's own use: a hosted agent's host, and the launcher a built-in
+hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
 each fails with: ``this build has no embedded terminal (install a release

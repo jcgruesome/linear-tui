@@ -1,11 +1,20 @@
 # Hand an issue to a coding agent
 
-linear-tui can hand the issue you are looking at to a coding agent. It does not
-start the agent itself: it runs a command you configure, and that command does
-whatever fits your terminal. `cmux.sh` here is a worked example.
+**A recipe here runs only with `terminal = "command"`, or with `handoff` set
+and `terminal` left unset.** Otherwise `g` `h` uses linear-tui's built-in
+hand-off, which makes the worktree, runs `setup`, and starts the agent in
+linear-tui's own terminal with no script
+([configuration.md](../../docs/configuration.md#the-built-in-hand-off)). A
+recipe is the way to do what those settings cannot, such as a cmux workspace
+per agent.
+
+With a recipe, linear-tui does not start the agent itself: it runs the command
+you configure, and that command does whatever fits your terminal. `cmux.sh`
+here is a worked example.
 
 ```toml
 [agent]
+terminal = "command"                    # optional while handoff is set
 handoff = "/path/to/cmux.sh"
 ```
 
