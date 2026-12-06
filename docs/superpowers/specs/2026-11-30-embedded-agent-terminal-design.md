@@ -169,7 +169,8 @@ hand-off that cannot start an agent changes nothing in Linear.
   when it knows them, and the host answers with those from then on.
   linear-tui learns them once at launch, in raw mode and before its own
   input reader starts, by asking OSC 10 and 11 followed by DA1 and reading
-  `/dev/tty` until DA1's answer (at most a second). The palette (OSC 4) is
+  the terminal's input until DA1's answer (at most a second). Asked once:
+  a theme switched during the session is not picked up. The palette (OSC 4) is
   not passed: the hello's shape is frozen, so palette queries get the
   emulator's standard palette.
 - **Size.** The PTY starts at 100 by 30 and takes the size of the latest
@@ -177,8 +178,9 @@ hand-off that cannot start an agent changes nothing in Linear.
   host tells every client the new size, and each resizes its own
   terminal to match. linear-tui learns a size another attacher gave and
   does not resize the agent back on its own (two would take turns for
-  ever); a key or paste sent to its pane, or the pane taking the keys,
-  asks for its own size again first. A pane smaller than that size shows the part of the
+  ever); a key or paste sent to its pane, the pane taking the keys, or
+  its own inner size changing (an outer resize, the layout changing) asks
+  for its own size again. A pane smaller than that size shows the part of the
   grid around the cursor, bottom left first, since agents keep their
   input at the bottom.
 - **A slow client never stalls the agent.** Each client has a bounded

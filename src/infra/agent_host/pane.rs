@@ -213,6 +213,9 @@ pub struct Pane {
     /// Whether `Exited` or `Lost` was told: after either, an engine that
     /// ends is no news.
     ended: bool,
+    /// Whether the engine's thread has ended, as `poll` saw it.
+    #[cfg(test)]
+    engine_gone: bool,
 }
 
 impl Pane {
@@ -274,6 +277,8 @@ impl Pane {
             events,
             screen,
             ended: false,
+            #[cfg(test)]
+            engine_gone: false,
         }
     }
 
@@ -311,6 +316,10 @@ impl Pane {
                 // A panic on the engine's thread must not leave a pane that
                 // looks alive and takes keys.
                 Err(TryRecvError::Disconnected) => {
+                    #[cfg(test)]
+                    {
+                        self.engine_gone = true;
+                    }
                     if !self.ended {
                         self.ended = true;
                         events.push(PaneEvent::Lost(STOPPED.to_owned()));
@@ -335,6 +344,8 @@ impl Pane {
             events,
             screen: Arc::new(Mutex::new(None)),
             ended: false,
+            #[cfg(test)]
+            engine_gone: false,
         }
     }
 }
@@ -1527,17 +1538,28 @@ mod tests {
 
     /// A host that is stopped tells the pane its agent exited before it
     /// closes the connection, on every platform: the pane ends as exited,
-    /// never as lost. (Once told the exit, a close is the quiet end: `end`
-    /// tells nothing after it.)
+    /// never as lost. Judged on everything the engine told, once its thread
+    /// has ended, so a loss told after the exit would be seen too.
     #[tokio::test(flavor = "current_thread")]
     async fn a_host_that_is_stopped_ends_the_pane_as_exited() {
         let host = start("pane-p", "cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         drop(host);
-        until(&mut pane, "the end", |events, _| {
-            events.contains(&PaneEvent::Exited) || lost(events).is_some()
-        })
-        .await;
+        let deadline = Instant::now() + PATIENCE;
+        while !pane.pane.engine_gone {
+            pane.events.extend(pane.pane.poll());
+            assert!(
+                Instant::now() < deadline,
+                "the engine did not end within {PATIENCE:?}: {:?}",
+                pane.events
+            );
+            tokio::time::sleep(ms(5)).await;
+        }
+        assert!(
+            pane.events.contains(&PaneEvent::Exited),
+            "{:?}",
+            pane.events
+        );
         assert_eq!(lost(&pane.events), None);
     }
 
