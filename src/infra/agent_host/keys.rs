@@ -441,8 +441,12 @@ mod tests {
 
     /// Ctrl+@ is NUL in the legacy forms, as Ctrl+Space and Ctrl+2 are.
     #[test]
-    #[ignore = "ghostty-vt sends Ctrl with a shifted digit as CSI u even in the legacy \
-                forms, so Ctrl+@ reported as such goes out as ESC [64;5u, not NUL"]
+    #[ignore = "upstream by design: libghostty-vt 1.0.1 (ghostty-vt 0.9.0) keeps Shift on @ \
+                in ctrlSeq for the fixterms awkward case (src/input/key_encode.zig:760-763), \
+                so Ctrl+Shift+2 falls through to CSI u and goes out as ESC [64;5u even in the \
+                legacy forms, as its own test asserts (key_encode.zig:2440-2449); no safe \
+                rewrite here, as the terminal does not expose modifyOtherKeys state 2, under \
+                which Ctrl+@ is ESC [27;6;64~"]
     fn ctrl_at_is_nul() {
         let term = terminal();
         assert_eq!(encode(&term, &with(typed(' '), true, false, false)), b"\0");
