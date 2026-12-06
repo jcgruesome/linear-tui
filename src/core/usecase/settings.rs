@@ -204,7 +204,12 @@ pub struct DirectoryEntry<'a> {
 /// it applies, looking no higher than the repository's root: an entry for a
 /// folder that holds the repository, such as `~/dev`, never applies inside
 /// it. So from `~/dev/app/web/src`, `~/dev/app/web` wins over `~/dev/app`,
-/// the root. A folder outside the repository it is said to belong to looks
+/// the root. The entry that applies applies whole, and alone: a setting it
+/// leaves out is not taken from an entry further up, but from `[agent]` or
+/// the default as for a folder with no entry. So from `~/dev/app/docs/x`,
+/// with entries for `~/dev/app` (a team) and `~/dev/app/docs` (no team),
+/// `~/dev/app/docs` applies and there is no team. A folder outside the
+/// repository it is said to belong to looks
 /// at its own entry, then the repository's. With no entry that applies, the
 /// answer is none, and a setting changed there is filed under a new entry
 /// for the repository's root. The Settings screen, `linear-tui config`, and

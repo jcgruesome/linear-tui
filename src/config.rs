@@ -1566,6 +1566,38 @@ mod tests {
         assert_eq!(after, "[workspaces]\n# a's\n\"~/b\".team = \"B\"\n");
     }
 
+    /// The nearest entry applies whole: from `app/docs/x`, with entries for
+    /// `app` (a team) and `app/docs` (no team), `app/docs` applies and there
+    /// is no team. Nothing is taken from the entry further up.
+    #[test]
+    fn the_nearest_entry_applies_whole_and_nothing_is_inherited() {
+        let root = std::env::temp_dir().join(format!("linear-tui-whole-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let docs = app.join("docs");
+        let here = docs.join("x");
+        fs::create_dir_all(&here).unwrap();
+        let (app, docs, here) = (
+            fs::canonicalize(&app).unwrap(),
+            fs::canonicalize(&docs).unwrap(),
+            fs::canonicalize(&here).unwrap(),
+        );
+        // Literal strings, so a Windows path's backslashes stay as written.
+        let config = Config::parse(&format!(
+            "[workspaces.'{}']\nteam = \"WEB\"\n\n[workspaces.'{}']\nhandoff = \"run\"\n",
+            app.display(),
+            docs.display()
+        ))
+        .unwrap();
+        let entry = config.workspace(&app, &here).unwrap();
+        assert_eq!(entry.handoff.as_deref(), Some("run"));
+        assert_eq!(entry.team, None, "the team is not inherited from app");
+        assert_eq!(
+            config.workspace_key(&app, &here),
+            Some(docs.display().to_string().as_str())
+        );
+    }
+
     /// A directory is filed under the spelling the file already has for it,
     /// however it is named: from `~` or as an absolute path.
     #[test]

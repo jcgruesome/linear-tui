@@ -310,6 +310,12 @@ folder above the repository's root, such as `~/dev`, never applies inside it.
 From `~/dev/app/web/src`, an entry for `~/dev/app/web` wins over one for
 `~/dev/app`.
 
+The entry that applies applies whole and alone: nothing is inherited from an
+entry further up. A key it leaves out comes from `[agent]` or the default, as
+for a folder with no entry. So from `~/dev/app/docs/x`, with entries for
+`~/dev/app` (a team) and `~/dev/app/docs` (no team), `~/dev/app/docs` applies
+and there is no team; give `~/dev/app/docs` its own `team` to keep one.
+
 | Key | |
 | --- | --- |
 | `team` | Always open on this team, by name or key. |
