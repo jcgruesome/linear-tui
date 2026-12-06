@@ -60,6 +60,15 @@ async fn launch_in(
     // start the agent with a fresh, empty profile. So would a relative one:
     // the command runs in the workspace, not where linear-tui does.
     if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+        // The config expands a leading `~/` whenever a home directory is
+        // found, so one still here means none was.
+        if folder.to_str().is_some_and(|f| f.starts_with("~/")) {
+            bail!(
+                "the profile folder {} starts with ~/, but no home directory was found to \
+                 expand it",
+                folder.display()
+            );
+        }
         if !folder.is_absolute() {
             bail!(
                 "the profile folder {} must be a full path or start with ~/",
@@ -569,6 +578,22 @@ mod tests {
         assert!(
             text.contains("must be a full path or start with ~/"),
             "{text}"
+        );
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder still written from `~/` reaches the hand-off only when no
+    /// home directory was found to expand it; that is the error, not the
+    /// shape of the path. The launch is built here as the config would leave
+    /// it, so no test changes the process's environment.
+    #[tokio::test]
+    async fn a_profile_folder_from_home_without_a_home_says_so() {
+        let (dir, text) = refused_folder("profile-no-home", "~/.claude-acme", false).await;
+        assert_eq!(
+            text,
+            "the profile folder ~/.claude-acme starts with ~/, but no home directory was \
+             found to expand it"
         );
         nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);

@@ -98,8 +98,9 @@ pub trait Host {
     /// Seconds since the Unix epoch, now.
     fn now(&self) -> u64;
 
-    /// The hand-off command configured for `cwd`, if any.
-    fn handoff_command(&self, cwd: &Path) -> Option<String>;
+    /// The hand-off command configured for `cwd`, if any. A config file
+    /// that cannot be read is an error, not "no command".
+    fn handoff_command(&self, cwd: &Path) -> Result<Option<String>>;
 
     /// The coding agent chosen for `cwd`, as the hand-off takes it: the
     /// agent, the words of a custom one, and the profile folder. A config

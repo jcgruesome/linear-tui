@@ -193,6 +193,13 @@ impl Default for UiConfig {
 /// `path` with a leading `~/` taken as the home directory.
 fn expand_home(path: &str) -> PathBuf {
     let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    expand_home_with(path, home.as_deref())
+}
+
+/// `path` with a leading `~/` taken as `home`. With no home directory found,
+/// the path is left as written: a hand-off refuses a profile folder still
+/// written from `~/` with a message that names the missing home.
+fn expand_home_with(path: &str, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
@@ -1136,6 +1143,20 @@ mod tests {
             config.harness_profile(other, other),
             Some(PathBuf::from("/shared"))
         );
+    }
+
+    /// A leading `~/` is the home directory found; with none found, the
+    /// path is left as written, `~/` and all, for the hand-off to refuse
+    /// with its own message.
+    #[test]
+    fn a_leading_tilde_is_left_as_written_without_a_home() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            expand_home_with("~/x", Some(home)),
+            PathBuf::from("/home/me/x")
+        );
+        assert_eq!(expand_home_with("~/x", None), PathBuf::from("~/x"));
+        assert_eq!(expand_home_with("/abs", None), PathBuf::from("/abs"));
     }
 
     /// A blank agent, command, or profile counts as unset.

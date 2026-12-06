@@ -187,8 +187,8 @@ These are refused, when you set it and when `config.toml` is read: a quote of
 either kind, a backslash, any whitespace but a space (a tab or a newline, for
 one), and any of `` ; & | < > $ ` ( ) * ? [ ] { } ~ # ! ``. The command may
 not start with `-` either (`mytool --chat` is fine). An argument with a space
-in it needs a wrapper script. Then `harness_command` is its path, and the script does the
-rest:
+in it needs a wrapper script. Then `harness_command` is its path, and the
+script does the rest:
 
 ```sh
 #!/bin/sh
@@ -261,7 +261,9 @@ to the full path of `~/.claude-acme`; one in `~/dev/globex-app` uses
 - The folder must be a full path or start with `~/`. A relative path, or a
   bare `~`, is refused with "the profile folder <path> must be a full path or
   start with ~/", because the recipe runs in the repository's checkout, where
-  a relative path could name another folder.
+  a relative path could name another folder. A folder written from `~/` when
+  no home directory can be found is refused with "the profile folder <path>
+  starts with ~/, but no home directory was found to expand it".
 - The folder must exist, and be a folder. A hand-off for a folder that is
   missing is refused with "the profile folder <path> does not exist" (or "is
   not a folder"). A misspelt path would otherwise start the agent in a new,
