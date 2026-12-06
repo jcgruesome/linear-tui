@@ -611,6 +611,9 @@ struct Mirror<'e> {
     exited: bool,
     /// See [`CLOSE_GRACE`].
     close_grace: Duration,
+    /// Something was sent to the agent while its alternate screen was
+    /// active: the primary screen's view goes to the bottom once it is back.
+    bottom_owed: bool,
 }
 
 impl<'e> Mirror<'e> {
@@ -651,6 +654,7 @@ impl<'e> Mirror<'e> {
             last_publish: None,
             exited: false,
             close_grace,
+            bottom_owed: false,
         };
         mirror.settle(Instant::now())?;
         Ok(mirror)
@@ -785,13 +789,33 @@ impl<'e> Mirror<'e> {
     }
 
     /// Before anything is sent to the agent: a view scrolled back returns to
-    /// the bottom, so what the agent does with it is seen.
+    /// the bottom, so what the agent does with it is seen. On the alternate
+    /// screen, which has no scrollback, the primary screen's view is owed
+    /// the same once the agent is back on it ([`Mirror::pay_the_bottom`]).
     fn back_to_the_bottom(&mut self, now: Instant) -> Result<()> {
+        if self.term.active_screen().map_err(unreadable)? == Screen::Alternate {
+            self.bottom_owed = true;
+            return Ok(());
+        }
         if self.term.is_viewport_active().map_err(unreadable)? {
             return Ok(());
         }
         self.term.scroll_viewport(ScrollViewport::Bottom);
         self.show(now)
+    }
+
+    /// After a batch: the primary screen back, a view owed the bottom goes
+    /// there, before the screen is published.
+    fn pay_the_bottom(&mut self) -> Result<()> {
+        if !self.bottom_owed || self.term.active_screen().map_err(unreadable)? == Screen::Alternate
+        {
+            return Ok(());
+        }
+        self.bottom_owed = false;
+        if !self.term.is_viewport_active().map_err(unreadable)? {
+            self.term.scroll_viewport(ScrollViewport::Bottom);
+        }
+        Ok(())
     }
 
     /// Send `frame` to the host, unless the pane closes first. A host holds a
@@ -882,6 +906,7 @@ impl<'e> Mirror<'e> {
         // in the first version. The title and the hold come from the host's
         // frames and the terminal's mode.
         self.term.events().for_each(drop);
+        self.pay_the_bottom()?;
         self.settle(Instant::now())?;
         Ok(end)
     }
@@ -2106,6 +2131,39 @@ mod tests {
         pane.pane.send(typed('x'));
         until(&mut pane, "x", |_, text| text.contains('x')).await;
         assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// A key typed on the alternate screen returns the primary screen's view
+    /// to the bottom too: scrolled back there, the agent switches to its
+    /// alternate screen, the person types, and when the agent switches back
+    /// the pane shows the bottom, not the old scrollback.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_key_on_the_alternate_screen_returns_the_primary_to_the_bottom() {
+        let (host, mut pane) = printed_200(
+            "psb-x",
+            "seq 1 200; while [ ! -e alt ]; do sleep 0.01; done; \
+             printf '\\033[?1049halt'; read b; printf '\\033[?1049l'; cat",
+        )
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        std::fs::write(host.scratch.join("alt"), b"").unwrap();
+        until(&mut pane, "the alternate screen", |events, _| {
+            newest(events).is_some_and(|s| s.modes.alternate_screen)
+        })
+        .await;
+        pane.pane.send(enter());
+        until(&mut pane, "the primary screen again", |events, _| {
+            newest(events).is_some_and(|s| !s.modes.alternate_screen)
+        })
+        .await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        let first_primary = screens(&pane.events)
+            .skip_while(|s| !s.modes.alternate_screen)
+            .find(|s| !s.modes.alternate_screen)
+            .unwrap();
+        assert_eq!(first_primary.scrolled_back, 0, "{}", text(first_primary));
     }
 
     /// A resize while scrolled back keeps the pane readable, and a key

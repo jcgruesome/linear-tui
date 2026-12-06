@@ -198,7 +198,9 @@ pub enum Scrolled {
 /// Scrolling is the pane's own: the agent, its host and any other pane on it
 /// are untouched. Anything sent to the agent (a key, a paste, the notes, a
 /// wheel turn it tracks) returns the view to the bottom, which the pane's
-/// engine carries out (its test `a_key_returns_the_view_to_the_bottom`). The
+/// engine carries out (its test `a_key_returns_the_view_to_the_bottom`);
+/// sent while the alternate screen is up, it returns the primary screen's
+/// view to the bottom once the agent is back on it. The
 /// spec's "any key returns to the bottom" is taken as anything sent to the
 /// agent, since a paste or a wheel turn sent while scrolled back would
 /// otherwise land unseen.
