@@ -91,7 +91,11 @@ const COLOUR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 /// it has input, and a signal that interrupts the wait (a window resize)
 /// only resumes it. A terminal that has not answered DA1 within `limit`
 /// gives no colours; an answer that comes later reaches linear-tui as key
-/// presses, as it would for any program.
+/// presses, which `event::LateAnswer` drops.
+///
+/// Everything else read during the wait is lost: keys typed in that moment,
+/// and any bytes after DA1's answer in the same read. They cannot be handed
+/// back to crossterm, which reads the terminal from then on.
 ///
 /// The colours are a capability a terminal may or may not offer, not
 /// something linear-tui needs: one that cannot be asked (an error writing

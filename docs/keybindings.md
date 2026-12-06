@@ -170,7 +170,8 @@ every key goes to the agent.
   resizes the agent back on its own, so the two never take turns.
 - An agent that asks for the terminal's colours (OSC 10 and 11, as agents do to
   tell a light theme from a dark one) hears your terminal's foreground and
-  background, which linear-tui asks your terminal for once at launch. A
+  background, which linear-tui asks your terminal for once at launch (keys
+  typed in the moment it waits for the answer, at most a second, are lost). A
   terminal that does not answer within a second leaves the agent hearing light
   text on a dark ground. Its answer may still come later (over a slow link,
   or through a multiplexer): for 5 seconds after launch linear-tui then drops
