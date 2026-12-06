@@ -1972,6 +1972,23 @@ mod tests {
         );
     }
 
+    /// Ctrl+S on a pane open with nothing shown yet keeps the notes, and says
+    /// it is still opening: the agent's modes are not known before a screen.
+    #[test]
+    fn ctrl_s_before_the_first_screen_says_the_pane_is_still_opening() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some("ENG-42's terminal is still opening: send the notes once it shows")
+        );
+    }
+
     /// Ctrl+S with an exited pane copies the notes, as with no pane.
     #[test]
     fn ctrl_s_with_an_exited_pane_copies_the_notes() {

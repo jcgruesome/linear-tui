@@ -73,7 +73,9 @@ impl App {
             identifier: pane.identifier.clone(),
             state: match pane.phase {
                 _ if pasting => PaneState::Pasting,
+                // Open with nothing shown yet: its modes are not known.
                 PanePhase::Opening => PaneState::Opening,
+                PanePhase::Open if pane.screen.rows == 0 => PaneState::Opening,
                 PanePhase::Open => PaneState::Open {
                     bracketed_paste: pane.screen.modes.bracketed_paste,
                 },
