@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -64,9 +65,28 @@ pub(crate) struct Running {
     /// removed when the last of them is dropped, after its host has stopped,
     /// so they may be dropped in any order.
     owner: Arc<Scratch>,
+    /// The host's count of attachers waiting for a copyable screen.
+    waiting: Arc<AtomicUsize>,
 }
 
 impl Running {
+    /// Wait until `count` attachers wait for a copyable screen, or fail at
+    /// the deadline.
+    pub(crate) async fn until_waiting(&self, count: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let now = self.waiting.load(Ordering::SeqCst);
+            if now == count {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{count} attachers did not wait within {PATIENCE:?}; {now} do"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// The state directory the host serves in.
     pub(crate) fn state_dir(&self) -> PathBuf {
         self.scratch.join("state")
@@ -168,6 +188,7 @@ fn launch(config: HostConfig, owner: Arc<Scratch>) -> Running {
     let socket = config
         .state_dir
         .join(format!("agents/{}.sock", config.start.identifier));
+    let waiting = Arc::clone(&config.waiting);
     let (tx, rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         serve(config, move |ready| {
@@ -179,6 +200,7 @@ fn launch(config: HostConfig, owner: Arc<Scratch>) -> Running {
         thread: Some(thread),
         scratch: owner.to_path_buf(),
         owner,
+        waiting,
     };
     match rx.recv_timeout(PATIENCE) {
         Ok(Ok(())) => running,

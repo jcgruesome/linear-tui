@@ -710,6 +710,7 @@ mod tests {
     };
     use crate::infra::agent_host::SCROLLBACK;
     use crate::infra::agent_host::client;
+    use crate::infra::agent_host::host::ATTACH_WAIT;
     use crate::infra::agent_host::support::{
         PATIENCE, ask_until, scratch, start, stuck_in_a_long_sequence,
     };
@@ -1101,11 +1102,21 @@ mod tests {
         assert_ne!(hello.status, AgentStatus::Done);
     }
 
-    /// Closing a pane whose attach waits leaves the host to be attached again.
+    /// Closing a pane whose attach waits leaves the host to be attached
+    /// again. The pane is closed only once the host holds its attach as
+    /// waiting, and the close lets go of it: sooner than the host's refusal
+    /// (`ATTACH_WAIT`) or the engine's own limit (`ATTACH_LIMIT`), either of
+    /// which would let go of it anyway.
     #[tokio::test(flavor = "current_thread")]
     async fn closing_while_the_attach_waits_leaves_the_host_as_it_was() {
         let host = stuck_in_a_long_sequence("pane-d").await;
-        drop(open(&host.state_dir()));
+        let mut waiting = open(&host.state_dir());
+        host.until_waiting(1).await;
+        assert_eq!(waiting.pane.poll(), []);
+        let closed = Instant::now();
+        drop(waiting);
+        host.until_waiting(0).await;
+        assert!(closed.elapsed() < ATTACH_WAIT, "{:?}", closed.elapsed());
         host.release();
         let mut pane = open(&host.state_dir());
         until(&mut pane, "the attach and `ended`", |events, text| {

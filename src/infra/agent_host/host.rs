@@ -55,7 +55,7 @@ const REQUEST_BACKLOG: usize = 256;
 /// attach inside a longer sequence waits for it to end.
 pub(super) const CONTINUATION_MAX: usize = 64 * 1024;
 /// How long an attach may wait for a sequence too long to copy to end.
-const ATTACH_WAIT: Duration = Duration::from_secs(2);
+pub(super) const ATTACH_WAIT: Duration = Duration::from_secs(2);
 /// How long after the agent's exit its output may still arrive, when a
 /// child of its own holds the PTY open, before clients are told it exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
@@ -103,6 +103,10 @@ pub struct HostConfig {
     /// and SIGCHLD, whatever it inherited. A host process does; a test that
     /// runs hosts inside its own process does not, so Ctrl-C still ends it.
     pub own_signals: bool,
+    /// How many attachers wait for a copyable screen, as of the end of the
+    /// loop's last turn: what a test watches to know an attach waits.
+    #[cfg(test)]
+    pub waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl HostConfig {
@@ -116,6 +120,8 @@ impl HostConfig {
             client_queue: CLIENT_QUEUE,
             env: std::env::vars_os().collect(),
             own_signals: true,
+            #[cfg(test)]
+            waiting: std::sync::Arc::default(),
         }
     }
 }
@@ -355,6 +361,8 @@ struct Host {
     agent: mpsc::Receiver<FromAgent>,
     requests: mpsc::Receiver<Request>,
     signals: Option<Signals>,
+    #[cfg(test)]
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Last, so it drops last: it removes the socket and the lock.
     _claim: Claim,
 }
@@ -371,6 +379,8 @@ impl Host {
             client_queue,
             env,
             own_signals,
+            #[cfg(test)]
+            waiting,
         } = config;
         ensure!(
             client_queue >= 3,
@@ -427,6 +437,8 @@ impl Host {
             agent,
             requests,
             signals,
+            #[cfg(test)]
+            waiting,
             _claim: claim,
         };
         Ok((runtime, host))
@@ -477,6 +489,9 @@ impl Host {
             self.declare_exit(now)?;
         }
         self.announce(now);
+        #[cfg(test)]
+        self.waiting
+            .store(self.pending.len(), std::sync::atomic::Ordering::SeqCst);
         Ok(flow)
     }
 
