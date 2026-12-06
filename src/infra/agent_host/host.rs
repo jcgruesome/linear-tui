@@ -103,10 +103,20 @@ pub struct HostConfig {
     /// and SIGCHLD, whatever it inherited. A host process does; a test that
     /// runs hosts inside its own process does not, so Ctrl-C still ends it.
     pub own_signals: bool,
-    /// How many attachers wait for a copyable screen, as of the end of the
-    /// loop's last turn: what a test watches to know an attach waits.
+    /// What a test watches of the host.
     #[cfg(test)]
-    pub waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub seen: std::sync::Arc<Seen>,
+}
+
+/// What a test watches of a host.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// How many attachers wait for a copyable screen, as of the end of the
+    /// loop's last turn.
+    pub waiting: std::sync::atomic::AtomicUsize,
+    /// How many inputs the host has taken from its clients.
+    pub inputs: std::sync::atomic::AtomicUsize,
 }
 
 impl HostConfig {
@@ -121,7 +131,7 @@ impl HostConfig {
             env: std::env::vars_os().collect(),
             own_signals: true,
             #[cfg(test)]
-            waiting: std::sync::Arc::default(),
+            seen: std::sync::Arc::default(),
         }
     }
 }
@@ -362,7 +372,7 @@ struct Host {
     requests: mpsc::Receiver<Request>,
     signals: Option<Signals>,
     #[cfg(test)]
-    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    seen: std::sync::Arc<Seen>,
     /// Last, so it drops last: it removes the socket and the lock.
     _claim: Claim,
 }
@@ -380,7 +390,7 @@ impl Host {
             env,
             own_signals,
             #[cfg(test)]
-            waiting,
+            seen,
         } = config;
         ensure!(
             client_queue >= 3,
@@ -438,7 +448,7 @@ impl Host {
             requests,
             signals,
             #[cfg(test)]
-            waiting,
+            seen,
             _claim: claim,
         };
         Ok((runtime, host))
@@ -490,7 +500,8 @@ impl Host {
         }
         self.announce(now);
         #[cfg(test)]
-        self.waiting
+        self.seen
+            .waiting
             .store(self.pending.len(), std::sync::atomic::Ordering::SeqCst);
         Ok(flow)
     }
@@ -564,6 +575,10 @@ impl Host {
                 }
             }
             Request::Input(bytes) => {
+                #[cfg(test)]
+                self.seen
+                    .inputs
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.write_pty(bytes);
                 self.tracker.input();
             }

@@ -1304,15 +1304,34 @@ mod tests {
     /// A key after the exit is dropped, and the pane stays.
     #[tokio::test(flavor = "current_thread")]
     async fn a_key_after_the_exit_is_dropped_and_the_pane_stays() {
-        let host = start("pane-o", "printf bye");
+        dropped_after_the_exit("pane-o", typed('x')).await;
+    }
+
+    /// Send `command` after the exit, and check it never reaches the host
+    /// and the pane is not lost. A resize sent after `command`, which the
+    /// pane still sends, puts the two in order: the host takes a client's
+    /// frames in turn, so once it has the new size it has taken whatever the
+    /// pane sent before.
+    async fn dropped_after_the_exit(name: &str, command: PaneCommand) {
+        let host = start(name, "printf bye");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         until(&mut pane, "the exit", |events, _| {
             events.contains(&PaneEvent::Exited)
         })
         .await;
-        pane.pane.send(typed('x'));
-        tokio::time::sleep(ms(200)).await;
-        assert_eq!(lost(&pane.pane.poll()), None);
+        let inputs = host.inputs();
+        pane.pane.send(command);
+        pane.pane.send(PaneCommand::Resize { cols: 70, rows: 20 });
+        ask_until(&host.socket, "the resize", |hello| {
+            (hello.cols, hello.rows) == (70, 20)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+        until(&mut pane, "the resize", |events, _| {
+            screens(events).any(|screen| (screen.cols, screen.rows) == (70, 20))
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
     }
 
     /// An agent that asked for bracketed paste gets a paste between the
@@ -1419,15 +1438,7 @@ mod tests {
     /// A paste after the exit is dropped, and the pane stays.
     #[tokio::test(flavor = "current_thread")]
     async fn a_paste_after_the_exit_is_dropped() {
-        let host = start("pane-y", "printf bye");
-        let mut pane = opened(&host.state_dir(), 80, 24).await;
-        until(&mut pane, "the exit", |events, _| {
-            events.contains(&PaneEvent::Exited)
-        })
-        .await;
-        pane.pane.send(PaneCommand::Paste("x".into()));
-        tokio::time::sleep(ms(200)).await;
-        assert_eq!(lost(&pane.pane.poll()), None);
+        dropped_after_the_exit("pane-y", PaneCommand::Paste("x".into())).await;
     }
 
     /// A host that is stopped ends the pane one way or the other, and both

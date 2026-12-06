@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use ghostty_vt::{RenderState, Terminal};
 
 use super::EMULATOR;
 use super::client::{self, Attached};
-use super::host::{HostConfig, serve};
+use super::host::{HostConfig, Seen, serve};
 use super::protocol::{ClientHello, Frame, HostHello, PROTOCOL, Purpose};
 pub(crate) use super::scratch::{Scratch, scratch};
 use crate::core::entity::HostStart;
@@ -65,17 +65,22 @@ pub(crate) struct Running {
     /// removed when the last of them is dropped, after its host has stopped,
     /// so they may be dropped in any order.
     owner: Arc<Scratch>,
-    /// The host's count of attachers waiting for a copyable screen.
-    waiting: Arc<AtomicUsize>,
+    /// What the host lets a test see.
+    seen: Arc<Seen>,
 }
 
 impl Running {
+    /// How many inputs the host has taken from its clients.
+    pub(crate) fn inputs(&self) -> usize {
+        self.seen.inputs.load(Ordering::SeqCst)
+    }
+
     /// Wait until `count` attachers wait for a copyable screen, or fail at
     /// the deadline.
     pub(crate) async fn until_waiting(&self, count: usize) {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            let now = self.waiting.load(Ordering::SeqCst);
+            let now = self.seen.waiting.load(Ordering::SeqCst);
             if now == count {
                 return;
             }
@@ -188,7 +193,7 @@ fn launch(config: HostConfig, owner: Arc<Scratch>) -> Running {
     let socket = config
         .state_dir
         .join(format!("agents/{}.sock", config.start.identifier));
-    let waiting = Arc::clone(&config.waiting);
+    let seen = Arc::clone(&config.seen);
     let (tx, rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         serve(config, move |ready| {
@@ -200,7 +205,7 @@ fn launch(config: HostConfig, owner: Arc<Scratch>) -> Running {
         thread: Some(thread),
         scratch: owner.to_path_buf(),
         owner,
-        waiting,
+        seen,
     };
     match rx.recv_timeout(PATIENCE) {
         Ok(Ok(())) => running,
