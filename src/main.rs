@@ -593,12 +593,19 @@ fn draw_whole_frames(
 async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Result<()> {
     let guard = TerminalGuard::enter()?;
     // Asked once, in raw mode and before anything reads the terminal's input:
-    // an agent's pane answers the agent's colour queries with them.
+    // an agent's pane answers the agent's colour queries with them. Only from
+    // a terminal on stdin, which is where crossterm reads keys from too.
     #[cfg(all(unix, feature = "agent-terminal"))]
-    runtime.set_outer_colours(
-        infra::terminal::ask_outer_colours(Duration::from_secs(1))
+    if io::IsTerminal::is_terminal(&io::stdin()) {
+        runtime.set_outer_colours(
+            infra::terminal::ask_outer_colours(
+                io::stdin(),
+                &mut io::stdout(),
+                Duration::from_secs(1),
+            )
             .context("asking the terminal for its colours")?,
-    );
+        );
+    }
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.hide_cursor()?;
 

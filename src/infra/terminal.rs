@@ -83,23 +83,26 @@ const COLOUR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 
 /// Ask the terminal linear-tui runs in for its default colours, so an
 /// agent's pane can answer the agent's colour queries with them. Call with
-/// raw mode on and before anything else reads the terminal's input: its
-/// answers are read straight from `/dev/tty`. A terminal that has not
-/// answered DA1 within `limit` gives no colours; an answer that comes later
-/// reaches linear-tui as key presses, as it would for any program.
+/// raw mode on and before anything else reads the terminal's input: the
+/// query goes to `output` and the answers are read straight from `input`,
+/// the terminal's own descriptor (stdin, as crossterm reads it; never
+/// `/dev/tty`, which macOS's poll cannot watch). The wait is bounded by
+/// `limit` whatever the terminal does: `input` is read only once poll says
+/// it has input. A terminal that has not answered DA1 within `limit` gives
+/// no colours; an answer that comes later reaches linear-tui as key
+/// presses, as it would for any program.
 #[cfg(all(unix, feature = "agent-terminal"))]
-pub fn ask_outer_colours(limit: std::time::Duration) -> std::io::Result<OuterColours> {
-    use std::io::Write as _;
+pub fn ask_outer_colours(
+    input: impl std::os::fd::AsFd,
+    output: &mut impl std::io::Write,
+    limit: std::time::Duration,
+) -> std::io::Result<OuterColours> {
     use std::time::Instant;
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    let mut tty = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")?;
-    tty.write_all(COLOUR_QUERY)?;
-    tty.flush()?;
+    output.write_all(COLOUR_QUERY)?;
+    output.flush()?;
     let deadline = Instant::now() + limit;
     let mut answers = Vec::new();
     let mut buf = [0u8; 1024];
@@ -115,15 +118,54 @@ pub fn ask_outer_colours(limit: std::time::Duration) -> std::io::Result<OuterCol
             return Ok(OuterColours::default());
         }
         let timeout = Timespec::try_from(left).map_err(std::io::Error::other)?;
-        let mut fds = [PollFd::new(&tty, PollFlags::IN)];
-        if poll(&mut fds, Some(&timeout))? == 0 {
-            continue;
+        let mut fds = [PollFd::new(&input, PollFlags::IN)];
+        poll(&mut fds, Some(&timeout))?;
+        match readiness(fds[0].revents()) {
+            Ready::Wait => continue,
+            Ready::Gone => {
+                tracing::info!(
+                    "the terminal's input cannot be waited on ({:?}), so an agent's pane answers colour queries with its own",
+                    fds[0].revents()
+                );
+                return Ok(OuterColours::default());
+            }
+            // Poll said there is input: this read does not wait.
+            Ready::Read => {}
         }
-        let read = rustix::io::read(&tty, &mut buf)?;
+        let read = rustix::io::read(&input, &mut buf)?;
         if read == 0 {
             return Ok(OuterColours::default());
         }
         answers.extend_from_slice(&buf[..read]);
+    }
+}
+
+/// What a poll of the terminal's input says to do next.
+#[cfg(all(unix, feature = "agent-terminal"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ready {
+    /// There is input: a read returns at once.
+    Read,
+    /// Nothing yet: poll again, within the deadline.
+    Wait,
+    /// Poll cannot watch it (POLLNVAL: macOS for `/dev/tty`), or it is in
+    /// error or hung up with nothing left: no answer will come. Never read,
+    /// since a read there would wait with no limit.
+    Gone,
+}
+
+/// What `revents` from polling the terminal's input for `IN` says to do.
+#[cfg(all(unix, feature = "agent-terminal"))]
+fn readiness(revents: rustix::event::PollFlags) -> Ready {
+    use rustix::event::PollFlags;
+    if revents.contains(PollFlags::NVAL) {
+        Ready::Gone
+    } else if revents.contains(PollFlags::IN) {
+        Ready::Read
+    } else if revents.intersects(PollFlags::ERR | PollFlags::HUP) {
+        Ready::Gone
+    } else {
+        Ready::Wait
     }
 }
 
@@ -277,6 +319,76 @@ mod tests {
         ] {
             assert_eq!(rgb_spec(bad), None, "{bad}");
         }
+    }
+
+    /// Only a descriptor poll says has input is read. One poll cannot watch
+    /// (POLLNVAL, which macOS gives for `/dev/tty`) is never read, as a read
+    /// there would wait with no limit; one in error or hung up with nothing
+    /// left to read is the end. Nothing yet is a wait.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[test]
+    fn only_a_descriptor_poll_says_has_input_is_read() {
+        use rustix::event::PollFlags as F;
+        assert_eq!(readiness(F::IN), Ready::Read);
+        assert_eq!(readiness(F::IN | F::HUP), Ready::Read);
+        assert_eq!(readiness(F::NVAL), Ready::Gone);
+        assert_eq!(readiness(F::NVAL | F::IN), Ready::Gone);
+        assert_eq!(readiness(F::ERR), Ready::Gone);
+        assert_eq!(readiness(F::HUP), Ready::Gone);
+        assert_eq!(readiness(F::empty()), Ready::Wait);
+    }
+
+    /// A pseudo-terminal pair, in raw mode as linear-tui keeps its own:
+    /// `ours` is linear-tui's side, `theirs` the terminal's.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn terminal_pair() -> (std::fs::File, std::fs::File) {
+        use rustix::fs::{Mode, OFlags, open};
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+        let theirs = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&theirs).unwrap();
+        unlockpt(&theirs).unwrap();
+        let name = ptsname(&theirs, Vec::new()).unwrap();
+        let ours = open(
+            name.as_c_str(),
+            OFlags::RDWR | OFlags::NOCTTY,
+            Mode::empty(),
+        )
+        .unwrap();
+        let mut termios = tcgetattr(&ours).unwrap();
+        termios.make_raw();
+        tcsetattr(&ours, OptionalActions::Now, &termios).unwrap();
+        (std::fs::File::from(ours), std::fs::File::from(theirs))
+    }
+
+    /// Ask over `ours` with `limit`, on a thread of its own, and give what
+    /// it returned and how long it took; fail if it is still asking at 5 s.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn asked(
+        ours: std::fs::File,
+        limit: std::time::Duration,
+    ) -> (std::io::Result<OuterColours>, std::time::Duration) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut output = ours.try_clone().unwrap();
+            let colours = ask_outer_colours(&ours, &mut output, limit);
+            let _ = tx.send((colours, started.elapsed()));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the colour query did not return within 5 s")
+    }
+
+    /// A terminal that answers nothing gives no colours, at the deadline.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    #[test]
+    fn a_terminal_that_answers_nothing_gives_no_colours_at_the_deadline() {
+        let (ours, _theirs) = terminal_pair();
+        let limit = std::time::Duration::from_millis(100);
+        let (colours, took) = asked(ours, limit);
+        assert_eq!(colours.unwrap(), OuterColours::default());
+        assert!(took >= limit, "{took:?}");
     }
 
     /// A status cannot end the sequence early or add a field.
