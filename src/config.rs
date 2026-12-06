@@ -569,7 +569,9 @@ impl Config {
     }
 }
 
-/// `path` as a person writes it: under the home directory, from `~`.
+/// `path` as a person writes it: under the home directory, from `~/` as
+/// config.toml spells it (the rest keeps the platform's separators, so
+/// `~/dev\app` on Windows), else as it is.
 pub fn home_relative(path: &Path) -> String {
     let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
     match home.as_deref().map(|home| path.strip_prefix(home)) {
@@ -1167,10 +1169,10 @@ mod tests {
             .unwrap()
             .home_dir()
             .to_path_buf();
-        let text = format!(
-            "[agent]\nharness_profile = \"{}\"\n",
-            home.join(".claude-acme").display()
-        );
+        // Quoted by TOML's own rules: a Windows home (`C:\Users\…`) spliced
+        // into a basic string would read as escapes.
+        let folder = toml::Value::String(home.join(".claude-acme").display().to_string());
+        let text = format!("[agent]\nharness_profile = {folder}\n");
         let config = Config::parse(&text).unwrap();
         let r = Path::new("/r");
         let profile = config.harness_profile(r, r).unwrap();

@@ -200,8 +200,8 @@ pub struct AgentStart {
 pub struct ProfileFolder {
     /// The folder as the agent is given it, the home directory expanded.
     pub path: PathBuf,
-    /// The folder as the user reads it, the home directory written as `~`,
-    /// such as `~/.claude-acme`.
+    /// The folder as the user reads it, the home directory written as `~/`,
+    /// such as `~/.claude-acme` (the rest in the platform's separators).
     pub shown: String,
 }
 
