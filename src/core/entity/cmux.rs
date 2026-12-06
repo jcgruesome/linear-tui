@@ -231,6 +231,28 @@ impl CmuxTree {
             .is_some_and(|ws| ws.panes.iter().all(|p| p.surfaces.is_empty()))
     }
 
+    /// Whether a workspace named `title`, in any window, is in `self` and
+    /// not in `before`.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "read only by the cmux of a Unix system")
+    )]
+    pub fn has_new_named(&self, before: &CmuxTree, title: &str) -> bool {
+        let named = |tree: &CmuxTree| -> Vec<(Option<String>, String)> {
+            tree.windows
+                .iter()
+                .flat_map(|w| {
+                    w.workspaces
+                        .iter()
+                        .filter(|ws| ws.title == title)
+                        .map(move |ws| (w.reference.clone(), ws.reference.clone()))
+                })
+                .collect()
+        };
+        let old = named(before);
+        named(self).iter().any(|ws| !old.contains(ws))
+    }
+
     /// Workspaces of `window` in `self` that `before` does not have there,
     /// in tree order.
     #[cfg_attr(
@@ -367,9 +389,10 @@ pub struct Cmux {
 pub struct CmuxLaunch {
     pub cmux: Cmux,
     pub checkout: Embedded,
-    /// The new workspace's terminal and window, filled in once opened, when
-    /// linear-tui runs in cmux and found it there.
-    pub opened: Option<Opened>,
+    /// Filled in once the workspace opened: its terminal and window, when
+    /// linear-tui runs in cmux and found it there, else why it is not
+    /// docked. `None` until then.
+    pub opened: Option<Result<Opened, String>>,
 }
 
 /// The terminal of a hand-off's new workspace, in linear-tui's window.

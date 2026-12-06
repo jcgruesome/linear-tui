@@ -251,6 +251,12 @@ impl App {
                         }
                         if matches!(launch.starter, crate::core::entity::Starter::Cmux(_)) {
                             match (done.dock, hands) {
+                                (None, Some(Hands::Keyboard)) => {
+                                    if let Some(why) = &done.undocked {
+                                        status.push_str(&format!("; not docked: {why}"));
+                                    }
+                                    status.push_str("; g w docks it");
+                                }
                                 (Some(dock), Some(Hands::Keyboard)) => {
                                     let dock = crate::core::entity::Dock {
                                         docked: self.cmux_docked.clone(),

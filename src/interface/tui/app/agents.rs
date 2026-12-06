@@ -1286,9 +1286,12 @@ mod tests {
             .expect("a launch");
         app.outbox.requests.clear();
         if let crate::core::entity::Starter::Cmux(cmux) = &mut launch.starter {
-            cmux.opened = opened.map(|surface| crate::core::entity::Opened {
-                surface: surface.to_string(),
-                window: "window:1".into(),
+            cmux.opened = Some(match opened {
+                Some(surface) => Ok(crate::core::entity::Opened {
+                    surface: surface.to_string(),
+                    window: "window:1".into(),
+                }),
+                None => Err("linear-tui is not running in a cmux terminal".into()),
             });
         }
         app.handle_message(Message::HandedOff(Box::new(launch)));
@@ -1329,7 +1332,12 @@ mod tests {
         let app = cmux_handed_off(Hands::Keyboard, None);
         assert!(!docks(&app));
         let status = app.view.status_message.clone().unwrap_or_default();
-        assert!(status.ends_with("; g w docks it"), "{status}");
+        assert!(
+            status.ends_with(
+                "; not docked: linear-tui is not running in a cmux terminal; g w docks it"
+            ),
+            "{status}"
+        );
     }
 
     /// `g w` asks the dock with what this linear-tui docked last, and the

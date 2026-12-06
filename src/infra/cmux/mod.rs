@@ -43,9 +43,9 @@ pub const NEEDS_UNIX: &str = "cmux needs a Unix system";
 
 /// Open the cmux workspace `launch` names, running linear-tui's launcher,
 /// from linear-tui's own process: the new workspace's terminal when
-/// linear-tui runs in cmux and found it, for a dock. Returns once cmux has
-/// opened it. Runs off the async threads.
-pub async fn start(launch: &Launch) -> Result<Option<Opened>> {
+/// linear-tui runs in cmux and found it, for a dock, else why it is not
+/// docked. Returns once cmux has opened it. Runs off the async threads.
+pub async fn start(launch: &Launch) -> Result<Result<Opened, String>> {
     let launch = launch.clone();
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
     let exe = std::env::current_exe()
@@ -58,18 +58,31 @@ pub async fn start(launch: &Launch) -> Result<Option<Opened>> {
             &state_dir,
             &exe,
             &path,
-            pid,
-            dock::LOOKS,
-            dock::EVERY,
+            Looking {
+                pid,
+                looks: dock::LOOKS,
+                every: dock::EVERY,
+                open_limit: OPEN_LIMIT,
+            },
         )
     })
     .await
     .map_err(|error| anyhow::anyhow!("opening the cmux workspace stopped: {error}"))?
 }
 
+/// How [`start_with`] waits on cmux: linear-tui's process (for its tty),
+/// how many times and how far apart the new workspace is looked for, and
+/// how long `new-workspace` may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Looking {
+    pub pid: u32,
+    pub looks: u32,
+    pub every: Duration,
+    pub open_limit: Duration,
+}
+
 /// [`start`], with the state directory, linear-tui's own program, the
-/// `PATH` cmux is run with, linear-tui's process and how a new workspace
-/// is looked for named.
+/// `PATH` cmux is run with, and how cmux is waited on named.
 ///
 /// In order: refuse without Unix; read the tree and linear-tui's tty
 /// (`ps -o tty= -p <pid>`), cmux not answering failing the hand-off before
@@ -78,29 +91,30 @@ pub async fn start(launch: &Launch) -> Result<Option<Opened>> {
 /// words>`), a word holding `'`, `\` or a control character failing,
 /// naming it; then `new-workspace --name <identifier> --cwd <repository>
 /// --env LINEAR_TUI_STATE_DIR=<state dir> --command <text>`, within
-/// [`OPEN_LIMIT`]. The state directory is always passed, as an argument:
-/// the new terminal does not inherit linear-tui's environment, and its
-/// launcher must find the launch file where it was written. Every failure
-/// until then
-/// removes the launch file, which holds the prompt.
+/// `open_limit`. The state directory is always passed, as an argument: the
+/// new terminal does not inherit linear-tui's environment, and its
+/// launcher must find the launch file where it was written. A failure
+/// until then removes the launch file, which holds the prompt, but for
+/// `new-workspace` not answering in time: cmux may still open the
+/// workspace, so the tree is read again, and the file is removed only when
+/// no workspace named after the issue appeared. One that did appear means
+/// the hand-off has started.
 ///
 /// Once `new-workspace` succeeded the hand-off has started, and nothing
 /// after it fails it. When linear-tui's terminal is in the first tree, the
 /// tree is read up to `looks` times, `every` apart, until a new workspace
-/// named after the issue shows; its one terminal is returned. A new
-/// workspace of any other name is never the hand-off's. Otherwise (not in
-/// cmux, none shown, several, or one without exactly one terminal) `None`
-/// is returned, and why is logged.
+/// named after the issue shows in linear-tui's window; its one terminal is
+/// returned. A new workspace of any other name is never the hand-off's.
+/// Otherwise (not in cmux, no window named, none shown, several, or one
+/// without exactly one terminal) why it is not docked is returned.
 #[cfg(unix)]
 pub fn start_with(
     launch: &Launch,
     state_dir: &Path,
     exe: &Path,
     path: &OsStr,
-    pid: u32,
-    looks: u32,
-    every: Duration,
-) -> Result<Option<Opened>> {
+    looking: Looking,
+) -> Result<Result<Opened, String>> {
     use crate::core::entity::{Starter, command_text, is_identifier};
 
     let Starter::Cmux(cmux) = &launch.starter else {
@@ -115,9 +129,9 @@ pub fn start_with(
     }
     let program = &cmux.cmux.program;
     let before = tree_with(program, path)?;
-    let tty = own_tty_with(pid, path)?;
+    let tty = own_tty_with(looking.pid, path)?;
     let file = crate::infra::launch::write_file(launch, &cmux.checkout, state_dir)?;
-    let opened = (|| {
+    let args = (|| {
         let agent = launch
             .agent
             .as_ref()
@@ -137,7 +151,7 @@ pub fn start_with(
             }
         }
         let text = command_text(&words).expect("each word was checked");
-        let args = [
+        Ok([
             "new-workspace".to_string(),
             "--name".to_string(),
             launch.identifier.clone(),
@@ -150,36 +164,55 @@ pub fn start_with(
             format!("LINEAR_TUI_STATE_DIR={}", utf8(state_dir)?),
             "--command".to_string(),
             text,
-        ];
-        run(program, &args, path, OPEN_LIMIT)
-            .map_err(|error| anyhow::anyhow!("cmux could not open a workspace: {error:#}"))?;
-        Ok(())
+        ])
     })();
-    if let Err(error) = opened {
-        // Nobody will take it now, and it holds the prompt.
-        let _ = std::fs::remove_file(&file);
-        return Err(error);
+    let args = match args {
+        Ok(args) => args,
+        Err(error) => {
+            // Nobody will take it now, and it holds the prompt.
+            let _ = std::fs::remove_file(&file);
+            return Err(error);
+        }
+    };
+    if let Err(error) = run(program, &args, path, looking.open_limit) {
+        if error.downcast_ref::<TimedOut>().is_none() {
+            let _ = std::fs::remove_file(&file);
+            bail!("cmux could not open a workspace: {error:#}");
+        }
+        // cmux may still open it: the tree says whether it did.
+        match tree_with(program, path) {
+            Ok(now) if now.has_new_named(&before, &launch.identifier) => {
+                return Ok(Err(
+                    "cmux was slow to open the workspace, so it is not docked".to_string(),
+                ));
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&file);
+                bail!("cmux could not open a workspace: {error:#}");
+            }
+            Err(read) => bail!(
+                "cmux could not open a workspace: {error:#}; whether it opened is unknown \
+                 ({read:#}), so check cmux before handing off again"
+            ),
+        }
     }
     let Some(place) = before.place_of_tty(&tty) else {
-        tracing::info!(%tty, "linear-tui is not in a cmux terminal: the new workspace is not docked");
-        return Ok(None);
+        return Ok(Err(
+            "linear-tui is not running in a cmux terminal".to_string()
+        ));
     };
     // The new workspace opens in the caller's window, linear-tui's; it is
     // looked for there alone, and a dock names that window.
     let Some(window) = place.window else {
-        tracing::warn!(
-            "cmux did not say which window linear-tui is in: the new workspace is not docked"
-        );
-        return Ok(None);
+        return Ok(Err(
+            "cmux did not say which window linear-tui is in".to_string()
+        ));
     };
-    for _ in 0..looks {
-        std::thread::sleep(every);
+    for _ in 0..looking.looks {
+        std::thread::sleep(looking.every);
         let now = match tree_with(program, path) {
             Ok(now) => now,
-            Err(error) => {
-                tracing::warn!("the new workspace is not docked: {error:#}");
-                return Ok(None);
-            }
+            Err(error) => return Ok(Err(format!("{error:#}"))),
         };
         // Only a new workspace named after the issue (`--name`) is the
         // hand-off's: one the user or another linear-tui opened meanwhile
@@ -193,31 +226,26 @@ pub fn start_with(
             [] => continue,
             [one] => {
                 return Ok(match now.terminals_of(window, one).as_slice() {
-                    [surface] => Some(Opened {
+                    [surface] => Ok(Opened {
                         surface: surface.to_string(),
                         window: window.to_string(),
                     }),
-                    others => {
-                        tracing::warn!(
-                            workspace = %one,
-                            terminals = others.len(),
-                            "the new workspace has not one terminal: it is not docked"
-                        );
-                        None
-                    }
+                    others => Err(format!(
+                        "the new workspace has {} terminals, not one",
+                        others.len()
+                    )),
                 });
             }
             several => {
-                tracing::warn!(
-                    ?several,
-                    "several new workspaces are named after the issue: none is docked"
-                );
-                return Ok(None);
+                return Ok(Err(format!(
+                    "{} new workspaces are named {}",
+                    several.len(),
+                    launch.identifier
+                )));
             }
         }
     }
-    tracing::warn!("cmux did not show the new workspace: it is not docked");
-    Ok(None)
+    Ok(Err("cmux did not show the new workspace".to_string()))
 }
 
 /// Without Unix there is no cmux to open a workspace in.
@@ -227,12 +255,22 @@ pub fn start_with(
     _state_dir: &Path,
     _exe: &Path,
     _path: &OsStr,
-    _pid: u32,
-    _looks: u32,
-    _every: Duration,
-) -> Result<Option<Opened>> {
+    _looking: Looking,
+) -> Result<Result<Opened, String>> {
     bail!(NEEDS_UNIX)
 }
+
+/// A program that did not answer within its limit and was stopped.
+#[derive(Debug)]
+pub(crate) struct TimedOut(String);
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TimedOut {}
 
 /// `path` as text, or an error naming it: cmux takes its arguments as text.
 #[cfg(unix)]
@@ -346,11 +384,11 @@ pub(crate) fn run_program(
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!(
+                return Err(anyhow::Error::new(TimedOut(format!(
                     "{program} {} did not answer within {} seconds and was stopped",
                     args.first().map_or("", String::as_str),
                     limit.as_secs_f32()
-                );
+                ))));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(error) => bail!("could not wait for {program}: {error}"),
@@ -444,22 +482,37 @@ mod tests {
         state: &Path,
         looks: u32,
     ) -> Result<Option<String>> {
-        let _starting = STUBS.read().unwrap();
-        let opened = start_with(
-            launch,
-            state,
-            exe,
-            OsStr::new(&lab.path),
-            4242,
-            looks,
-            Duration::ZERO,
-        );
-        opened.map(|found| {
-            found.map(|opened| {
+        start_opening(lab, launch, exe, state, looks, OPEN_LIMIT).map(|found| {
+            found.ok().map(|opened| {
                 assert_eq!(opened.window, "window:1", "linear-tui's window");
                 opened.surface
             })
         })
+    }
+
+    /// [`start_looking`], `new-workspace` given `open_limit`; what
+    /// `start_with` answered.
+    fn start_opening(
+        lab: &Lab,
+        launch: &Launch,
+        exe: &Path,
+        state: &Path,
+        looks: u32,
+        open_limit: Duration,
+    ) -> Result<Result<Opened, String>> {
+        let _starting = STUBS.read().unwrap();
+        start_with(
+            launch,
+            state,
+            exe,
+            OsStr::new(&lab.path),
+            Looking {
+                pid: 4242,
+                looks,
+                every: Duration::ZERO,
+                open_limit,
+            },
+        )
     }
 
     /// The `--command` text of the one `new-workspace` call, after the
@@ -772,6 +825,114 @@ mod tests {
         assert_eq!(asked, ["tree", "new-workspace", "tree", "tree"]);
         let left = fs::read_dir(lab.state().join("handoff")).unwrap().count();
         assert_eq!(left, 1, "the launch file was removed");
+    }
+
+    /// Outside cmux, the hand-off says why it is not docked.
+    #[test]
+    fn a_hand_off_that_is_not_docked_says_why() {
+        let lab = Lab::new("cmux-why");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys004");
+        let answer = start_opening(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            2,
+            OPEN_LIMIT,
+        );
+        assert_eq!(
+            answer.unwrap(),
+            Err("linear-tui is not running in a cmux terminal".to_string())
+        );
+        lab.own_tty("ttys001");
+        let answer = start_opening(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            1,
+            OPEN_LIMIT,
+        );
+        assert_eq!(
+            answer.unwrap(),
+            Err("cmux did not show the new workspace".to_string())
+        );
+    }
+
+    /// `new-workspace` not answering in time, while cmux opened the
+    /// workspace after all: the hand-off has started, and its launch file
+    /// stays for the launcher.
+    #[test]
+    fn a_slow_new_workspace_that_opened_keeps_the_launch_file() {
+        let lab = Lab::new("cmux-slow-opened");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.tree_after(2, WITH_THE_NEW_WORKSPACE);
+        lab.hang("new-workspace");
+        let answer = start_opening(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            1,
+            Duration::from_millis(200),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            Err("cmux was slow to open the workspace, so it is not docked".to_string())
+        );
+        assert_eq!(
+            fs::read_dir(lab.state().join("handoff")).unwrap().count(),
+            1
+        );
+    }
+
+    /// `new-workspace` not answering in time, with no workspace opened:
+    /// the hand-off fails and its launch file is removed.
+    #[test]
+    fn a_slow_new_workspace_that_never_opened_removes_the_launch_file() {
+        let lab = Lab::new("cmux-slow-none");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.hang("new-workspace");
+        let error = start_opening(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            1,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
+        lab.assert_no_launch_file(&lab.state());
+    }
+
+    /// `new-workspace` not answering in time and the tree not readable:
+    /// whether it opened is unknown, so the launch file stays and the error
+    /// says to check.
+    #[test]
+    fn a_slow_new_workspace_with_no_tree_keeps_the_launch_file() {
+        let lab = Lab::new("cmux-slow-blind");
+        lab.tree(LINEAR_TUI_HERE);
+        lab.own_tty("ttys001");
+        lab.hang("new-workspace");
+        lab.fail_after(3, "tree", "no socket");
+        let error = start_opening(
+            &lab,
+            &launch(&lab, "t", "b", None),
+            &lab.exe(),
+            &lab.state(),
+            1,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("check cmux"), "{error:#}");
+        assert_eq!(
+            fs::read_dir(lab.state().join("handoff")).unwrap().count(),
+            1
+        );
     }
 
     /// cmux not answering before the workspace fails the hand-off: nothing

@@ -115,10 +115,10 @@ impl Lab {
              echo \"$n\" > \"$d/out/count\"\n\
              {{ for a in \"$@\"; do printf '%s\\000' \"$a\"; done; printf '\\n'; }} >> \"$d/out/calls\"\n\
              printf '%s\\n' \"${{CMUX_QUIET-unset}}\" >> \"$d/out/quiet\"\n\
-             if [ -f \"$d/hang-$1\" ]; then exec sleep 30; fi\n\
              if [ -f \"$d/fail-$1\" ]; then cat \"$d/fail-$1\" >&2; exit 1; fi\n\
              if [ -f \"$d/fail-after-$n-$1\" ]; then cat \"$d/fail-after-$n-$1\" >&2; exit 1; fi\n\
              if [ -f \"$d/tree-after-$n.json\" ]; then mv \"$d/tree-after-$n.json\" \"$d/tree.json\"; fi\n\
+             if [ -f \"$d/hang-$1\" ]; then exec sleep 30; fi\n\
              if [ \"$1\" = tree ]; then cat \"$d/tree.json\"; fi\n\
              exit 0\n"
         )

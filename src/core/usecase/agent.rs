@@ -853,6 +853,9 @@ pub struct PickedUp {
     /// The dock that would bring a cmux agent's new workspace beside
     /// linear-tui, when its terminal was found; `None` for any other.
     pub dock: Option<Dock>,
+    /// Why a cmux hand-off's new workspace cannot be docked, when it
+    /// cannot; `None` for any other.
+    pub undocked: Option<String>,
 }
 
 impl PickedUp {
@@ -912,7 +915,9 @@ impl PickedUp {
 /// started, or one in a cmux workspace, has none. A cmux workspace whose
 /// terminal was found once it opened (linear-tui runs in cmux) can be
 /// docked beside linear-tui: the caller is given that dock, for the cmux
-/// program, the issue and that terminal. Any other hand-off has none.
+/// program, the issue and that terminal. One that cannot be docked says why
+/// (linear-tui is not in a cmux terminal, cmux did not show the workspace,
+/// and so on), for the caller to say. Any other hand-off has neither.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -977,13 +982,22 @@ pub fn handed_off(
             .map(|(_, folder)| folder.shown.clone()),
         pane: matches!(launch.starter, Starter::Embedded(_)).then(|| launch.identifier.clone()),
         dock: match &launch.starter {
-            Starter::Cmux(cmux) => cmux.opened.as_ref().map(|opened| Dock {
-                cmux: cmux.cmux.clone(),
-                identifier: launch.identifier.clone(),
-                surface: opened.surface.clone(),
-                window: Some(opened.window.clone()),
-                docked: None,
-            }),
+            Starter::Cmux(cmux) => {
+                cmux.opened
+                    .as_ref()
+                    .and_then(|o| o.as_ref().ok())
+                    .map(|opened| Dock {
+                        cmux: cmux.cmux.clone(),
+                        identifier: launch.identifier.clone(),
+                        surface: opened.surface.clone(),
+                        window: Some(opened.window.clone()),
+                        docked: None,
+                    })
+            }
+            _ => None,
+        },
+        undocked: match &launch.starter {
+            Starter::Cmux(cmux) => cmux.opened.clone().and_then(Result::err),
             _ => None,
         },
     })
@@ -3244,9 +3258,12 @@ mod tests {
             other => panic!("{other:?}"),
         };
         if let Starter::Cmux(cmux) = &mut launch.starter {
-            cmux.opened = opened.map(|surface| crate::core::entity::Opened {
-                surface: surface.to_string(),
-                window: "window:1".into(),
+            cmux.opened = Some(match opened {
+                Some(surface) => Ok(crate::core::entity::Opened {
+                    surface: surface.to_string(),
+                    window: "window:1".into(),
+                }),
+                None => Err("linear-tui is not running in a cmux terminal".into()),
             });
         }
         launch
@@ -3272,13 +3289,18 @@ mod tests {
         assert_eq!(done.dock, Some(wanted));
     }
 
-    /// One whose new terminal was not found has nothing to dock.
+    /// One whose new terminal was not found has nothing to dock, and says
+    /// why.
     #[test]
     fn one_whose_terminal_was_not_found_has_nothing_to_dock() {
         let mut store = store_in_acme();
         let launch = cmux_launch_opened(None);
         let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.dock, None);
+        assert_eq!(
+            done.undocked.as_deref(),
+            Some("linear-tui is not running in a cmux terminal")
+        );
     }
 
     /// An embedded or a command hand-off has nothing to dock.

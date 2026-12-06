@@ -102,7 +102,7 @@ async fn run_request(
                 Starter::Command(_) => crate::infra::handoff::launch(launch).await?,
                 Starter::Embedded(_) => crate::infra::launch::start(launch).await?,
                 // The new workspace's terminal, for a dock once handed off.
-                Starter::Cmux(cmux) => cmux.opened = crate::infra::cmux::start(launch).await?,
+                Starter::Cmux(cmux) => cmux.opened = Some(crate::infra::cmux::start(launch).await?),
             }
             Ok(Message::HandedOff(Box::new(launched)))
         }
