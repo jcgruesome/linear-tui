@@ -167,23 +167,49 @@ hand-off that cannot start an agent changes nothing in Linear.
   queries with a dark default (light text on a dark ground). An
   attaching client sends the outer terminal's foreground and background
   when it knows them, and the host answers with those from then on.
+  linear-tui learns them once at launch, in raw mode and before its own
+  input reader starts, by asking OSC 10 and 11 followed by DA1 and reading
+  `/dev/tty` until DA1's answer (at most a second). The palette (OSC 4) is
+  not passed: the hello's shape is frozen, so palette queries get the
+  emulator's standard palette.
 - **Size.** The PTY starts at 100 by 30 and takes the size of the latest
   attacher. Several attachers may be connected; all see the output. The
   host tells every client the new size, and each resizes its own
-  terminal to match. A pane smaller than that size shows the part of the
+  terminal to match. linear-tui learns a size another attacher gave and
+  does not resize the agent back on its own (two would take turns for
+  ever); a key or paste sent to its pane, or the pane taking the keys,
+  asks for its own size again first. A pane smaller than that size shows the part of the
   grid around the cursor, bottom left first, since agents keep their
   input at the bottom.
 - **A slow client never stalls the agent.** Each client has a bounded
   queue that the host fills without blocking. A client that falls behind
   the bound is dropped; it attaches again and gets a fresh snapshot.
   (linear-tui stops reading while `$EDITOR` runs, so this happens.)
+- **A silent client never holds a connection.** A connection has 5
+  seconds to send its whole hello, and an asker, once answered, 5 seconds
+  to send its stop or leave; past that the host drops it. An attached
+  client may stay idle for as long as it likes.
+- **Input waiting for the agent is bounded.** A client's input comes in
+  frames of up to 16 MiB, each read whole before anything is done with
+  it. One frame at a time is on its way to the agent; a connection whose
+  next frame finds one on its way holds that frame and reads nothing more
+  until its turn, so its client waits on its socket and no input is
+  dropped. So the host holds at most the frame on its way plus one frame
+  per attached connection, and each frame reaches the agent whole, never
+  mixed with another's. The host's own answers to the agent's terminal
+  queries have a budget of their own, 64 KiB, and queue behind the frame
+  on its way; past the budget they are dropped, with a warning in the
+  log: an agent that has left that much unread would not read them
+  either.
 - **Exit.** When the agent exits the host keeps the last screen for 10
   minutes, then removes its socket and lock and exits. (My call.) An
   exited agent does not count as working on the issue: it does not stop
   a hand-off, and a new start takes its place.
 - **Stop.** On `agent stop` the host hangs up the agent's process group,
-  kills the group after 5 seconds if it still runs, then removes its
-  socket and lock and exits.
+  kills the group after 5 seconds if it still runs, then tells every
+  client the agent exited, removes its socket and lock, gives each
+  connection up to a second to write that out, and exits. So a pane ends
+  as exited, on every platform.
 - **Organisation.** A host records the Linear organisation its start
   command was signed in to. Rows show an agent only in that
   organisation. The socket is still named by the issue identifier alone,
@@ -305,7 +331,8 @@ The core stays free of I/O: the use cases ask through new
   `Shift+PageDown` scroll by a page.
 - **Painting.** Cells are painted from the render state into the frame's
   buffer: text, wide cells with their spacers skipped, bold, italic,
-  faint, underline, strikethrough, inverse. Palette colours go out as
+  faint, underline, strikethrough, inverse; concealed text (SGR 8) as
+  blanks in its colours, so it never shows. Palette colours go out as
   indexed colours and unset ones as the terminal's default, so the pane
   follows the user's theme; RGB goes out as RGB.
 - **Cursor.** Shown at the agent's position when the pane is focused and
@@ -343,6 +370,8 @@ A background watcher, like the one for the `agents` command, asks each
 host for its state when linear-tui starts, every 10 seconds, and after a
 start, a stop, or `g w`. It runs inside herdr too. The UI thread never
 waits on a host. Rows show only hosts of the organisation on screen.
+A row shows its host's state; an exited agent (`Done`) marks it done
+while the host keeps its last screen, without counting as working.
 
 ### The recipe (`examples/handoff/host.sh`)
 

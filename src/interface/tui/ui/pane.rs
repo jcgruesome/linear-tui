@@ -65,6 +65,7 @@ fn style_of(cell: &PaneCell) -> Style {
         (cell.underline, Modifier::UNDERLINED),
         (cell.strikethrough, Modifier::CROSSED_OUT),
         (cell.inverse, Modifier::REVERSED),
+        (cell.concealed, Modifier::HIDDEN),
     ] {
         if on {
             modifier |= flag;
@@ -94,6 +95,17 @@ pub fn paint(screen: &PaneScreen, area: Rect, buf: &mut Buffer) {
             let target = &mut buf[(area.x + x, area.y + y)];
             match cell.wide {
                 PaneWide::Spacer => {}
+                // Concealed: a blank in its style, so the text never reaches
+                // the outer terminal, whatever it makes of SGR 8. A wide
+                // cell's second column is left to its spacer, blank too.
+                PaneWide::Wide | PaneWide::Narrow if cell.concealed => {
+                    target.set_symbol(" ").set_style(style_of(cell));
+                    if cell.wide == PaneWide::Wide && x + 1 < area.width {
+                        buf[(area.x + x + 1, area.y + y)]
+                            .set_symbol(" ")
+                            .set_style(style_of(cell));
+                    }
+                }
                 PaneWide::Wide if x + 1 >= area.width => {
                     target.set_symbol(" ").set_style(style_of(cell));
                 }
@@ -185,6 +197,7 @@ mod tests {
             phase,
             keys,
             size: (80, 24),
+            fitted: None,
         }
     }
 
@@ -246,6 +259,26 @@ mod tests {
                 | Modifier::CROSSED_OUT
                 | Modifier::REVERSED
         );
+    }
+
+    /// Concealed text is painted as a blank with its background, and hidden,
+    /// so it never shows, whatever the outer terminal makes of SGR 8.
+    #[test]
+    fn concealed_text_is_painted_blank_and_hidden() {
+        let mut a = cell("s");
+        a.concealed = true;
+        a.bg = PaneColor::Indexed(4);
+        let mut wide = cell("\u{4e2d}");
+        wide.wide = PaneWide::Wide;
+        wide.concealed = true;
+        let mut spacer = cell("");
+        spacer.wide = PaneWide::Spacer;
+        let buf = painted(&screen(3, 1, vec![a, wide, spacer]), Rect::new(0, 0, 3, 1));
+        assert_eq!(buf[(0, 0)].symbol(), " ");
+        assert_eq!(buf[(0, 0)].bg, Color::Indexed(4));
+        assert!(buf[(0, 0)].modifier.contains(Modifier::HIDDEN));
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(2, 0)].symbol(), " ");
     }
 
     /// A cell with no text is a space that keeps its background.

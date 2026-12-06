@@ -122,7 +122,7 @@ impl Host for Infra {
     async fn agents(&self) -> Result<Vec<AgentLink>> {
         let mut agents = herdr_agents();
         let organization = self.acting_organization().map(|org| org.id.to_string());
-        agents.extend(running_hosted(organization).await?);
+        agents.extend(hosted_links(organization).await?);
         Ok(agents)
     }
 
@@ -162,11 +162,12 @@ fn herdr_agents() -> Vec<AgentLink> {
         .unwrap_or_default()
 }
 
-/// The hosted agents still running in `organization`, as any agent is seen.
-/// A build without the feature hosts none.
+/// The hosted agents of `organization`, as any agent is seen: an exited one
+/// as done, which no hand-off counts as working. A build without the feature
+/// hosts none.
 ///
 /// Covers: agent::hosted_rows
-async fn running_hosted(organization: Option<String>) -> Result<Vec<AgentLink>> {
+async fn hosted_links(organization: Option<String>) -> Result<Vec<AgentLink>> {
     #[cfg(all(unix, feature = "agent-terminal"))]
     let hosted = {
         use anyhow::Context as _;
