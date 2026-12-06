@@ -37,7 +37,9 @@ pub async fn dock(dock: &Dock) -> Result<Option<Docked>> {
 /// (`dock.docked`), a refusal failing in its words; then each move. A send-back's rename waits for the move to show, and
 /// fails when it never does. The workspace the agent left is closed only
 /// when a tree read after the move shows it still there and empty; a tree
-/// that cannot be read then closes nothing.
+/// that cannot be read then closes nothing. A split cmux refuses after the
+/// join, which would leave the agent a tab over linear-tui, puts the agent
+/// back in a workspace of its own, and the error says how that went.
 #[cfg(unix)]
 pub fn dock_with(
     dock: &Dock,
@@ -100,7 +102,31 @@ pub fn dock_with(
                 call(Some(&moved), "cmux could not move the agent back")?;
             }
             CmuxStep::JoinPane { .. } => call(None, "cmux could not bring the agent here")?,
-            CmuxStep::SplitOff { .. } => call(None, "cmux could not split the agent off")?,
+            CmuxStep::SplitOff {
+                surface,
+                workspace,
+                window,
+            } => {
+                if let Err(error) = run(program, &step.args(None), path, CALL_LIMIT) {
+                    // Joined but not split off, the agent is a tab over
+                    // linear-tui: put it back in a workspace of its own.
+                    let back = CmuxStep::BreakPane {
+                        surface: surface.clone(),
+                        workspace: workspace.clone(),
+                        window: window.clone(),
+                    };
+                    match run(program, &back.args(None), path, CALL_LIMIT) {
+                        Ok(_) => bail!(
+                            "cmux could not split the agent off: {error:#}; it was moved back \
+                             to a workspace of its own"
+                        ),
+                        Err(again) => bail!(
+                            "cmux could not split the agent off: {error:#}; moving it back \
+                             failed too ({again:#}), so it may be a tab over linear-tui in its pane"
+                        ),
+                    }
+                }
+            }
             CmuxStep::CloseIfEmpty { workspace, window } => match tree_with(program, path) {
                 Ok(now) if now.is_empty_workspace(window, workspace) => call(
                     None,
@@ -403,6 +429,49 @@ mod tests {
             "cmux could not bring the agent here: no such pane"
         );
         assert_eq!(lab.calls(), [words(TREE), words(JOIN)]);
+    }
+
+    /// A split cmux refuses after the join puts the agent back in a
+    /// workspace of its own, and says both.
+    #[test]
+    fn a_failed_split_puts_the_agent_back_and_says_so() {
+        let lab = lab("dock-split", false);
+        lab.fail("split-off", "no room");
+        let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "cmux could not split the agent off: no room; it was moved back to a workspace of its own"
+        );
+        let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
+        assert_eq!(asked, ["tree", "join-pane", "split-off", "break-pane"]);
+        assert_eq!(
+            lab.calls()[3],
+            words(&[
+                "break-pane",
+                "--surface",
+                "surface:7",
+                "--workspace",
+                "workspace:1",
+                "--window",
+                "window:1",
+                "--no-focus"
+            ])
+        );
+    }
+
+    /// When putting the agent back fails too, the error says it may cover
+    /// linear-tui.
+    #[test]
+    fn a_failed_split_that_cannot_be_undone_says_linear_tui_may_be_hidden() {
+        let lab = lab("dock-split-stuck", false);
+        lab.fail("split-off", "no room");
+        lab.fail("break-pane", "stuck");
+        let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "cmux could not split the agent off: no room; moving it back failed too (stuck), \
+             so it may be a tab over linear-tui in its pane"
+        );
     }
 
     /// Outside a cmux terminal nothing is moved: only the tree is read.
