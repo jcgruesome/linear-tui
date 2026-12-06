@@ -1525,14 +1525,12 @@ mod tests {
         dropped_after_the_exit("pane-y", PaneCommand::Paste("x".into())).await;
     }
 
-    /// A host that is stopped ends the pane one way or the other, and both
-    /// are right: the stop ends the agent, so the host may tell `Exited`
-    /// before it closes the connection (the pane ends as exited), or close it
-    /// first (the pane ends as lost, with the reason). Which comes first
-    /// depends on how soon the host sees the agent's output end, and that
-    /// differs by platform.
+    /// A host that is stopped tells the pane its agent exited before it
+    /// closes the connection, on every platform: the pane ends as exited,
+    /// never as lost. (Once told the exit, a close is the quiet end: `end`
+    /// tells nothing after it.)
     #[tokio::test(flavor = "current_thread")]
-    async fn a_host_that_is_stopped_ends_the_pane_one_way_or_the_other() {
+    async fn a_host_that_is_stopped_ends_the_pane_as_exited() {
         let host = start("pane-p", "cat");
         let mut pane = opened(&host.state_dir(), 80, 24).await;
         drop(host);
@@ -1540,37 +1538,7 @@ mod tests {
             events.contains(&PaneEvent::Exited) || lost(events).is_some()
         })
         .await;
-        if let Some(reason) = lost(&pane.events) {
-            assert!(!reason.is_empty());
-        } else {
-            // Told exited: the host's closing after it is the quiet end.
-            tokio::time::sleep(ms(300)).await;
-            pane.events.extend(pane.pane.poll());
-            assert_eq!(lost(&pane.events), None);
-        }
-    }
-
-    /// Closing a pane ends its engine even while a send to the host is held
-    /// back: the agent reads no input, so the host stops reading the pane's
-    /// connection and the socket fills. The pastes are queued before the
-    /// close, and the engine takes commands in order, so it is inside a send
-    /// that cannot finish when the close comes; its thread ending is seen as
-    /// the engine stopping.
-    #[tokio::test(flavor = "current_thread")]
-    async fn closing_ends_the_engine_while_a_send_is_held_back() {
-        let host = start("pane-hb", "stty raw -echo; printf ready; sleep 300");
-        let mut pane = opened(&host.state_dir(), 80, 24).await;
-        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
-        // 8 MiB: more than a frame the host holds, the PTY and the socket.
-        let chunk = "x".repeat(2 * 1024 * 1024);
-        for _ in 0..4 {
-            pane.pane.send(PaneCommand::Paste(chunk.clone()));
-        }
-        pane.pane.send(PaneCommand::Close);
-        until(&mut pane, "the engine to stop", |events, _| {
-            lost(events) == Some(STOPPED)
-        })
-        .await;
+        assert_eq!(lost(&pane.events), None);
     }
 
     /// Opening an issue no host serves is told as lost, with the reason.

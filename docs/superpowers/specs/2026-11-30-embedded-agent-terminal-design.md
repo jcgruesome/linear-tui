@@ -201,8 +201,10 @@ hand-off that cannot start an agent changes nothing in Linear.
   exited agent does not count as working on the issue: it does not stop
   a hand-off, and a new start takes its place.
 - **Stop.** On `agent stop` the host hangs up the agent's process group,
-  kills the group after 5 seconds if it still runs, then removes its
-  socket and lock and exits.
+  kills the group after 5 seconds if it still runs, then tells every
+  client the agent exited, removes its socket and lock, gives each
+  connection up to a second to write that out, and exits. So a pane ends
+  as exited, on every platform.
 - **Organisation.** A host records the Linear organisation its start
   command was signed in to. Rows show an agent only in that
   organisation. The socket is still named by the issue identifier alone,
