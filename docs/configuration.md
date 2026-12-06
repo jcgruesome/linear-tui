@@ -51,7 +51,10 @@ four sections: General, Appearance, Agents, and This directory, the settings
 for the directory linear-tui runs in. The file's path is top right, and the
 help of the setting under the cursor is below the rows. A value drawn dim with
 "(default)" after it is the default, not set in the file; "(none)" means the
-setting has no value.
+setting has no value. A value too long for its column ends in `…`, and shows
+in full above the help while its row is under the cursor; while you type one,
+the field scrolls to keep the cursor in view. A section taller than the
+screen scrolls with the cursor.
 
 | Key | Action |
 | --- | --- |
