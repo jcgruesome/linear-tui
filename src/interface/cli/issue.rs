@@ -1469,7 +1469,10 @@ mod tests {
         let Request::Agent(usecase::agent::Request::Launch(launch)) = &acts[0] else {
             panic!("the command runs first: {acts:?}");
         };
-        assert_eq!(launch.command, "run");
+        assert_eq!(
+            launch.starter,
+            crate::core::entity::Starter::Command("run".into())
+        );
         assert_eq!(
             acts[1..],
             [

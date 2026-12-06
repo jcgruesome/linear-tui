@@ -12,9 +12,11 @@ use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
-use crate::core::entity::Launch;
+#[cfg(unix)]
+use crate::core::entity::Starter;
+use crate::core::entity::{AgentStart, Launch};
 
 /// How long the command gets to open its pane.
 #[cfg(unix)]
@@ -24,9 +26,9 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const SHOWN: usize = 200;
 
-/// How long a prompt file is kept. The command may delete its own sooner.
-#[cfg(unix)]
-const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a prompt file, or a launch file no launcher took, is kept. The
+/// command may delete its own sooner.
+const KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// Run the hand-off command for `launch`. Returns once it has exited.
 #[cfg(unix)]
@@ -54,34 +56,12 @@ async fn launch_in(
     use std::ffi::OsString;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use anyhow::bail;
-
-    // Checked before anything is written: a missing profile folder would
-    // start the agent with a fresh, empty profile. So would a relative one:
-    // the command runs in the workspace, not where linear-tui does.
-    if let Some((_, profile)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
-        let folder = &profile.path;
-        // The config expands a leading `~/` whenever a home directory is
-        // found, so one still here means none was.
-        if folder.to_str().is_some_and(|f| f.starts_with("~/")) {
-            bail!(
-                "the profile folder {} starts with ~/, but no home directory was found to \
-                 expand it",
-                folder.display()
-            );
-        }
-        if !folder.is_absolute() {
-            bail!(
-                "the profile folder {} must be a full path or start with ~/",
-                folder.display()
-            );
-        }
-        if !folder.is_dir() {
-            if folder.exists() {
-                bail!("the profile folder {} is not a folder", folder.display());
-            }
-            bail!("the profile folder {} does not exist", folder.display());
-        }
+    let Starter::Command(command) = &launch.starter else {
+        bail!("an embedded launch is not run by a hand-off command");
+    };
+    // Checked before anything is written.
+    if let Some(agent) = &launch.agent {
+        check_profile(agent)?;
     }
     let dir = state_dir.join("handoff");
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
@@ -110,7 +90,40 @@ async fn launch_in(
             envs.push(("LINEAR_TUI_AGENT_PROFILE_VAR", (*var).into()));
         }
     }
-    run(&launch.command, envs, &dir, &name, workspace, limit).await
+    run(command, envs, &dir, &name, workspace, limit).await
+}
+
+/// Refuse a profile folder the agent could not use, before anything is
+/// written: a missing one would start the agent with a fresh, empty
+/// profile, and so would a relative one, since the agent does not run where
+/// linear-tui does.
+pub(crate) fn check_profile(agent: &AgentStart) -> Result<()> {
+    let Some((_, profile)) = &agent.profile else {
+        return Ok(());
+    };
+    let folder = &profile.path;
+    // The config expands a leading `~/` whenever a home directory is found,
+    // so one still here means none was.
+    if folder.to_str().is_some_and(|f| f.starts_with("~/")) {
+        bail!(
+            "the profile folder {} starts with ~/, but no home directory was found to \
+             expand it",
+            folder.display()
+        );
+    }
+    if !folder.is_absolute() {
+        bail!(
+            "the profile folder {} must be a full path or start with ~/",
+            folder.display()
+        );
+    }
+    if !folder.is_dir() {
+        if folder.exists() {
+            bail!("the profile folder {} is not a folder", folder.display());
+        }
+        bail!("the profile folder {} does not exist", folder.display());
+    }
+    Ok(())
 }
 
 /// Run the show command for `show`: it brings an agent beside linear-tui,
@@ -151,7 +164,7 @@ async fn run(
 ) -> Result<()> {
     use std::process::Stdio;
 
-    use anyhow::{Context, bail};
+    use anyhow::Context;
 
     // What the command says on stderr goes to a file rather than a pipe: a
     // process the command leaves running in the background would hold a
@@ -209,10 +222,11 @@ fn capped(line: &str) -> String {
     }
 }
 
-/// Delete the prompt files in `dir` older than [`KEEP`]. A file that cannot
-/// be read or deleted is left for next time, with a warning in the log.
-#[cfg(unix)]
-fn clear_old(dir: &Path) {
+/// Delete the prompt files and launch files in `dir` older than [`KEEP`]:
+/// a launch file whose launcher never ran would otherwise stay for good. A
+/// file that cannot be read or deleted is left for next time, with a
+/// warning in the log.
+pub(crate) fn clear_old(dir: &std::path::Path) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -257,7 +271,7 @@ mod tests {
     /// A launch of ENG-42 with `command`.
     fn launch(command: &str) -> Launch {
         Launch {
-            command: command.into(),
+            starter: Starter::Command(command.into()),
             issue_id: "i42".into(),
             identifier: "ENG-42".into(),
             title: "Checkout fails".into(),
@@ -411,8 +425,11 @@ mod tests {
         };
         let old = aged("ENG-1-1.md", 25);
         let recent = aged("ENG-2-2.md", 1);
+        // A launch file no launcher ever took goes the same way.
+        let untaken = aged("ENG-3-3.json", 25);
         launch_in(&launch("true"), &dir, &dir, LIMIT).await.unwrap();
         assert!(!old.exists());
+        assert!(!untaken.exists());
         assert!(recent.exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -504,7 +521,7 @@ mod tests {
         let missing = dir.join("nowhere");
         let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", missing.clone())));
         let launch = Launch {
-            command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
+            starter: Starter::Command("touch \"$LINEAR_TUI_WORKSPACE/ran\"".into()),
             ..agent_launch(Some(agent))
         };
         let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
@@ -547,7 +564,7 @@ mod tests {
             Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))),
         );
         let launch = Launch {
-            command: "touch \"$LINEAR_TUI_WORKSPACE/ran\"".into(),
+            starter: Starter::Command("touch \"$LINEAR_TUI_WORKSPACE/ran\"".into()),
             ..agent_launch(Some(agent))
         };
         let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::IssueId;
+use super::{Embedded, IssueId};
 
 /// Where an agent was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -57,11 +57,29 @@ pub struct Hosted {
 }
 
 impl Hosted {
+    /// The agent's own words: those after `--` when the host runs
+    /// linear-tui's launcher (`<program> agent launch <file> -- …`), else the
+    /// whole command.
+    pub fn agent_words(&self) -> &[String] {
+        match self.command.as_slice() {
+            [_, agent, launch, _, dashes, words @ ..]
+                if agent == "agent"
+                    && launch == "launch"
+                    && dashes == "--"
+                    && !words.is_empty() =>
+            {
+                words
+            }
+            whole => whole,
+        }
+    }
+
     /// The agent as the rest of linear-tui sees any agent: its pane is its
-    /// identifier, and it is named by the program it runs.
+    /// identifier, and it is named by the program it runs (the agent, not
+    /// the launcher that became it).
     pub fn link(&self) -> AgentLink {
         let agent = self
-            .command
+            .agent_words()
             .first()
             .and_then(|program| std::path::Path::new(program).file_name())
             .map(|name| name.to_string_lossy().into_owned())
@@ -160,12 +178,24 @@ impl Handoff {
     }
 }
 
-/// What starting a coding agent on an issue takes: the command the user
-/// configured, and what it is told about the issue.
+/// How a hand-off starts its agent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Starter {
+    /// The user's `handoff` command, shell text run as before
+    /// (`terminal = "command"`).
+    Command(String),
+    /// linear-tui's own terminal: a hosted agent running linear-tui's
+    /// launcher, which makes the worktree and becomes the agent.
+    #[allow(dead_code, reason = "built by agent::hand_off from plan task 7")]
+    Embedded(Box<Embedded>),
+}
+
+/// What starting a coding agent on an issue takes: how it starts, and what
+/// it is told about the issue.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
-    /// The shell command that starts the agent.
-    pub command: String,
+    /// How the agent starts.
+    pub starter: Starter,
     pub issue_id: IssueId,
     /// `ENG-42`.
     pub identifier: String,
@@ -239,6 +269,47 @@ mod tests {
             labels,
             ["working", "waiting for you", "idle", "done", "unknown"]
         );
+    }
+
+    /// A host running `command`, on ENG-1.
+    fn host_running(command: &[&str]) -> Hosted {
+        Hosted {
+            identifier: "ENG-1".into(),
+            organization: None,
+            command: command.iter().map(|w| w.to_string()).collect(),
+            cwd: PathBuf::from("/r"),
+            status: AgentStatus::Working,
+            title: String::new(),
+            showable: true,
+        }
+    }
+
+    /// A host running linear-tui's launcher is named after the agent the
+    /// launcher becomes, by the words after `--`.
+    #[test]
+    fn a_launchers_host_is_named_after_its_agent() {
+        let host = host_running(&[
+            "/x/linear-tui",
+            "agent",
+            "launch",
+            "/s/f.json",
+            "--",
+            "claude",
+            "--x",
+        ]);
+        assert_eq!(host.agent_words(), ["claude", "--x"]);
+        assert_eq!(host.link().agent, "claude");
+    }
+
+    /// Any other host is named by the program it runs, its words all its
+    /// own.
+    #[test]
+    fn any_other_host_is_named_by_its_program() {
+        let host = host_running(&["/usr/bin/claude", "--verbose"]);
+        assert_eq!(host.agent_words(), ["/usr/bin/claude", "--verbose"]);
+        assert_eq!(host.link().agent, "claude");
+        let bare = host_running(&["/x/linear-tui", "agent", "launch", "/s/f.json", "--"]);
+        assert_eq!(bare.agent_words().len(), 5);
     }
 
     /// A hand-off says what it did once herdr took it.

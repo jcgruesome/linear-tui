@@ -70,7 +70,9 @@ async fn start(args: &[String], host: &impl Host) -> Result<String> {
     ))
 }
 
-/// `agent list`: every hosted agent, running or exited.
+/// `agent list`: every hosted agent, running or exited, shown by the
+/// agent's own words (not the launcher a hand-off ran); `--json` keeps the
+/// host's command whole and names the agent in `agent`.
 ///
 /// Covers: agent::list
 async fn list(args: &[String], host: &impl Host) -> Result<String> {
@@ -78,7 +80,17 @@ async fn list(args: &[String], host: &impl Host) -> Result<String> {
     args.positionals::<0>(LIST_USAGE)?;
     let hosted = host.hosted().await?;
     let listed = usecase::agent::list(&hosted);
-    let value = serde_json::to_value(&listed).context("writing the hosted agents as JSON")?;
+    let mut value = serde_json::to_value(&listed).context("writing the hosted agents as JSON")?;
+    let entries = value
+        .as_array_mut()
+        .expect("a list of hosted agents is a JSON array");
+    for (entry, hosted) in entries.iter_mut().zip(&listed) {
+        let agent = hosted.link().agent;
+        entry
+            .as_object_mut()
+            .expect("a hosted agent is a JSON object")
+            .insert("agent".into(), agent.into());
+    }
     Ok(output(&args, table(&listed), value))
 }
 
@@ -118,7 +130,7 @@ fn table(listed: &[&Hosted]) -> String {
             "| {} | {} | {} | {} |\n",
             cell(&hosted.identifier),
             cell(&state),
-            cell(&one_line(&hosted.command)),
+            cell(&one_line(hosted.agent_words())),
             cell(&hosted.cwd.display().to_string()),
         ));
     }
@@ -405,12 +417,41 @@ mod tests {
                 "identifier": "ENG-42",
                 "organization": "org-1",
                 "command": ["claude", "--verbose"],
+                "agent": "claude",
                 "cwd": "/w/ENG-42",
                 "status": "working",
                 "title": "t",
                 "showable": true
             }])
         );
+    }
+
+    /// An agent linear-tui's launcher became is listed by the agent's own
+    /// words and named after it; `--json` keeps the host's command whole.
+    #[tokio::test]
+    async fn agent_list_names_a_launchers_agent() {
+        let launched = Hosted {
+            command: args(&[
+                "/x/linear-tui",
+                "agent",
+                "launch",
+                "/s/f.json",
+                "--",
+                "claude",
+                "--x",
+            ]),
+            ..hosted("ENG-42", AgentStatus::Working, true)
+        };
+        let host = FakeHost::new(vec![launched]);
+        let table = list(&[], &host).await.unwrap();
+        assert!(
+            table.contains("| ENG-42 | working | claude --x | /w/ENG-42 |"),
+            "{table}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&list(&args(&["--json"]), &host).await.unwrap()).unwrap();
+        assert_eq!(json[0]["agent"], "claude");
+        assert_eq!(json[0]["command"].as_array().unwrap().len(), 7);
     }
 
     /// A prompt of 500 characters on many lines, as a hand-off passes.

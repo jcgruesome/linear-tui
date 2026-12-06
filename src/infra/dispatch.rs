@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 
 use crate::core::entity::Handoff;
 use crate::core::entity::Page;
+use crate::core::entity::Starter;
 use crate::core::message::Message;
 use crate::core::usecase::{
     Request, agent, cycle, favorite, issue, notes, project, settings, team, user, view,
@@ -96,7 +97,10 @@ async fn run_request(
             Ok(Message::Mutated(handoff.done()))
         }
         Request::Agent(agent::Request::Launch(launch)) => {
-            crate::infra::handoff::launch(launch).await?;
+            match &launch.starter {
+                Starter::Command(_) => crate::infra::handoff::launch(launch).await?,
+                Starter::Embedded(_) => crate::infra::launch::start(launch).await?,
+            }
             Ok(Message::HandedOff(Box::new(launch.clone())))
         }
         Request::Agent(agent::Request::Show(show)) => {

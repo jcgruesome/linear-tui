@@ -12,7 +12,8 @@ use std::path::Path;
 use super::{Refusal, issue};
 use crate::core::entity::{
     AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, HostStart, Hosted, IssueId, Launch,
-    Notes, ProfileFolder, Show, StateType, WorkflowState, harness, is_identifier, plain_words,
+    Notes, ProfileFolder, Show, Starter, StateType, WorkflowState, harness, is_identifier,
+    plain_words,
 };
 use crate::core::store::Store;
 
@@ -235,7 +236,7 @@ pub fn hand_off(
         issue.identifier
     ));
     Ok(Request::Launch(Launch {
-        command: command.to_string(),
+        starter: Starter::Command(command.to_string()),
         issue_id: issue_id.clone(),
         identifier: issue.identifier.clone(),
         title: issue.title.clone(),
@@ -669,7 +670,7 @@ mod tests {
     #[test]
     fn handing_off_asks_for_the_configured_command() {
         let launch = launch(&store_with_eng_42(), &Notes::default());
-        assert_eq!(launch.command, "run");
+        assert_eq!(launch.starter, Starter::Command("run".into()));
         assert_eq!(launch.issue_id, eng_42());
         assert_eq!(launch.identifier, "ENG-42");
         assert_eq!(launch.title, "Checkout fails on empty cart");

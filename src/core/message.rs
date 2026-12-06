@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn a_failed_hand_off_says_so() {
         let launch = Launch {
-            command: "run".into(),
+            starter: crate::core::entity::Starter::Command("run".into()),
             issue_id: "i".into(),
             identifier: "ENG-42".into(),
             title: String::new(),

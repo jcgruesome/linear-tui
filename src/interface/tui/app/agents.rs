@@ -241,7 +241,7 @@ mod tests {
     /// A launch for ENG-42 (`i1`) that took no notes along.
     fn launch() -> crate::core::entity::Launch {
         crate::core::entity::Launch {
-            command: "run".into(),
+            starter: crate::core::entity::Starter::Command("run".into()),
             issue_id: "i1".into(),
             identifier: "ENG-42".into(),
             title: "t".into(),

@@ -98,7 +98,6 @@ impl From<WorktreePlanFile> for WorktreePlan {
 
 /// Write `file` to `<dir>/<identifier>-<milliseconds>.json`, owner-only,
 /// and say where.
-#[allow(dead_code, reason = "written by the embedded hand-off (plan task 6)")]
 pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
     if file.version != VERSION {
         bail!(

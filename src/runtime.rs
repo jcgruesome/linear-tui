@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::core::entity::{Hosted, Origin, PaneCommand};
+use crate::core::entity::{Hosted, Origin, PaneCommand, Starter};
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -757,10 +757,15 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
             "Agent not moved: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::Launch(launch)) => Some((
-            format!(
-                "would hand {} off with `{}`",
-                launch.identifier, launch.command
-            ),
+            match &launch.starter {
+                Starter::Command(command) => {
+                    format!("would hand {} off with `{command}`", launch.identifier)
+                }
+                Starter::Embedded(_) => format!(
+                    "would start the agent on {} in linear-tui's own terminal",
+                    launch.identifier
+                ),
+            },
             "Hand-off held: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((
@@ -930,7 +935,7 @@ mod tests {
             ))
         );
         let launch = Request::Agent(agent::Request::Launch(crate::core::entity::Launch {
-            command: "run".into(),
+            starter: crate::core::entity::Starter::Command("run".into()),
             issue_id: "i1".into(),
             identifier: "ENG-42".into(),
             title: "t".into(),
@@ -960,7 +965,7 @@ mod tests {
         app.handing_off = Some("i1".into());
         app.request(Request::Agent(agent::Request::Launch(
             crate::core::entity::Launch {
-                command: "run".into(),
+                starter: crate::core::entity::Starter::Command("run".into()),
                 issue_id: "i1".into(),
                 identifier: "ENG-42".into(),
                 title: "t".into(),
