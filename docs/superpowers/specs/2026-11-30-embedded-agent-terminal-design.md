@@ -363,6 +363,8 @@ A background watcher, like the one for the `agents` command, asks each
 host for its state when linear-tui starts, every 10 seconds, and after a
 start, a stop, or `g w`. It runs inside herdr too. The UI thread never
 waits on a host. Rows show only hosts of the organisation on screen.
+A row shows its host's state; an exited agent (`Done`) marks it done
+while the host keeps its last screen, without counting as working.
 
 ### The recipe (`examples/handoff/host.sh`)
 

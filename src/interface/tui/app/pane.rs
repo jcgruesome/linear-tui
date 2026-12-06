@@ -199,6 +199,8 @@ impl App {
                 pane.phase = PanePhase::Exited;
                 let had_keys = pane.take_keys();
                 self.guard_keys(had_keys, now);
+                // Its row marks it done as soon as the hosts answer.
+                self.outbox.agents_changed = true;
             }
             PaneEvent::Lost(reason) => match pane.phase {
                 PanePhase::Open => {
@@ -972,6 +974,17 @@ mod tests {
         assert_eq!(pane(&app).phase, PanePhase::Exited);
         assert_eq!(keys(&app), Side::Board);
         assert_eq!(pane(&app).screen, screen("a"));
+    }
+
+    /// When the agent exits, the hosts are asked again, so its row marks it
+    /// done without waiting for the next look.
+    #[test]
+    fn when_the_agent_exits_its_row_follows() {
+        let mut app = app();
+        opened(&mut app);
+        app.outbox.agents_changed = false;
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert!(app.outbox.agents_changed);
     }
 
     /// Keys typed for the agent just after it exits are swallowed, not run

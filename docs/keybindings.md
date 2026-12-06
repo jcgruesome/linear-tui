@@ -155,6 +155,10 @@ every key goes to the agent.
   the leave key closes the pane, `Ctrl+C` still quits, and any other key
   only shows a status; an error, the help or a picker open over it takes the
   keys first. Beside the board, `g` `w` on its issue closes it.
+- An agent linear-tui hosts marks its issue's row with its state, as herdr's
+  agents do, and once it has exited with `✓` for as long as its host keeps its
+  last screen (10 minutes). An exited agent does not count as working on the
+  issue: it can be handed off again.
 - `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.

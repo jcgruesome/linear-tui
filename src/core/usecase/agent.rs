@@ -40,7 +40,9 @@ pub enum Request {
 /// The hosted agents of one organisation, as [`hosted_rows`] splits them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostedRows {
-    /// Still running: they mark rows and count as working.
+    /// Every one of the organisation, as it marks its issue's row: a running
+    /// one counts as working, an exited one marks the row done and counts as
+    /// nothing.
     pub links: Vec<AgentLink>,
     /// Every one of the organisation, exited too: `g w` reaches them.
     pub hosted: Vec<Hosted>,
@@ -51,19 +53,16 @@ pub struct HostedRows {
 /// Only the hosted agents of the organisation on screen count, since an
 /// issue identifier alone does not tell two workspaces apart. Of those, the
 /// ones still running mark their issue's row and count as working on it. One
-/// that has exited marks no row, so its issue can be handed off again, but it
-/// is kept in `hosted`: its last screen is still there for `g w` to show.
+/// that has exited marks its row as done for as long as its host keeps its
+/// last screen, which `g w` shows; it does not count as working, so its issue
+/// can be handed off again.
 pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
     let hosted: Vec<Hosted> = hosted
         .iter()
         .filter(|h| h.organization.as_deref() == organization)
         .cloned()
         .collect();
-    let links = hosted
-        .iter()
-        .filter(|h| h.status != AgentStatus::Done)
-        .map(Hosted::link)
-        .collect();
+    let links = hosted.iter().map(Hosted::link).collect();
     HostedRows { links, hosted }
 }
 
@@ -1397,11 +1396,14 @@ mod tests {
         assert_eq!(rows.hosted[0].identifier, "ENG-42");
     }
 
-    /// A hosted agent that has exited marks no row, and is kept for `g w`.
+    /// A hosted agent that has exited marks its row as done while its last
+    /// screen is kept, and is kept for `g w`.
     #[test]
-    fn an_exited_hosted_agent_marks_no_row_and_is_kept_for_g_w() {
+    fn an_exited_hosted_agent_marks_its_row_done_and_is_kept_for_g_w() {
         let rows = hosted_rows(&[hosted("ENG-42", AgentStatus::Done)], Some("acme"));
-        assert!(rows.links.is_empty());
+        assert_eq!(rows.links.len(), 1);
+        assert_eq!(rows.links[0].status, AgentStatus::Done);
+        assert_eq!(rows.links[0].issue.as_deref(), Some("ENG-42"));
         assert_eq!(rows.hosted.len(), 1);
     }
 
