@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::core::entity::{Hosted, Origin};
+use crate::core::entity::{Hosted, Origin, PaneCommand};
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -606,12 +606,15 @@ impl Runtime {
 }
 
 /// How far the app reaches into an agent's pane, noted before an action of
-/// the control channel so that whatever the action added can be undone.
+/// the control channel so that whatever the action changed can be undone.
+/// A snapshot, not a count, so an action that took one thing out and put
+/// another in is caught too.
 struct Reach {
     /// What was queued for the pane's engine.
-    sent: usize,
-    /// The `OpenPane` and `ClosePane` requests queued.
-    asked: usize,
+    sent: Vec<PaneCommand>,
+    /// The `OpenPane` and `ClosePane` requests queued, each with where it
+    /// stood in the queue.
+    asked: Vec<(usize, Request)>,
     /// Whether the pane had the keys.
     keys: bool,
 }
@@ -619,35 +622,41 @@ struct Reach {
 impl Reach {
     fn of(app: &App) -> Self {
         Self {
-            sent: app.outbox.pane.len(),
+            sent: app.outbox.pane.clone(),
             asked: app
                 .outbox
                 .requests
                 .iter()
-                .filter(|r| is_pane_request(r))
-                .count(),
+                .enumerate()
+                .filter(|(_, request)| is_pane_request(request))
+                .map(|(at, request)| (at, request.clone()))
+                .collect(),
             keys: pane_has_the_keys(app),
         }
     }
 
-    /// Undo what was added to `app` since `self` was noted: what was queued
-    /// for the pane, the pane requests past those there were, and the keys
-    /// given to the pane. Whether there was anything to undo.
+    /// Undo what changed in `app` since `self` was noted: what is queued
+    /// for the pane and the pane requests are put back as they were, each
+    /// request where it stood, and the keys given to the pane are taken
+    /// back. Requests that are not a pane's stay as the action left them.
+    /// Whether there was anything to undo.
     fn undo(&self, app: &mut App) -> bool {
         let mut slipped = false;
-        if app.outbox.pane.len() > self.sent {
-            app.outbox.pane.truncate(self.sent);
+        if app.outbox.pane != self.sent {
+            app.outbox.pane.clone_from(&self.sent);
             slipped = true;
         }
-        let mut seen = 0;
-        app.outbox.requests.retain(|request| {
-            if !is_pane_request(request) {
-                return true;
+        let asked_now = app.outbox.requests.iter().filter(|r| is_pane_request(r));
+        if !asked_now.eq(self.asked.iter().map(|(_, request)| request)) {
+            app.outbox
+                .requests
+                .retain(|request| !is_pane_request(request));
+            for (at, request) in &self.asked {
+                let at = (*at).min(app.outbox.requests.len());
+                app.outbox.requests.insert(at, request.clone());
             }
-            seen += 1;
-            seen <= self.asked
-        });
-        slipped |= seen > self.asked;
+            slipped = true;
+        }
         if !self.keys && pane_has_the_keys(app) {
             if let Some(pane) = app.pane.as_mut() {
                 pane.keys = Side::Board;
@@ -793,6 +802,62 @@ mod tests {
     use crate::core::usecase::settings;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
+
+    fn open_pane(identifier: &str) -> Request {
+        Request::Agent(agent::Request::OpenPane {
+            identifier: identifier.into(),
+        })
+    }
+
+    fn key(c: char) -> crate::core::entity::PaneCommand {
+        crate::core::entity::PaneCommand::Key(crate::core::entity::PaneKey {
+            code: crate::core::entity::PaneKeyCode::Char(c),
+            ctrl: false,
+            alt: false,
+            shift: false,
+            text: Some(c.to_string()),
+        })
+    }
+
+    /// An action that took a pane request out and put another in, as many
+    /// as there were, is caught and undone: the requests are put back as
+    /// they were, and a board request it added stays.
+    #[test]
+    fn undo_catches_a_pane_request_swapped_for_another() {
+        let mut app = App::new(&Config::default());
+        let board = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
+        app.outbox.requests = [open_pane("ENG-1")].into();
+        let before = Reach::of(&app);
+        app.outbox.requests = [open_pane("ENG-2"), board.clone()].into();
+        assert!(before.undo(&mut app));
+        assert_eq!(app.outbox.requests, [open_pane("ENG-1"), board]);
+    }
+
+    /// An action that took a key queued for the pane out and put another
+    /// in is caught and undone: the queue is put back as it was.
+    #[test]
+    fn undo_catches_a_key_for_the_pane_swapped_for_another() {
+        let mut app = App::new(&Config::default());
+        app.outbox.pane = vec![key('a')];
+        let before = Reach::of(&app);
+        app.outbox.pane = vec![key('b')];
+        assert!(before.undo(&mut app));
+        assert_eq!(app.outbox.pane, [key('a')]);
+    }
+
+    /// An action that reached nothing of the pane has nothing undone.
+    #[test]
+    fn undo_leaves_an_action_that_reached_nothing_of_the_pane() {
+        let mut app = App::new(&Config::default());
+        let board = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
+        app.outbox.requests = [open_pane("ENG-1")].into();
+        app.outbox.pane = vec![key('a')];
+        let before = Reach::of(&app);
+        app.outbox.requests.push_back(board.clone());
+        assert!(!before.undo(&mut app));
+        assert_eq!(app.outbox.requests, [open_pane("ENG-1"), board]);
+        assert_eq!(app.outbox.pane, [key('a')]);
+    }
 
     #[test]
     fn a_frame_reads_as_text_with_wide_characters_whole() {
