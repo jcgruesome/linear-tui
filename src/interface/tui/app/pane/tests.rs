@@ -10,7 +10,7 @@ use super::*;
 use crate::config::Config;
 use crate::core::entity::{Hosted, PaneCell, PaneCommand, PaneEvent, PaneKey, PaneModes};
 use crate::core::usecase::{Request, agent};
-use crate::interface::tui::app::{App, FormField, IssueSource, ListRow};
+use crate::interface::tui::app::{App, FormField, InputMode, IssueSource, ListRow, Popup};
 use crate::interface::tui::pane_key::pane_key;
 
 fn hosted(identifier: &str) -> Hosted {

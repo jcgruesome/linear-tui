@@ -106,6 +106,9 @@ wires the two outer layers together, and what every outer layer is handed.
       `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
       the app holds it: who has the keys, the exit guard, paste, scrolling,
       the wheel; `pane/paste.rs` a paste, `pane/tests.rs` its tests),
+      `front.rs` (`Front`: what is in front, the one place that says what
+      covers what, which a key press, a paste, a click and the status bar
+      ask),
       `settings.rs` (the
       settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and

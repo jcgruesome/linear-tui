@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 
-use super::{App, InputMode, Popup};
+use super::{App, Front};
 use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneKeyCode, PaneScreen};
 use crate::core::usecase::{agent, notes};
 use crate::interface::tui::layout::{first_row, inner, split};
@@ -386,22 +386,9 @@ impl App {
 
     /// Whether key presses go to the agent: a pane opening or open holds
     /// the keys, and no overlay (an error, the help, a popup, a field being
-    /// typed in) is over it.
+    /// typed in) is over it ([`Front::Pane`]).
     pub fn pane_has_keys(&self) -> bool {
-        !self.overlay_open()
-            && self
-                .pane
-                .as_ref()
-                .is_some_and(|pane| pane.is_live() && pane.keys == Side::Pane)
-    }
-
-    /// Whether an overlay (an error, the help, a popup, a field being typed
-    /// in) is over whatever holds the keys.
-    fn overlay_open(&self) -> bool {
-        self.view.error_popup.is_some()
-            || self.view.show_help
-            || self.view.popup != Popup::None
-            || self.view.input_mode != InputMode::Normal
+        self.front() == Front::Pane
     }
 
     /// A key press while the pane holds the keys. The leave key closes a
@@ -509,8 +496,7 @@ impl App {
     /// control channel acted since the person last did.
     pub fn pane_waits(&self) -> bool {
         self.control_acted_last
-            && self.pane_covers_board()
-            && !self.overlay_open()
+            && self.front() == Front::CoveredBoard
             && self
                 .pane
                 .as_ref()

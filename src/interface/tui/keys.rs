@@ -17,7 +17,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::core::entity::Priority;
 use crate::interface::tui::app::{
-    App, FormField, Hands, Input, InputMode, Nav, Popup, Screen, TeamSection,
+    App, FormField, Front, Hands, Input, InputMode, Nav, Screen, TeamSection,
 };
 use crate::interface::tui::grouping::Preset;
 use crate::interface::tui::pane_key::pane_key;
@@ -1193,8 +1193,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    // What is in front meets the press first (`App::front`).
+    let front = app.front();
+
     // The agent's pane holding the keys gets every press, Ctrl+C too.
-    if app.pane_has_keys() {
+    if front == Front::Pane {
         app.key_to_pane(key);
         return;
     }
@@ -1205,13 +1208,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     // Error popup dismisses on any key
-    if app.view.error_popup.is_some() {
+    if front == Front::Error {
         app.dismiss_error();
         return;
     }
 
     // Help overlay: j/k scrolls, anything else closes
-    if app.view.show_help {
+    if front == Front::Help {
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => app.scroll_help(1),
             KeyCode::Char('k') | KeyCode::Up => app.scroll_help(-1),
@@ -1226,19 +1229,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     // The palette types into its own query.
-    if app.view.popup == Popup::Palette {
+    if front == Front::Palette {
         crate::interface::tui::palette::handle_key(app, key);
         return;
     }
 
     // Popup takes priority
-    if app.view.popup != Popup::None {
+    if front == Front::Picker {
         handle_popup_keys(app, key);
         return;
     }
 
     if let Some(pane) = &app.pane
-        && app.view.input_mode == InputMode::Normal
+        && matches!(front, Front::CoveredBoard | Front::Board)
     {
         if pane_key(&key).is_some_and(|pressed| app.leave_key.is_pressed_as(&pressed)) {
             app.leave_key_pressed();
@@ -1246,7 +1249,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         // The board is never driven blind: under a pane that covers it, a
         // press reaches no binding.
-        if app.pane_covers_board() {
+        if front == Front::CoveredBoard {
             if pane.has_ended() {
                 let status = format!(
                     "{}'s agent {}: {} closes its pane",
@@ -1487,7 +1490,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::core::entity::Issue;
-    use crate::interface::tui::app::{IssueSource, Screen};
+    use crate::interface::tui::app::{IssueSource, Popup, Screen};
     use crossterm::event::{KeyEventKind, KeyEventState};
 
     fn press(app: &mut App, code: KeyCode) {

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::super::{App, Popup};
+use super::super::{App, Front};
 use super::PanePhase;
 use crate::core::entity::PaneCommand;
 use crate::interface::tui::keys::{TextField, handle_key, text_field};
@@ -119,18 +119,17 @@ impl App {
         }
     }
 
-    /// What a paste would go to, the pane aside: in the order a key press
-    /// meets them in `handle_key`, a text field as the key handler's own
-    /// contexts tell it.
+    /// What a paste would go to, the pane aside: what is in front
+    /// ([`App::front`]), a text field as the key handler's own contexts
+    /// tell it.
     pub(super) fn paste_front(&self) -> PasteFront {
-        if self.view.error_popup.is_some() || self.view.show_help {
-            PasteFront::Nothing
-        } else if self.view.popup == Popup::Palette {
-            PasteFront::Palette
-        } else if self.view.popup != Popup::None {
-            PasteFront::Picker
-        } else {
-            text_field(self).map_or(PasteFront::Nothing, PasteFront::Text)
+        match self.front() {
+            Front::Error | Front::Help => PasteFront::Nothing,
+            Front::Palette => PasteFront::Palette,
+            Front::Picker => PasteFront::Picker,
+            Front::Input | Front::Pane | Front::CoveredBoard | Front::Board => {
+                text_field(self).map_or(PasteFront::Nothing, PasteFront::Text)
+            }
         }
     }
 }
