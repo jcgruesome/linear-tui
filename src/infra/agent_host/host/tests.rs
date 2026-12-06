@@ -893,6 +893,34 @@ async fn an_attach_that_waits_too_long_is_refused() {
     assert_ne!(hello.status, AgentStatus::Done);
 }
 
+/// An attacher that waited and then left is not registered when the screen
+/// turns copyable before the loop has heard it left: its connection has
+/// dropped its queue (and sends `Gone` after), so the queue takes nothing,
+/// and the host serves on. Built by hand, as the gap between the two is too
+/// short to hit from outside.
+#[test]
+fn a_waiting_attacher_that_left_is_not_registered() {
+    let scratch = scratch("host-leftwaiting");
+    let (_runtime, mut host) = Host::start(config_for(&scratch, "cat")).unwrap();
+    let (queue, frames) = mpsc::channel(host.client_queue);
+    drop(frames);
+    let (kill, _killed) = oneshot::channel();
+    let now = Instant::now();
+    let waiting = Pending {
+        client: Client { queue, kill },
+        cols: 100,
+        rows: 30,
+        fg: None,
+        bg: None,
+        since: now,
+    };
+    host.pending.insert(7, waiting);
+    assert!(copyable(&host.term));
+    host.register_pending(now).unwrap();
+    assert!(host.pending.is_empty());
+    assert!(host.clients.is_empty());
+}
+
 /// Clients are told of the exit once the output has ended, and not before.
 #[test]
 fn the_exit_waits_for_the_output_to_end() {

@@ -711,10 +711,16 @@ impl Host {
             refuse(entry, reason);
             return Ok(());
         }
-        entry
+        // A new queue has room for the screen, so only a closed one refuses
+        // it: a waiting attacher that left, whose `Gone` is still on its way.
+        // The agent stays at its size, as after any refusal from here on.
+        if entry
             .queue
             .try_send(Frame::Snapshot(snapshot.to_vec()))
-            .expect("a new queue has room for the screen");
+            .is_err()
+        {
+            return Ok(());
+        }
         if deferred {
             // Its hello went out while it waited, and a snapshot does not
             // carry the title.
