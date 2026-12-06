@@ -319,7 +319,7 @@ cat \"{t}/cwd-$5\"
             checkouts.push(repo);
         }
         self.tree(&format!(
-            r#"{{"windows":[{{"workspaces":[{{"ref":"workspace:1","title":"w","panes":[{{"surfaces":[{}]}}]}}]}}]}}"#,
+            r#"{{"windows":[{{"ref":"window:1","workspaces":[{{"ref":"workspace:1","title":"w","panes":[{{"surfaces":[{}]}}]}}]}}]}}"#,
             surfaces.join(",")
         ));
         checkouts

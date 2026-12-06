@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-use crate::core::entity::Launch;
+use crate::core::entity::{Launch, Opened};
 
 pub mod agents;
 pub mod dock;
@@ -45,7 +45,7 @@ pub const NEEDS_UNIX: &str = "cmux needs a Unix system";
 /// from linear-tui's own process: the new workspace's terminal when
 /// linear-tui runs in cmux and found it, for a dock. Returns once cmux has
 /// opened it. Runs off the async threads.
-pub async fn start(launch: &Launch) -> Result<Option<String>> {
+pub async fn start(launch: &Launch) -> Result<Option<Opened>> {
     let launch = launch.clone();
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
     let exe = std::env::current_exe()
@@ -100,7 +100,7 @@ pub fn start_with(
     pid: u32,
     looks: u32,
     every: Duration,
-) -> Result<Option<String>> {
+) -> Result<Option<Opened>> {
     use crate::core::entity::{Starter, command_text, is_identifier};
 
     let Starter::Cmux(cmux) = &launch.starter else {
@@ -160,10 +160,18 @@ pub fn start_with(
         let _ = std::fs::remove_file(&file);
         return Err(error);
     }
-    if before.place_of_tty(&tty).is_none() {
+    let Some(place) = before.place_of_tty(&tty) else {
         tracing::info!(%tty, "linear-tui is not in a cmux terminal: the new workspace is not docked");
         return Ok(None);
-    }
+    };
+    // The new workspace opens in the caller's window, linear-tui's; it is
+    // looked for there alone, and a dock names that window.
+    let Some(window) = place.window else {
+        tracing::warn!(
+            "cmux did not say which window linear-tui is in: the new workspace is not docked"
+        );
+        return Ok(None);
+    };
     for _ in 0..looks {
         std::thread::sleep(every);
         let now = match tree_with(program, path) {
@@ -177,15 +185,18 @@ pub fn start_with(
         // hand-off's: one the user or another linear-tui opened meanwhile
         // never is.
         let named: Vec<&str> = now
-            .new_workspaces(&before)
+            .new_workspaces(window, &before)
             .into_iter()
-            .filter(|workspace| now.title_of(workspace) == Some(launch.identifier.as_str()))
+            .filter(|workspace| now.title_of(window, workspace) == Some(launch.identifier.as_str()))
             .collect();
         match named.as_slice() {
             [] => continue,
             [one] => {
-                return Ok(match now.terminals_of(one).as_slice() {
-                    [surface] => Some(surface.to_string()),
+                return Ok(match now.terminals_of(window, one).as_slice() {
+                    [surface] => Some(Opened {
+                        surface: surface.to_string(),
+                        window: window.to_string(),
+                    }),
                     others => {
                         tracing::warn!(
                             workspace = %one,
@@ -219,7 +230,7 @@ pub fn start_with(
     _pid: u32,
     _looks: u32,
     _every: Duration,
-) -> Result<Option<String>> {
+) -> Result<Option<Opened>> {
     bail!(NEEDS_UNIX)
 }
 
@@ -429,7 +440,7 @@ mod tests {
         looks: u32,
     ) -> Result<Option<String>> {
         let _starting = STUBS.read().unwrap();
-        start_with(
+        let opened = start_with(
             launch,
             state,
             exe,
@@ -437,7 +448,13 @@ mod tests {
             4242,
             looks,
             Duration::ZERO,
-        )
+        );
+        opened.map(|found| {
+            found.map(|opened| {
+                assert_eq!(opened.window, "window:1", "linear-tui's window");
+                opened.surface
+            })
+        })
     }
 
     /// The `--command` text of the one `new-workspace` call, after the
@@ -624,10 +641,10 @@ mod tests {
     }
 
     /// linear-tui (`surface:1` on `ttys001`) in `workspace:1`.
-    const LINEAR_TUI_HERE: &str = r#"{"windows":[{"workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]}]}]}"#;
+    const LINEAR_TUI_HERE: &str = r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]}]}]}"#;
 
     /// [`LINEAR_TUI_HERE`], and the new `workspace:9` holding `surface:9`.
-    const WITH_THE_NEW_WORKSPACE: &str = r#"{"windows":[{"workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]},{"ref":"workspace:9","title":"ENG-42","panes":[{"ref":"pane:9","surfaces":[{"ref":"surface:9","type":"terminal","tty":"/dev/ttys009"}]}]}]}]}"#;
+    const WITH_THE_NEW_WORKSPACE: &str = r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:1","title":"linear","panes":[{"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"/dev/ttys001"}]}]},{"ref":"workspace:9","title":"ENG-42","panes":[{"ref":"pane:9","surfaces":[{"ref":"surface:9","type":"terminal","tty":"/dev/ttys009"}]}]}]}]}"#;
 
     /// When linear-tui runs in cmux, the new workspace's terminal is found,
     /// to dock.

@@ -60,6 +60,7 @@ pub fn dock_with(
         &tty,
         &dock.surface,
         &dock.identifier,
+        dock.window.as_deref(),
         dock.docked.as_ref(),
     )
     .map_err(|refusal| anyhow!("{refusal}"))?;
@@ -76,12 +77,17 @@ pub fn dock_with(
         };
         match &step {
             CmuxStep::BreakPane { .. } => call(None, "cmux could not move the agent back")?,
-            CmuxStep::RenameWhenMoved { surface, from, .. } => {
+            CmuxStep::RenameWhenMoved {
+                surface,
+                from,
+                window,
+                ..
+            } => {
                 let mut moved = None;
                 for _ in 0..looks {
                     std::thread::sleep(every);
                     let now = tree_with(program, path)?;
-                    if let Some(workspace) = now.workspace_of(surface)
+                    if let Some(workspace) = now.workspace_of(window, surface)
                         && workspace != from
                     {
                         moved = Some(workspace.to_string());
@@ -95,8 +101,8 @@ pub fn dock_with(
             }
             CmuxStep::JoinPane { .. } => call(None, "cmux could not bring the agent here")?,
             CmuxStep::SplitOff { .. } => call(None, "cmux could not split the agent off")?,
-            CmuxStep::CloseIfEmpty { workspace } => match tree_with(program, path) {
-                Ok(now) if now.is_empty_workspace(workspace) => call(
+            CmuxStep::CloseIfEmpty { workspace, window } => match tree_with(program, path) {
+                Ok(now) if now.is_empty_workspace(window, workspace) => call(
                     None,
                     &format!("cmux could not close the empty workspace {workspace}"),
                 )?,
@@ -146,7 +152,7 @@ mod tests {
             r#",{"ref":"workspace:5","title":"ENG-5","panes":[{"ref":"pane:5","surfaces":[{"ref":"surface:5","type":"terminal","tty":"/dev/ttys001"}]}]}"#
         };
         format!(
-            r#"{{"windows":[{{"workspaces":[
+            r#"{{"windows":[{{"ref":"window:1","workspaces":[
                 {{"ref":"workspace:1","title":"linear","panes":[{{"ref":"pane:1","surfaces":[{{"ref":"surface:1","type":"terminal","tty":"/dev/ttys000"}}]}}{beside}]}},
                 {{"ref":"workspace:3","title":"ENG-7","panes":[{{"ref":"pane:3","surfaces":[{{"ref":"surface:7","type":"terminal","tty":"/dev/ttys002"}}]}}]}}{away}
             ]}}]}}"#
@@ -192,6 +198,7 @@ mod tests {
             },
             identifier: identifier.into(),
             surface: surface.into(),
+            window: Some("window:1".into()),
             docked,
         };
         let _starting = STUBS.read().unwrap();
@@ -219,6 +226,8 @@ mod tests {
         "surface:7",
         "--workspace",
         "workspace:3",
+        "--window",
+        "window:1",
         "--no-focus",
     ];
     const SPLIT: &[&str] = &[
@@ -228,22 +237,34 @@ mod tests {
         "right",
         "--workspace",
         "workspace:1",
+        "--window",
+        "window:1",
         "--focus",
         "false",
     ];
-    const CLOSE: &[&str] = &["close-workspace", "--workspace", "workspace:3"];
+    const CLOSE: &[&str] = &[
+        "close-workspace",
+        "--workspace",
+        "workspace:3",
+        "--window",
+        "window:1",
+    ];
     const BREAK_5: &[&str] = &[
         "break-pane",
         "--surface",
         "surface:5",
         "--workspace",
         "workspace:1",
+        "--window",
+        "window:1",
         "--no-focus",
     ];
     const RENAME_5: &[&str] = &[
         "rename-workspace",
         "--workspace",
         "workspace:9",
+        "--window",
+        "window:1",
         "--",
         "ENG-5",
     ];

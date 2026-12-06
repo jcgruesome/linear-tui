@@ -173,6 +173,7 @@ pub fn jump(
             cmux: cmux.clone(),
             identifier: identifier.to_string(),
             surface: agent.pane.clone(),
+            window: agent.window.clone(),
             docked: None,
         }));
     }
@@ -199,7 +200,12 @@ pub fn jump(
 /// The agent's terminal must be a cmux surface (`surface:7`) and the issue
 /// an identifier, else it is refused. linear-tui's place is the terminal on
 /// its tty: without one, or when cmux gives its pane no reference,
-/// linear-tui is not running in a cmux terminal and nothing moves. A dock
+/// linear-tui is not running in a cmux terminal and nothing moves. A ref
+/// names a workspace, pane or surface within a window (cmux takes
+/// `--window` as their context), so a dock is made within linear-tui's
+/// window alone, every move naming it: when cmux gives that window no ref
+/// nothing moves, and an agent in another window (`agent_window`, as it was
+/// listed) is refused. A dock
 /// of linear-tui's own terminal (an agent sharing its tty, such as one
 /// suspended in the shell linear-tui runs in) is refused. The agent's
 /// workspace is the one its terminal is in now: in none, its terminal is
@@ -223,6 +229,7 @@ pub fn dock(
     tty: &str,
     surface: &str,
     identifier: &str,
+    agent_window: Option<&str>,
     docked: Option<&Docked>,
 ) -> Result<Vec<CmuxStep>, Refusal> {
     if !is_surface(surface) {
@@ -235,26 +242,35 @@ pub fn dock(
         surface: own,
         pane: Some(pane),
         workspace: here,
+        window,
     }) = tree.place_of_tty(tty)
     else {
         return Err(Refusal::NotInCmux);
     };
+    let Some(window) = window else {
+        return Err(Refusal::NoWindowRef);
+    };
+    if agent_window != Some(window) {
+        return Err(Refusal::OtherWindow(surface.to_string()));
+    }
     if surface == own {
         return Err(Refusal::OwnTerminal(surface.to_string()));
     }
     let agent_workspace = tree
-        .workspace_of(surface)
+        .workspace_of(window, surface)
         .ok_or_else(|| Refusal::AgentGone(surface.to_string()))?;
     let send_back = |surface: &str, title: &str| {
         [
             CmuxStep::BreakPane {
                 surface: surface.to_string(),
                 workspace: here.to_string(),
+                window: window.to_string(),
             },
             CmuxStep::RenameWhenMoved {
                 surface: surface.to_string(),
                 from: here.to_string(),
                 title: title.to_string(),
+                window: window.to_string(),
             },
         ]
     };
@@ -263,7 +279,9 @@ pub fn dock(
     }
     let mut steps: Vec<CmuxStep> = docked
         .filter(|d| {
-            d.surface != surface && d.surface != own && tree.workspace_of(&d.surface) == Some(here)
+            d.surface != surface
+                && d.surface != own
+                && tree.workspace_of(window, &d.surface) == Some(here)
         })
         .map(|d| send_back(&d.surface, &d.identifier).to_vec())
         .unwrap_or_default();
@@ -272,13 +290,16 @@ pub fn dock(
             target_pane: pane.to_string(),
             surface: surface.to_string(),
             workspace: agent_workspace.to_string(),
+            window: window.to_string(),
         },
         CmuxStep::SplitOff {
             surface: surface.to_string(),
             workspace: here.to_string(),
+            window: window.to_string(),
         },
         CmuxStep::CloseIfEmpty {
             workspace: agent_workspace.to_string(),
+            window: window.to_string(),
         },
     ]);
     Ok(steps)
@@ -956,10 +977,11 @@ pub fn handed_off(
             .map(|(_, folder)| folder.shown.clone()),
         pane: matches!(launch.starter, Starter::Embedded(_)).then(|| launch.identifier.clone()),
         dock: match &launch.starter {
-            Starter::Cmux(cmux) => cmux.opened.as_ref().map(|surface| Dock {
+            Starter::Cmux(cmux) => cmux.opened.as_ref().map(|opened| Dock {
                 cmux: cmux.cmux.clone(),
                 identifier: launch.identifier.clone(),
-                surface: surface.clone(),
+                surface: opened.surface.clone(),
+                window: Some(opened.window.clone()),
                 docked: None,
             }),
             _ => None,
@@ -2545,16 +2567,18 @@ mod tests {
     /// ENG-7 (`surface:7`) alone in `workspace:3`, and the one on ENG-5
     /// (`surface:5`) in `workspace:1`, beside linear-tui.
     fn dock_tree() -> CmuxTree {
-        CmuxTree::parse(
-            r#"{"windows":[{"workspaces":[
+        CmuxTree::parse(&dock_tree_json()).unwrap()
+    }
+
+    /// [`dock_tree`] as cmux prints it.
+    fn dock_tree_json() -> String {
+        r#"{"windows":[{"ref":"window:1","workspaces":[
                 {"ref":"workspace:1","title":"linear","panes":[
                     {"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"ttys001"}]},
                     {"ref":"pane:2","surfaces":[{"ref":"surface:5","type":"terminal","tty":"ttys005"}]}]},
                 {"ref":"workspace:3","title":"ENG-7","panes":[
                     {"ref":"pane:3","surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
-            ]}]}"#,
-        )
-        .unwrap()
+            ]}]}"#.to_string()
     }
 
     /// The three moves that dock `surface:7` from `workspace:3`.
@@ -2564,13 +2588,16 @@ mod tests {
                 target_pane: "pane:1".into(),
                 surface: "surface:7".into(),
                 workspace: "workspace:3".into(),
+                window: "window:1".into(),
             },
             CmuxStep::SplitOff {
                 surface: "surface:7".into(),
                 workspace: "workspace:1".into(),
+                window: "window:1".into(),
             },
             CmuxStep::CloseIfEmpty {
                 workspace: "workspace:3".into(),
+                window: "window:1".into(),
             },
         ]
     }
@@ -2581,11 +2608,13 @@ mod tests {
             CmuxStep::BreakPane {
                 surface: "surface:5".into(),
                 workspace: "workspace:1".into(),
+                window: "window:1".into(),
             },
             CmuxStep::RenameWhenMoved {
                 surface: "surface:5".into(),
                 from: "workspace:1".into(),
                 title: "ENG-5".into(),
+                window: "window:1".into(),
             },
         ]
     }
@@ -2595,7 +2624,14 @@ mod tests {
     #[test]
     fn docking_moves_the_agent_beside_linear_tui() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Ok(docks_7())
         );
     }
@@ -2604,27 +2640,36 @@ mod tests {
     /// it holding nothing: the lone agent's workspace is closed.
     #[test]
     fn the_lone_agents_workspace_is_closed() {
-        let after =
-            CmuxTree::parse(r#"{"windows":[{"workspaces":[{"ref":"workspace:3","panes":[]}]}]}"#)
-                .unwrap();
-        let steps = dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", None).unwrap();
-        let Some(CmuxStep::CloseIfEmpty { workspace }) = steps.last() else {
+        let after = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:3","panes":[]}]}]}"#,
+        )
+        .unwrap();
+        let steps = dock(
+            &dock_tree(),
+            "ttys001",
+            "surface:7",
+            "ENG-7",
+            Some("window:1"),
+            None,
+        )
+        .unwrap();
+        let Some(CmuxStep::CloseIfEmpty { workspace, window }) = steps.last() else {
             panic!("{steps:?}");
         };
-        assert!(after.is_empty_workspace(workspace));
+        assert!(after.is_empty_workspace(window, workspace));
     }
 
     /// A workspace with any other surface, of any kind, is left as it is.
     #[test]
     fn a_workspace_with_any_other_surface_is_left() {
         let after = CmuxTree::parse(
-            r#"{"windows":[{"workspaces":[{"ref":"workspace:3","panes":[
+            r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:3","panes":[
                 {"ref":"pane:4","surfaces":[{"ref":"surface:8","type":"terminal","tty":"ttys008"}]}]}]}]}"#,
         )
         .unwrap();
-        assert!(!after.is_empty_workspace("workspace:3"));
+        assert!(!after.is_empty_workspace("window:1", "workspace:3"));
         let gone = CmuxTree::parse(r#"{"windows":[]}"#).unwrap();
-        assert!(!gone.is_empty_workspace("workspace:3"));
+        assert!(!gone.is_empty_workspace("window:1", "workspace:3"));
     }
 
     /// What linear-tui docked last, `surface:5` on ENG-5.
@@ -2647,7 +2692,8 @@ mod tests {
                 "/dev/ttys001",
                 "surface:7",
                 "ENG-7",
-                Some(&docked_5())
+                Some("window:1"),
+                Some(&docked_5()),
             ),
             Ok(wanted)
         );
@@ -2658,7 +2704,14 @@ mod tests {
     #[test]
     fn an_agent_linear_tui_did_not_dock_is_never_sent_back() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Ok(docks_7())
         );
     }
@@ -2672,7 +2725,14 @@ mod tests {
             identifier: "ENG-7".into(),
         };
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", Some(&this)),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&this)
+            ),
             Ok(docks_7())
         );
         let elsewhere = Docked {
@@ -2685,10 +2745,62 @@ mod tests {
                 "ttys001",
                 "surface:7",
                 "ENG-7",
-                Some(&elsewhere)
+                Some("window:1"),
+                Some(&elsewhere),
             ),
             Ok(docks_7())
         );
+    }
+
+    /// When cmux names no window for linear-tui, nothing moves: no move
+    /// could say which window its refs are in.
+    #[test]
+    fn without_linear_tuis_window_nothing_docks() {
+        let tree = CmuxTree::parse(
+            &dock_tree_json().replace(r#"{"ref":"window:1","workspaces""#, r#"{"workspaces""#),
+        )
+        .unwrap();
+        assert_eq!(
+            dock(&tree, "ttys001", "surface:7", "ENG-7", None, None),
+            Err(Refusal::NoWindowRef)
+        );
+    }
+
+    /// An agent listed in another window than linear-tui's is refused, and
+    /// so is one whose window cmux did not name.
+    #[test]
+    fn an_agent_in_another_window_is_refused() {
+        for window in [Some("window:2"), None] {
+            assert_eq!(
+                dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", window, None),
+                Err(Refusal::OtherWindow("surface:7".into())),
+                "{window:?}"
+            );
+        }
+    }
+
+    /// Every move names linear-tui's window.
+    #[test]
+    fn every_move_names_linear_tuis_window() {
+        let docked = Docked {
+            surface: "surface:5".into(),
+            identifier: "ENG-5".into(),
+        };
+        let steps = dock(
+            &dock_tree(),
+            "ttys001",
+            "surface:7",
+            "ENG-7",
+            Some("window:1"),
+            Some(&docked),
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 5);
+        for step in steps {
+            let args = step.args(Some("workspace:9"));
+            let at = args.iter().position(|a| a == "--window").expect("a window");
+            assert_eq!(args[at + 1], "window:1", "{args:?}");
+        }
     }
 
     /// linear-tui's own terminal is never docked, nor sent back as the one
@@ -2696,7 +2808,14 @@ mod tests {
     #[test]
     fn linear_tuis_own_terminal_is_never_docked_or_sent_back() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:1", "ENG-1", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:1",
+                "ENG-1",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::OwnTerminal("surface:1".into()))
         );
         let own = Docked {
@@ -2704,7 +2823,14 @@ mod tests {
             identifier: "ENG-1".into(),
         };
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", Some(&own)),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&own)
+            ),
             Ok(docks_7())
         );
     }
@@ -2714,7 +2840,14 @@ mod tests {
     #[test]
     fn an_agent_already_beside_linear_tui_is_sent_back() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:5", "ENG-5", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:5",
+                "ENG-5",
+                Some("window:1"),
+                None
+            ),
             Ok(sends_5_back())
         );
     }
@@ -2723,7 +2856,14 @@ mod tests {
     #[test]
     fn outside_a_cmux_terminal_nothing_docks() {
         assert_eq!(
-            dock(&dock_tree(), "ttys009", "surface:7", "ENG-7", None),
+            dock(
+                &dock_tree(),
+                "ttys009",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::NotInCmux)
         );
     }
@@ -2732,14 +2872,21 @@ mod tests {
     #[test]
     fn a_pane_with_no_ref_cannot_be_docked_into() {
         let tree = CmuxTree::parse(
-            r#"{"windows":[{"workspaces":[
+            r#"{"windows":[{"ref":"window:1","workspaces":[
                 {"ref":"workspace:1","panes":[{"surfaces":[{"ref":"surface:1","type":"terminal","tty":"ttys001"}]}]},
                 {"ref":"workspace:3","panes":[{"surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
             ]}]}"#,
         )
         .unwrap();
         assert_eq!(
-            dock(&tree, "ttys001", "surface:7", "ENG-7", None),
+            dock(
+                &tree,
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::NotInCmux)
         );
     }
@@ -2748,7 +2895,14 @@ mod tests {
     #[test]
     fn an_agent_whose_terminal_is_gone_is_refused() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:99", "ENG-7", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:99",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::AgentGone("surface:99".into()))
         );
     }
@@ -2757,7 +2911,14 @@ mod tests {
     #[test]
     fn a_pane_that_is_not_a_surface_is_refused() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "w1:p1", "ENG-7", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "w1:p1",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::NotASurface("w1:p1".into()))
         );
     }
@@ -2766,7 +2927,14 @@ mod tests {
     #[test]
     fn an_identifier_that_is_not_one_is_refused() {
         assert_eq!(
-            dock(&dock_tree(), "ttys001", "surface:7", "ENG-7; x", None),
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7; x",
+                Some("window:1"),
+                None
+            ),
             Err(Refusal::NotAnIdentifier("ENG-7; x".into()))
         );
     }
@@ -2790,6 +2958,7 @@ mod tests {
             cwd: None,
             issue: Some(issue.into()),
             source,
+            window: Some("window:1".into()),
         }
     }
 
@@ -2812,6 +2981,7 @@ mod tests {
                 cmux: a_cmux(),
                 identifier: "ENG-7".into(),
                 surface: "surface:7".into(),
+                window: Some("window:1".into()),
                 docked: None,
             }))
         );
@@ -3074,7 +3244,10 @@ mod tests {
             other => panic!("{other:?}"),
         };
         if let Starter::Cmux(cmux) = &mut launch.starter {
-            cmux.opened = opened.map(String::from);
+            cmux.opened = opened.map(|surface| crate::core::entity::Opened {
+                surface: surface.to_string(),
+                window: "window:1".into(),
+            });
         }
         launch
     }
@@ -3092,6 +3265,7 @@ mod tests {
             cmux: cmux.cmux.clone(),
             identifier: "ENG-42".into(),
             surface: "surface:9".into(),
+            window: Some("window:1".into()),
             docked: None,
         };
         let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();

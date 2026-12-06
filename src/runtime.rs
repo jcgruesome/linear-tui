@@ -2094,6 +2094,7 @@ mod tests {
                     cwd: None,
                     issue: Some("ENG-42".into()),
                     source: crate::core::entity::AgentSource::Cmux,
+                    window: Some("window:1".into()),
                 }]);
             let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
             assert_eq!(reply.error, Some(KEYBOARD_ONLY.into()));

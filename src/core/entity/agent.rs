@@ -75,6 +75,10 @@ pub struct AgentLink {
     /// Where the agent was found.
     #[serde(default)]
     pub source: AgentSource,
+    /// The cmux window its terminal is in, for an agent in cmux whose
+    /// window cmux named; `None` for any other.
+    #[serde(default)]
+    pub window: Option<String>,
 }
 
 /// An agent in a host process of linear-tui's own.
@@ -145,6 +149,7 @@ impl Hosted {
             cwd: Some(self.cwd.clone()),
             issue: Some(self.identifier.clone()),
             source: AgentSource::Host,
+            window: None,
         }
     }
 }

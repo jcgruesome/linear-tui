@@ -216,6 +216,14 @@ pub enum Refusal {
     /// The agent to dock is in no cmux terminal any more.
     #[error("The agent's terminal is gone: {0}")]
     AgentGone(String),
+    /// cmux gave linear-tui's window no ref, so no move can name it.
+    #[error("cmux did not say which window linear-tui is in, so nothing is moved")]
+    NoWindowRef,
+    /// The agent's terminal is in another cmux window than linear-tui's.
+    #[error(
+        "The agent's terminal {0} is in another cmux window: move it to linear-tui's window to dock it"
+    )]
+    OtherWindow(String),
     /// The terminal to dock is linear-tui's own.
     #[error("`{0}` is linear-tui's own terminal: it is not docked")]
     OwnTerminal(String),

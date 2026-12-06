@@ -33,8 +33,8 @@ pub use agent::*;
 // The tree's parts (`cmux::Workspace`, …) stay under `cmux::`: `Workspace`
 // already names a Linear workspace here.
 pub use cmux::{
-    Cmux, CmuxLaunch, CmuxStep, CmuxTree, Dock, Docked, TreeTerminal, command_text, is_surface,
-    issue_in_branch,
+    Cmux, CmuxLaunch, CmuxStep, CmuxTree, Dock, Docked, Opened, TreeTerminal, command_text,
+    is_surface, issue_in_branch,
 };
 pub use cycle::*;
 pub use favorite::*;

@@ -1115,6 +1115,7 @@ mod tests {
             cwd: None,
             issue: Some(issue.into()),
             source,
+            window: Some("window:1".into()),
         }
     }
 
@@ -1285,7 +1286,10 @@ mod tests {
             .expect("a launch");
         app.outbox.requests.clear();
         if let crate::core::entity::Starter::Cmux(cmux) = &mut launch.starter {
-            cmux.opened = opened.map(String::from);
+            cmux.opened = opened.map(|surface| crate::core::entity::Opened {
+                surface: surface.to_string(),
+                window: "window:1".into(),
+            });
         }
         app.handle_message(Message::HandedOff(Box::new(launch)));
         app

@@ -331,7 +331,10 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   sent back until it has docked something. On an agent already beside
   linear-tui, `g` `w` sends it back. linear-tui's own terminal is never
   listed or docked, even when an agent shares it (one suspended in the
-  shell linear-tui runs in). The agent
+  shell linear-tui runs in). A dock is made within linear-tui's own cmux
+  window, every move naming it (`--window`): an agent in another window is
+  refused, and so is any dock when cmux's tree does not name linear-tui's
+  window. The agent
   keeps running throughout. The workspace the agent left is closed only when
   cmux's tree, read again after the move, shows it empty; one that still
   holds anything (your editor, another agent, a browser) is left alone. Through the control channel it is refused, as
@@ -343,6 +346,9 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
 | --- | --- |
 | linear-tui is not running in a cmux terminal | Run linear-tui in a cmux terminal |
 | The agent's terminal is gone | Nothing: the agent's terminal was closed |
+| The agent is in another cmux window | Move it to linear-tui's window |
+| cmux did not say which window linear-tui is in | Nothing linear-tui can set: report it with your cmux version |
+| The terminal is linear-tui's own | Nothing: an agent sharing linear-tui's terminal is not docked |
 
 cmux is run as a program with its arguments, never through a shell. The one
 thing cmux runs as shell text, the workspace's command, holds only

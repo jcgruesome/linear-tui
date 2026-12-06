@@ -64,6 +64,7 @@ pub(crate) fn agent_on(
         cwd: Some(cwd.into()),
         issue: Some(issue),
         source: AgentSource::Cmux,
+        window: terminal.window.clone(),
     })
 }
 
@@ -210,6 +211,7 @@ mod tests {
                 cwd: Some(cwds[0].clone()),
                 issue: Some("ENG-1".into()),
                 source: AgentSource::Cmux,
+                window: Some("window:1".into()),
             }]
         );
     }

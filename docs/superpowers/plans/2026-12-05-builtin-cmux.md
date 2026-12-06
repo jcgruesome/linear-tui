@@ -483,6 +483,8 @@ No implementing agent runs these: they need the real cmux, real agents, and a Li
 8. Quit linear-tui while an agent works in cmux: relaunch, the row is marked, `g w` docks it.
 9. linear-tui in another terminal with `terminal = "cmux"`: `g h` opens the workspace without docking; `g w` says linear-tui is not running in a cmux terminal.
 10. With your `agents = cmux-agents.sh` still set beside `terminal = "cmux"`: rows are marked once, and `g w` docks through the built-in path.
+11. (Added 2026-12-06, review I4.) Two cmux windows: confirm `cmux tree --all --json` gives each window a `ref` (`window:1`); without one linear-tui refuses every dock ("cmux did not say which window linear-tui is in"). With an agent in a second window, `g w` is refused as in another window; with linear-tui and an agent in one window while a workspace of the same ref number exists in the other window, docking and sending back move and close only workspaces of linear-tui's window. The risk this checks: cmux's help gives `--window` as the "Window context for workspace/pane/surface refs and indexes", so refs may be per window.
+12. (Added 2026-12-06, review I1.) Run linear-tui with `LINEAR_TUI_STATE_DIR` set to a scratch folder: a cmux hand-off's launcher finds its launch file there (cmux's `--env` reached the workspace's command).
 
 ## Calls the author made
 
