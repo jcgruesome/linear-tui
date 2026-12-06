@@ -415,4 +415,115 @@ mod tests {
             assert_eq!(encode(term, &key), bytes, "{key:?}");
         }
     }
+
+    /// Ctrl with a symbol typed with Shift sends that symbol's control byte,
+    /// whether or not the outer terminal reported the Shift; under the Kitty
+    /// protocol, the unshifted key with Ctrl and Shift.
+    #[test]
+    fn ctrl_with_a_shifted_symbol_sends_its_control_byte() {
+        let legacy = terminal();
+        let kitty = fed(b"\x1b[>1u");
+        let cases: Vec<(&Terminal, char, &[u8], &[u8])> = vec![
+            (&legacy, '_', b"\x1f", b"\x1f"),
+            (&legacy, '^', b"\x1e", b"\x1e"),
+            (&legacy, '?', b"\x7f", b"\x7f"),
+            (&kitty, '_', b"\x1b[45;6u", b"\x1b[45;6u"),
+            (&kitty, '^', b"\x1b[54;6u", b"\x1b[54;6u"),
+            (&kitty, '?', b"\x1b[47;6u", b"\x1b[47;6u"),
+        ];
+        for (term, c, without_shift, with_shift) in cases {
+            let key = with(typed(c), true, false, false);
+            assert_eq!(encode(term, &key), without_shift, "{key:?}");
+            let key = with(typed(c), true, false, true);
+            assert_eq!(encode(term, &key), with_shift, "{key:?}");
+        }
+    }
+
+    /// Ctrl+@ is NUL in the legacy forms, as Ctrl+Space and Ctrl+2 are.
+    #[test]
+    #[ignore = "ghostty-vt sends Ctrl with a shifted digit as CSI u even in the legacy \
+                forms, so Ctrl+@ reported as such goes out as ESC [64;5u, not NUL"]
+    fn ctrl_at_is_nul() {
+        let term = terminal();
+        assert_eq!(encode(&term, &with(typed(' '), true, false, false)), b"\0");
+        assert_eq!(encode(&term, &with(typed('2'), true, false, false)), b"\0");
+        assert_eq!(encode(&term, &with(typed('@'), true, false, true)), b"\0");
+    }
+
+    /// F13 to F25 are keys of their own: in the legacy forms each its own
+    /// sequence, none another F key's; under the Kitty protocol, its code
+    /// from 57376 (F13) up.
+    #[test]
+    fn f13_to_f25_are_keys_of_their_own() {
+        let legacy = terminal();
+        let kitty = fed(b"\x1b[>1u");
+        let sent: Vec<Vec<u8>> = (1..=25)
+            .map(|n| encode(&legacy, &named(PaneKeyCode::F(n))))
+            .collect();
+        for (index, bytes) in sent.iter().enumerate() {
+            assert!(!bytes.is_empty(), "F{}", index + 1);
+            assert_eq!(
+                sent.iter().filter(|other| *other == bytes).count(),
+                1,
+                "F{} is sent as another F key: {}",
+                index + 1,
+                bytes.escape_ascii()
+            );
+        }
+        assert_eq!(sent[12], b"\x1b[25~");
+        assert_eq!(sent[24], b"\x1b[46~");
+        for n in 13..=25u8 {
+            let expected = format!("\x1b[{}u", 57376 + u32::from(n) - 13);
+            assert_eq!(
+                encode(&kitty, &named(PaneKeyCode::F(n))),
+                expected.as_bytes(),
+                "F{n}"
+            );
+        }
+    }
+
+    /// Backspace sends DEL, and keeps its modifiers: BS with Ctrl, ESC DEL
+    /// with Alt, and its own code under the Kitty protocol. Delete keeps
+    /// them too.
+    #[test]
+    fn del_and_delete_keep_their_modifiers() {
+        let legacy = terminal();
+        let kitty = fed(b"\x1b[>1u");
+        let backspace = named(PaneKeyCode::Backspace);
+        let delete = named(PaneKeyCode::Delete);
+        let cases: Vec<(&Terminal, PaneKey, &[u8])> = vec![
+            (&legacy, backspace.clone(), b"\x7f"),
+            (
+                &legacy,
+                with(backspace.clone(), true, false, false),
+                b"\x08",
+            ),
+            (
+                &legacy,
+                with(backspace.clone(), false, true, false),
+                b"\x1b\x7f",
+            ),
+            (&kitty, backspace.clone(), b"\x7f"),
+            (
+                &kitty,
+                with(backspace.clone(), true, false, false),
+                b"\x1b[127;5u",
+            ),
+            (&kitty, with(backspace, false, true, false), b"\x1b[127;3u"),
+            (
+                &legacy,
+                with(delete.clone(), true, false, false),
+                b"\x1b[3;5~",
+            ),
+            (
+                &legacy,
+                with(delete.clone(), false, false, true),
+                b"\x1b[3;2~",
+            ),
+            (&kitty, with(delete, true, false, false), b"\x1b[3;5~"),
+        ];
+        for (term, key, bytes) in cases {
+            assert_eq!(encode(term, &key), bytes, "{key:?}");
+        }
+    }
 }
