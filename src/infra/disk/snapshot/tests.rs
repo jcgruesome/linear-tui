@@ -211,3 +211,23 @@ fn a_worktree_belongs_to_its_repository() {
     let outside = scratch("no-git");
     assert_eq!(workspace_of(&outside), fs::canonicalize(&outside).unwrap());
 }
+
+/// This process runs, and one that has been reaped does not.
+#[test]
+fn a_process_runs_until_it_is_reaped() {
+    assert!(is_running(std::process::id()));
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert!(!is_running(pid));
+}
+
+/// An id no process can have does not run, however `kill` would read it:
+/// 0 is the caller's own process group, and an id past `i32::MAX` reads as
+/// -1, every process the caller may signal.
+#[test]
+fn an_id_no_process_can_have_does_not_run() {
+    assert!(!is_running(0));
+    assert!(!is_running(u32::MAX));
+    assert!(!is_running(u32::try_from(i32::MAX).unwrap() + 1));
+}

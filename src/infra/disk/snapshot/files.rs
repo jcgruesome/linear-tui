@@ -76,19 +76,25 @@ pub fn workspace_of(cwd: &Path) -> PathBuf {
 }
 
 /// Whether process `pid` still exists. A reused PID reads as running; the
-/// snapshot's age says how much to trust it.
+/// snapshot's age says how much to trust it. Asked with signal 0, which
+/// starts no process, so a busy system cannot make a running instance read
+/// as gone. An id no process can have (0, or past `i32::MAX`, which `kill`
+/// would read as a process group or every process) does not run.
 pub fn is_running(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        use rustix::io::Errno;
+        use rustix::process::{Pid, test_kill_process};
+        let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return false;
+        };
+        match test_kill_process(pid) {
+            Ok(()) => true,
+            // It exists, but is another user's.
+            Err(Errno::PERM) => true,
+            Err(Errno::SRCH) => false,
+            Err(error) => panic!("kill({pid:?}, 0) failed in a way POSIX does not allow: {error}"),
+        }
     }
     #[cfg(not(unix))]
     {
