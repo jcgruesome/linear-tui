@@ -1,5 +1,6 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{HARNESS_CHOICES, plain_words};
+use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ratatui::style::Color;
@@ -466,34 +467,41 @@ impl Config {
         Ok(())
     }
 
-    /// The entry for `workspace` — the repository — or for `cwd` itself,
-    /// the more specific one first.
+    /// The entry that applies to `cwd`, of the repository `workspace`: see
+    /// [`settings::directory_entry`].
     pub fn workspace(&self, workspace: &Path, cwd: &Path) -> Option<&WorkspaceConfig> {
         self.workspace_key(workspace, cwd)
             .and_then(|key| self.workspaces.get(key))
     }
 
     /// The path [`Config::workspace`]'s entry is filed under, as the file
-    /// spells it (`~/dev/storefront`).
+    /// spells it (`~/dev/storefront`). Every path is resolved first, so `~`,
+    /// a symbolic link, or another spelling of one folder is that folder.
     pub fn workspace_key(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
-        let expand = expand_home;
-        let matches = |dir: &Path| {
-            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            self.workspaces.keys().find_map(|key| {
-                let path = expand(key);
-                let path = fs::canonicalize(&path).unwrap_or(path);
-                (path == dir).then_some(key.as_str())
+        let resolve = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let entries: Vec<settings::DirectoryEntry> = self
+            .workspaces
+            .keys()
+            .map(|key| settings::DirectoryEntry {
+                spelled: key,
+                folder: resolve(expand_home(key)),
             })
-        };
-        matches(cwd).or_else(|| matches(workspace))
+            .collect();
+        settings::directory_entry(
+            &entries,
+            &resolve(workspace.to_path_buf()),
+            &resolve(cwd.to_path_buf()),
+        )
     }
 
-    /// The key the settings for `workspace` (or `cwd`) are filed under: the
-    /// spelling the file already has for the directory
-    /// ([`Config::workspace_key`]), else `workspace` from `~` when it is
-    /// under the home directory, else `workspace` as an absolute path. The
-    /// Settings screen and `linear-tui config` both file a directory's
-    /// settings here, so neither makes a second entry for one directory.
+    /// The key the settings for `cwd`, of the repository `workspace`, are
+    /// filed under: the spelling the file already has for the entry that
+    /// applies ([`Config::workspace_key`]), else `workspace` from `~` when
+    /// it is under the home directory, else `workspace` as an absolute path.
+    /// The Settings screen and `linear-tui config` both file a directory's
+    /// settings here, given the folder and its repository alike, so they
+    /// reach one entry from any subfolder and neither makes a second entry
+    /// for one directory.
     pub fn settings_key(&self, workspace: &Path, cwd: &Path) -> String {
         self.workspace_key(workspace, cwd)
             .map_or_else(|| home_relative(workspace), String::from)

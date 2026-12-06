@@ -176,8 +176,10 @@ A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is
 filed the way the Settings screen files it, so one directory never gets two
 entries. `~` is the home directory and a relative path (`.`) is taken from the
 current directory; then the key is the spelling `config.toml` already has for
-that directory, else the path from `~` when it is under the home directory,
-else the absolute path. `set` and `unset` print the key they used:
+the entry that applies to that directory (its own, else the nearest folder
+above it up to its repository's root, as in
+[configuration.md](configuration.md#workspacespath)), else its repository's
+root from `~` when it is under the home directory, else as an absolute path. `set` and `unset` print the key they used:
 `linear-tui config set 'workspaces.".".team' WEB` run in `~/dev/storefront`
 prints `workspaces."~/dev/storefront".team = WEB`.
 

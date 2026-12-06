@@ -30,9 +30,10 @@ pub fn run(args: &[String], host: &impl Host) -> Result<String> {
 
 /// `config list`: every setting, its value, and whether the value is the
 /// default or from config.toml. `--directory` adds that directory's own
-/// settings.
+/// settings, the entry that applies to it found as the Settings screen finds
+/// it.
 ///
-/// Covers: settings::list
+/// Covers: settings::list, settings::directory_entry
 fn list(args: &[String], host: &impl Host) -> Result<String> {
     let usage = "linear-tui config list [--directory <path>] [--json]";
     let args = Args::parse(args, &["json"], &["directory"])?;
@@ -102,9 +103,10 @@ fn unset(args: &[String], host: &impl Host) -> Result<String> {
 }
 
 /// `key` as config.toml files it: the directory of a `workspaces.<path>.*`
-/// key resolved as the Settings screen resolves it, so a directory named
-/// by another spelling (`/Users/me/dev/app`, `.`) reaches its existing
-/// entry. Any other key, and one that does not parse, is left to the use
+/// key resolved as the Settings screen resolves it
+/// (`settings::directory_entry`), so a directory named by another spelling
+/// (`/Users/me/dev/app`, `.`) or a subfolder of a configured one reaches its
+/// existing entry. Any other key, and one that does not parse, is left to the use
 /// case to judge.
 fn filed(key: &str, host: &impl Host) -> Result<String> {
     match Key::parse(key) {

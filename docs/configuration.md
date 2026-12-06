@@ -72,9 +72,11 @@ A change rewrites only that setting's line, and no comment is lost. Unsetting
 removes the line; a comment beside the value (`theme = "ocean"  # calm`) stays
 where the line was, as a comment line of its own.
 
-This directory's settings are filed under the path `config.toml` already
-spells for it, when it has an entry, and otherwise under the repository's path
-with your home directory written as `~`.
+This directory's settings are those of the entry that applies to the folder
+linear-tui runs in ([below](#workspacespath)), filed under the path
+`config.toml` already spells for it; with no entry that applies, a new one is
+made for the repository's root, with your home directory written as `~`.
+`linear-tui config` finds the entry the same way, from any subfolder.
 
 ## `[ui]`
 
@@ -290,9 +292,13 @@ Written by the `linear-tui auth` commands; see
 
 ## `[workspaces."<path>"]`
 
-Settings for one directory. The path may start with `~/`; it matches the
-directory linear-tui is started in, or the repository that directory belongs
-to, so one entry covers each worktree.
+Settings for one directory. The path may start with `~/`. The entry that
+applies to the folder linear-tui is started in is the folder's own; else that
+of the nearest folder above it, up to the root of the repository it belongs
+to, so an entry for the repository covers every subfolder and worktree. A
+folder above the repository's root, such as `~/dev`, never applies inside it.
+From `~/dev/app/web/src`, an entry for `~/dev/app/web` wins over one for
+`~/dev/app`.
 
 | Key | |
 | --- | --- |
