@@ -263,6 +263,31 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
         .await;
 }
 
+/// An ending host waits for a client that stopped reading no longer than
+/// `FLUSH_LIMIT`: the stop is done soon after, not when the client reads.
+/// The agent prints 4 MB once the client is attached, far more than a
+/// socket holds and far less than the backlog that would drop the client,
+/// so the client's connection is stuck writing when the stop comes.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ending_host_waits_for_a_client_that_stopped_reading_no_longer_than_the_flush_limit() {
+    let host = start(
+        "host-flush",
+        "read x; head -c 4000000 /dev/zero | tr '\\0' x; : > printed; cat",
+    );
+    let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    host.until_clients(1).await;
+    stalled.send(&Frame::Input(b"\n".to_vec())).await.unwrap();
+    appears(&host.scratch, "printed").await;
+    let started = Instant::now();
+    client::stop(&host.socket, PATIENCE).await.unwrap();
+    let took = started.elapsed();
+    assert!(took >= FLUSH_LIMIT, "{took:?}");
+    assert!(took < PATIENCE, "{took:?}");
+    drop(stalled);
+}
+
 /// A client that stops reading is dropped, and the agent runs on. The agent
 /// prints without end, so the host's queue for the client fills however
 /// much a PTY read or a socket buffer holds on this machine, and no more

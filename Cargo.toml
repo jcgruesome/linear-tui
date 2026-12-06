@@ -89,3 +89,7 @@ rustix = { version = "1", features = ["process", "event"] }
 [dev-dependencies]
 wiremock = "0.6.5"
 proptest = "1"
+
+# A pseudo-terminal pair, to test asking a terminal for its colours.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios", "fs"] }
