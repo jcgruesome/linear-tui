@@ -19,6 +19,7 @@ use ghostty_vt::style::{StyleColor, Underline};
 use ghostty_vt::terminal::Mode;
 use ghostty_vt::{RenderState, Terminal, paste, snapshot};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
 use super::client::{self, Attached};
 use super::files::Agents;
@@ -203,6 +204,10 @@ fn clamp(cols: u16, rows: u16) -> (u16, u16) {
 /// the connection closes, the thread ends, the agent runs on.
 pub struct Pane {
     commands: UnboundedSender<PaneCommand>,
+    /// Set by `Close`, and dropped with the pane: it reaches the engine even
+    /// while a send to the host is held back, which the commands, taken in
+    /// order, would wait behind.
+    closed: watch::Sender<bool>,
     events: mpsc::Receiver<PaneEvent>,
     screen: Slot,
     /// Whether `Exited` or `Lost` was told: after either, an engine that
@@ -237,6 +242,7 @@ impl Pane {
     ) -> Pane {
         let (cols, rows) = clamp(cols, rows);
         let (commands, commands_rx) = unbounded_channel();
+        let (closed, closed_rx) = watch::channel(false);
         let (events_tx, events) = mpsc::channel();
         let screen: Slot = Arc::new(Mutex::new(None));
         let start = Start {
@@ -254,7 +260,7 @@ impl Pane {
         };
         let spawned = std::thread::Builder::new()
             .name(format!("pane {identifier}"))
-            .spawn(move || engine.run(start, commands_rx));
+            .spawn(move || engine.run(start, commands_rx, closed_rx));
         if let Err(error) = spawned {
             // The receiver is right here: this send cannot fail.
             let _ = events_tx.send(PaneEvent::Lost(format!(
@@ -264,13 +270,19 @@ impl Pane {
         drop(events_tx);
         Pane {
             commands,
+            closed,
             events,
             screen,
             ended: false,
         }
     }
 
+    /// Never waits. `Close` ends the engine whatever it is doing, a send the
+    /// host holds back included.
     pub fn send(&self, command: PaneCommand) {
+        if command == PaneCommand::Close {
+            self.closed.send_replace(true);
+        }
         // An engine that has ended takes no command; `poll` tells why.
         let _ = self.commands.send(command);
     }
@@ -315,9 +327,11 @@ impl Pane {
     #[cfg(test)]
     fn stopped() -> Pane {
         let (commands, _) = unbounded_channel();
+        let (closed, _) = watch::channel(false);
         let (_, events) = mpsc::channel();
         Pane {
             commands,
+            closed,
             events,
             screen: Arc::new(Mutex::new(None)),
             ended: false,
@@ -327,9 +341,9 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        // An engine that has ended needs no telling. Dropping the sender
+        // An engine that has ended needs no telling. Dropping the senders
         // would end it too; `Close` says so.
-        let _ = self.commands.send(PaneCommand::Close);
+        self.send(PaneCommand::Close);
     }
 }
 
@@ -352,13 +366,18 @@ struct Engine {
 
 impl Engine {
     /// The thread's body: attach, mirror, and tell how it ended.
-    fn run(self, start: Start, commands: UnboundedReceiver<PaneCommand>) {
+    fn run(
+        self,
+        start: Start,
+        commands: UnboundedReceiver<PaneCommand>,
+        closed: watch::Receiver<bool>,
+    ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("starting the pane's runtime");
         let outcome = match runtime {
-            Ok(runtime) => runtime.block_on(self.attach_and_mirror(start, commands)),
+            Ok(runtime) => runtime.block_on(self.attach_and_mirror(start, commands, closed)),
             Err(error) => Err(error),
         };
         if let Err(error) = outcome {
@@ -378,6 +397,7 @@ impl Engine {
         &self,
         start: Start,
         mut commands: UnboundedReceiver<PaneCommand>,
+        close: watch::Receiver<bool>,
     ) -> Result<()> {
         let socket = Agents::open(&start.state_dir)?.socket(&start.identifier)?;
         let attach = client::attach(
@@ -393,7 +413,7 @@ impl Engine {
             // Dropping the attach closes its connection: the host forgets it.
             () = closed(&mut commands) => return Ok(()),
         };
-        let mut mirror = Mirror::new(self, attached, start.hold_limit)?;
+        let mut mirror = Mirror::new(self, attached, close, start.hold_limit)?;
         mirror.serve(&mut commands).await
     }
 }
@@ -409,6 +429,14 @@ async fn closed(commands: &mut UnboundedReceiver<PaneCommand>) {
     }
 }
 
+/// How a send to the host ended.
+enum Sent {
+    Done,
+    /// The pane closed first: the engine ends.
+    Closed,
+    Failed(anyhow::Error),
+}
+
 /// Why the screen published last is not the terminal's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stale {
@@ -422,6 +450,7 @@ enum Stale {
 struct Mirror<'e> {
     engine: &'e Engine,
     attached: Attached,
+    closed: watch::Receiver<bool>,
     term: Terminal,
     reader: Reader,
     keys: KeyEncoder,
@@ -434,7 +463,12 @@ struct Mirror<'e> {
 impl<'e> Mirror<'e> {
     /// Decode the snapshot, tell `Opened`, the title and the state, then the
     /// first screen (through the hold: an attach inside one starts its clock).
-    fn new(engine: &'e Engine, attached: Attached, hold_limit: Duration) -> Result<Self> {
+    fn new(
+        engine: &'e Engine,
+        attached: Attached,
+        closed: watch::Receiver<bool>,
+        hold_limit: Duration,
+    ) -> Result<Self> {
         let mut term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
             .map_err(unreadable)?;
@@ -451,6 +485,7 @@ impl<'e> Mirror<'e> {
         let mut mirror = Self {
             engine,
             attached,
+            closed,
             term,
             reader,
             keys,
@@ -488,10 +523,12 @@ impl<'e> Mirror<'e> {
                                 continue;
                             }
                         };
-                        if !bytes.is_empty()
-                            && let Err(error) = self.attached.send(&Frame::Input(bytes)).await
-                        {
-                            return self.end(error);
+                        if !bytes.is_empty() {
+                            match self.send(&Frame::Input(bytes)).await {
+                                Sent::Done => {}
+                                Sent::Closed => return Ok(()),
+                                Sent::Failed(error) => return self.end(error),
+                            }
                         }
                     }
                     Some(PaneCommand::Paste(text)) => {
@@ -501,8 +538,10 @@ impl<'e> Mirror<'e> {
                         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
                         let bytes = encode_paste(text, bracketed)?;
                         for frame in input_frames(&bytes, INPUT_MAX) {
-                            if let Err(error) = self.attached.send(&frame).await {
-                                return self.end(error);
+                            match self.send(&frame).await {
+                                Sent::Done => {}
+                                Sent::Closed => return Ok(()),
+                                Sent::Failed(error) => return self.end(error),
                             }
                         }
                     }
@@ -510,13 +549,30 @@ impl<'e> Mirror<'e> {
                         let (cols, rows) = clamp(cols, rows);
                         // The mirror is resized when the host's `Size` comes
                         // back, never before.
-                        if let Err(error) = self.attached.send(&Frame::Resize { cols, rows }).await {
-                            return self.end(error);
+                        match self.send(&Frame::Resize { cols, rows }).await {
+                            Sent::Done => {}
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
                         }
                     }
                 },
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }
+        }
+    }
+
+    /// Send `frame` to the host, unless the pane closes first. A host holds a
+    /// send back on purpose while its agent reads no input, for as long as
+    /// that lasts, so a send has no limit of its own; only `Close`, or the
+    /// pane dropped, ends one early, and the connection with it.
+    async fn send(&mut self, frame: &Frame) -> Sent {
+        tokio::select! {
+            sent = self.attached.send(frame) => match sent {
+                Ok(()) => Sent::Done,
+                Err(error) => Sent::Failed(error),
+            },
+            // An error is the pane dropped: closed all the same.
+            _ = self.closed.wait_for(|closed| *closed) => Sent::Closed,
         }
     }
 
@@ -1492,6 +1548,29 @@ mod tests {
             pane.events.extend(pane.pane.poll());
             assert_eq!(lost(&pane.events), None);
         }
+    }
+
+    /// Closing a pane ends its engine even while a send to the host is held
+    /// back: the agent reads no input, so the host stops reading the pane's
+    /// connection and the socket fills. The pastes are queued before the
+    /// close, and the engine takes commands in order, so it is inside a send
+    /// that cannot finish when the close comes; its thread ending is seen as
+    /// the engine stopping.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_ends_the_engine_while_a_send_is_held_back() {
+        let host = start("pane-hb", "stty raw -echo; printf ready; sleep 300");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        // 8 MiB: more than a frame the host holds, the PTY and the socket.
+        let chunk = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..4 {
+            pane.pane.send(PaneCommand::Paste(chunk.clone()));
+        }
+        pane.pane.send(PaneCommand::Close);
+        until(&mut pane, "the engine to stop", |events, _| {
+            lost(events) == Some(STOPPED)
+        })
+        .await;
     }
 
     /// Opening an issue no host serves is told as lost, with the reason.
