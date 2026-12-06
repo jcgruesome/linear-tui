@@ -279,6 +279,12 @@ pub enum Refusal {
         "git will not work in {0}, as it is owned by someone else (dubious ownership): see `git help config` for safe.directory"
     )]
     UntrustedRepository(String),
+    /// The agent's program is a relative path, which would be found from
+    /// linear-tui's folder but run from the worktree.
+    #[error(
+        "{0} is a relative path, but the agent starts in its worktree: give agent.harness_command a full path, or a program name on PATH"
+    )]
+    RelativeProgram(String),
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),

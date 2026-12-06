@@ -241,7 +241,9 @@ pub const WORKTREE_LINE: &str =
 /// would refuse is refused before the issue moves; a worktree made by a
 /// command needs that command. Notes so long that the agent's first
 /// message would pass 96 KiB are refused too, as the system would refuse to
-/// start the agent with them.
+/// start the agent with them. An agent's program given as a relative path
+/// (`./bin/agent`) is refused: it would be looked for from linear-tui's
+/// folder but run from the worktree.
 ///
 /// Then the repository is looked at first: the hand-off asks for that, and
 /// is asked again with what was found. What was found about another issue,
@@ -397,6 +399,9 @@ fn embedded(
         return Err(Refusal::PromptTooLong(identifier.clone()));
     }
     let program = agent.command[0].clone();
+    if program.contains('/') && !program.starts_with('/') {
+        return Err(Refusal::RelativeProgram(program));
+    }
     let checkout = looked.filter(|c| {
         c.issue_id == *issue_id
             && c.repository == repository
@@ -1884,6 +1889,26 @@ mod tests {
     /// One note about ENG-42 of `size` bytes.
     fn notes_of_size(size: usize) -> Notes {
         notes(&[(Some("ENG-42"), "x".repeat(size).as_str())])
+    }
+
+    /// A custom agent whose program is a relative path is refused; a full
+    /// path or a name on `PATH` is not.
+    #[test]
+    fn a_relative_program_is_refused_in_the_embedded_terminal() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = Some("custom".into());
+        settings.harness_command = Some("./bin/agent --chat".into());
+        assert_eq!(
+            embedded_with(&settings, None),
+            Err(Refusal::RelativeProgram("./bin/agent".into()))
+        );
+        for fine in ["/opt/bin/agent", "agent"] {
+            settings.harness_command = Some(fine.into());
+            assert!(
+                matches!(embedded_with(&settings, None), Ok(Request::Inspect(_))),
+                "{fine}"
+            );
+        }
     }
 
     /// A worktree made by a command needs that command.
