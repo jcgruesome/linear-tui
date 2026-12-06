@@ -153,21 +153,26 @@ pub fn jump(
 }
 
 /// How many rows a turn of the wheel scrolls.
-#[allow(dead_code, reason = "TEMPORARY: the engine calls it from plan task 2")]
 pub const WHEEL_ROWS: isize = 3;
 
 /// What a person did to read back an agent's terminal.
-#[allow(dead_code, reason = "TEMPORARY: the engine calls it from plan task 2")]
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scrolling {
     /// A turn of the wheel over the pane.
+    #[allow(
+        dead_code,
+        reason = "TEMPORARY: the engine scrolls with the wheel from plan task 3"
+    )]
     Wheel { up: bool },
     /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
     Page { up: bool },
 }
 
 /// Where a scroll goes.
-#[allow(dead_code, reason = "TEMPORARY: the engine calls it from plan task 2")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scrolled {
     /// Encode it for the agent, which tracks the mouse.
@@ -177,7 +182,11 @@ pub enum Scrolled {
     Nothing,
 }
 
-#[allow(dead_code, reason = "TEMPORARY: the engine calls it from plan task 2")]
+// Above the doc comment, which must open the use case.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
 /// **Read back what an agent printed** (`Shift+PageUp`, `Shift+PageDown`, the wheel over its pane).
 ///
 /// The wheel goes to an agent that tracks the mouse, on either screen: the

@@ -14,19 +14,23 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ghostty_vt::render::{CellIteration, CellIterator, RowIterator};
-use ghostty_vt::screen::{CellContentTag, CellWide};
+use ghostty_vt::screen::{CellContentTag, CellWide, Screen};
 use ghostty_vt::style::{StyleColor, Underline};
-use ghostty_vt::terminal::Mode;
+use ghostty_vt::terminal::{Mode, ScrollViewport};
 use ghostty_vt::{RenderState, Terminal, paste, snapshot};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
+use super::SCROLLBACK;
 use super::client::{self, Attached};
 use super::files::Agents;
 use super::host::{MAX_COLS, MAX_ROWS};
 use super::keys::KeyEncoder;
 use super::protocol::{Frame, MAX_FRAME, Rgb};
-use crate::core::entity::{PaneCell, PaneColor, PaneCommand, PaneEvent, PaneScreen, PaneWide};
+use crate::core::entity::{
+    PaneCell, PaneColor, PaneCommand, PaneEvent, PaneModes, PaneScreen, PaneWide,
+};
+use crate::core::usecase::agent::{Scrolled, Scrolling, scroll};
 
 /// Given to `client::attach`: over the host's 2 seconds (`ATTACH_WAIT`), so
 /// a host that holds its screen back answers, with its screen or its
@@ -101,9 +105,39 @@ impl Reader {
             rows,
             cells,
             cursor,
-            ..PaneScreen::default()
+            modes: modes(term)?,
+            scrolled_back: scrolled_back(term)?,
         })
     }
+}
+
+/// The modes of `term` that route a paste and the wheel.
+fn modes(term: &Terminal) -> Result<PaneModes> {
+    Ok(PaneModes {
+        bracketed_paste: term.mode(Mode::BRACKETED_PASTE)?,
+        mouse_tracking: term.is_mouse_tracking()?,
+        alternate_screen: term.active_screen()? == Screen::Alternate,
+    })
+}
+
+/// How many rows `term`'s view is above the bottom of its scrollback: 0
+/// when live. The scrollbar "may be expensive", so it is read only when the
+/// view is not live.
+fn scrolled_back(term: &Terminal) -> Result<usize> {
+    if term.is_viewport_active()? {
+        return Ok(0);
+    }
+    let bar = term.scrollbar()?;
+    let back = bar.total.saturating_sub(bar.offset).saturating_sub(bar.len);
+    Ok(usize::try_from(back)?)
+}
+
+/// A mirror keeps as much scrollback as its host, whatever the snapshot it
+/// was decoded from carried.
+fn keep_the_hosts_scrollback(term: &mut Terminal) -> Result<()> {
+    term.set_scrollback_max_bytes(Some(SCROLLBACK))
+        .map_err(unreadable)?;
+    Ok(())
 }
 
 /// One cell, with its colours as the program set them: never through
@@ -480,6 +514,7 @@ impl<'e> Mirror<'e> {
         let mut term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
             .map_err(unreadable)?;
+        keep_the_hosts_scrollback(&mut term)?;
         // Only the host answers the agent.
         term.events().for_each(drop);
         let reader = Reader::new()?;
@@ -532,6 +567,7 @@ impl<'e> Mirror<'e> {
                             }
                         };
                         if !bytes.is_empty() {
+                            self.back_to_the_bottom(Instant::now())?;
                             match self.send(&Frame::Input(bytes)).await {
                                 Sent::Done => {}
                                 Sent::Closed => return Ok(()),
@@ -545,6 +581,7 @@ impl<'e> Mirror<'e> {
                         }
                         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
                         let bytes = encode_paste(text, bracketed)?;
+                        self.back_to_the_bottom(Instant::now())?;
                         for frame in input_frames(&bytes, INPUT_MAX) {
                             match self.send(&frame).await {
                                 Sent::Done => {}
@@ -563,8 +600,13 @@ impl<'e> Mirror<'e> {
                             Sent::Failed(error) => return self.end(error),
                         }
                     }
-                    // Scrolling the mirror (plan task 2).
-                    Some(PaneCommand::Page { .. }) => {}
+                    // Taken after the exit too: the mirror lingers with the
+                    // host, and its last words can be read back.
+                    Some(PaneCommand::Page { up }) => {
+                        let rows = self.term.rows().map_err(unreadable)?;
+                        let modes = modes(&self.term).map_err(unreadable)?;
+                        self.apply_scroll(scroll(Scrolling::Page { up }, modes, self.exited, rows))?;
+                    }
                     // The wheel (plan task 3).
                     Some(PaneCommand::Wheel { .. }) => {}
                     // The notes into the pane (plan task 5).
@@ -573,6 +615,31 @@ impl<'e> Mirror<'e> {
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }
         }
+    }
+
+    /// Move the mirror's view as `scrolled` says, and show it. Only a move
+    /// of the view: nothing reaches the host.
+    fn apply_scroll(&mut self, scrolled: Scrolled) -> Result<()> {
+        match scrolled {
+            Scrolled::Scrollback(rows) => {
+                self.term.scroll_viewport(ScrollViewport::Delta(rows));
+                self.show(Instant::now())
+            }
+            Scrolled::Nothing => Ok(()),
+            // The wheel is encoded for the agent by its own arm; a page key
+            // never goes to the agent.
+            Scrolled::ToAgent => bail!("only the wheel goes to the agent"),
+        }
+    }
+
+    /// Before anything is sent to the agent: a view scrolled back returns to
+    /// the bottom, so what the agent does with it is seen.
+    fn back_to_the_bottom(&mut self, now: Instant) -> Result<()> {
+        if self.term.is_viewport_active().map_err(unreadable)? {
+            return Ok(());
+        }
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+        self.show(now)
     }
 
     /// Send `frame` to the host, unless the pane closes first. A host holds a
@@ -776,7 +843,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use ghostty_vt::terminal::{Event as TermEvent, Mode, Options};
+    use ghostty_vt::terminal::{Event as TermEvent, Mode, Options, ScrollViewport};
     use ghostty_vt::{Terminal, snapshot};
 
     use super::*;
@@ -788,7 +855,7 @@ mod tests {
     use crate::infra::agent_host::client;
     use crate::infra::agent_host::host::ATTACH_WAIT;
     use crate::infra::agent_host::support::{
-        PATIENCE, ask_until, scratch, start, stuck_in_a_long_sequence,
+        PATIENCE, Running, ask_until, scratch, start, stuck_in_a_long_sequence,
     };
 
     fn terminal() -> Terminal {
@@ -999,6 +1066,87 @@ mod tests {
         assert_eq!(reader.read(&term).unwrap().cursor, Some((2, 0)));
         term.vt_write(b"\x1b[?25l");
         assert_eq!(reader.read(&term).unwrap().cursor, None);
+    }
+
+    // Reading back: what the binding leaves open, settled first.
+
+    /// A terminal of `cols` by `rows` that printed `line 0` to `line 49`.
+    fn printed_50(cols: u16, rows: u16) -> Terminal {
+        let mut term = sized(cols, rows);
+        for n in 0..50 {
+            term.vt_write(format!("line {n}\r\n").as_bytes());
+        }
+        term
+    }
+
+    /// Settled before the engine scrolled: a mirror decoded from the host's
+    /// snapshot has the host's scrollback, so a pane opened after the agent
+    /// printed can read it back.
+    #[test]
+    fn a_decoded_mirror_has_the_hosts_scrollback() {
+        let host = printed_50(20, 5);
+        let mirror = snapshot::Decoder::from_slice(&snapshot::encode(&host).unwrap())
+            .decode()
+            .unwrap();
+        assert_eq!(
+            mirror.scrollback_rows().unwrap(),
+            host.scrollback_rows().unwrap()
+        );
+        assert!(mirror.scrollback_rows().unwrap() > 0);
+    }
+
+    /// Settled before the engine scrolled: a view scrolled back stays where
+    /// it is while the agent prints, and only grows further from the bottom.
+    #[test]
+    fn the_viewport_stays_put_while_the_agent_prints() {
+        let mut term = printed_50(20, 5);
+        let mut reader = Reader::new().unwrap();
+        term.scroll_viewport(ScrollViewport::Delta(-10));
+        let before = reader.read(&term).unwrap();
+        term.vt_write(b"more\r\nmore\r\n");
+        let after = reader.read(&term).unwrap();
+        assert_eq!(text(&before), text(&after));
+        assert_eq!(after.scrolled_back, before.scrolled_back + 2);
+    }
+
+    /// A screen says how many rows its view is above the bottom.
+    #[test]
+    fn a_screen_says_how_far_back_it_is() {
+        let mut term = printed_50(20, 5);
+        let mut reader = Reader::new().unwrap();
+        term.scroll_viewport(ScrollViewport::Delta(-10));
+        assert_eq!(reader.read(&term).unwrap().scrolled_back, 10);
+        term.scroll_viewport(ScrollViewport::Bottom);
+        assert_eq!(reader.read(&term).unwrap().scrolled_back, 0);
+    }
+
+    /// A screen carries the modes that route a paste and the wheel.
+    #[test]
+    fn a_screen_carries_the_modes_that_route_a_paste_and_the_wheel() {
+        let mut term = terminal();
+        let mut reader = Reader::new().unwrap();
+        term.vt_write(b"\x1b[?2004h\x1b[?1000h\x1b[?1049h");
+        assert_eq!(
+            reader.read(&term).unwrap().modes,
+            PaneModes {
+                bracketed_paste: true,
+                mouse_tracking: true,
+                alternate_screen: true,
+            }
+        );
+        term.vt_write(b"\x1b[?2004l\x1b[?1000l\x1b[?1049l");
+        assert_eq!(reader.read(&term).unwrap().modes, PaneModes::default());
+    }
+
+    /// A mirror keeps as much scrollback as its host.
+    #[test]
+    fn a_mirror_keeps_as_much_scrollback_as_the_host() {
+        let host = printed_50(20, 5);
+        let mut mirror = snapshot::Decoder::from_slice(&snapshot::encode(&host).unwrap())
+            .decode()
+            .unwrap();
+        keep_the_hosts_scrollback(&mut mirror).unwrap();
+        assert_eq!(mirror.scrollback_max_bytes().unwrap(), Some(SCROLLBACK));
     }
 
     // The engine, against stub agents.
@@ -1632,6 +1780,164 @@ mod tests {
             std::thread::sleep(ms(1));
         }
         assert!(published <= 60, "{published} screens in 200 ms");
+    }
+
+    // Reading back, in the engine.
+
+    /// The newest screen told so far.
+    fn newest(events: &[PaneEvent]) -> Option<&PaneScreen> {
+        screens(events).last()
+    }
+
+    /// How far back the newest screen told so far is, if one was told.
+    fn back(events: &[PaneEvent]) -> Option<usize> {
+        newest(events).map(|screen| screen.scrolled_back)
+    }
+
+    /// A stub that printed 1 to 200 and then echoes, opened at 80 by 24,
+    /// once its screen shows `200`.
+    async fn printed_200(name: &str, script: &str) -> (Running, Watched) {
+        let host = start(name, script);
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "200", |_, text| text.contains("200")).await;
+        (host, pane)
+    }
+
+    fn page(up: bool) -> PaneCommand {
+        PaneCommand::Page { up }
+    }
+
+    /// Shift+PageUp shows what scrolled off, a page of the pane's rows back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn shift_page_up_shows_what_scrolled_off() {
+        let (_host, mut pane) = printed_200("psb-a", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| {
+            back(events) == Some(24)
+        })
+        .await;
+        assert!(
+            pane.newest.lines().any(|line| line == "170"),
+            "{}",
+            pane.newest
+        );
+        assert!(!pane.newest.contains("200"), "{}", pane.newest);
+    }
+
+    /// Scrolling stops at the top and at the bottom, and past either end is
+    /// no error.
+    #[tokio::test(flavor = "current_thread")]
+    async fn scrolling_stops_at_the_top_and_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-b", "seq 1 200; cat").await;
+        for _ in 0..20 {
+            pane.pane.send(page(true));
+        }
+        until(&mut pane, "the top", |_, text| {
+            text.lines().next() == Some("1")
+        })
+        .await;
+        let top = back(&pane.events).unwrap();
+        // 200 lines and the cursor's row, less the 24 on screen.
+        assert_eq!(top, 177);
+        for _ in 0..20 {
+            pane.pane.send(page(false));
+        }
+        until(&mut pane, "the bottom", |events, _| back(events) == Some(0)).await;
+        let seen = pane.events.len();
+        pane.pane.send(page(false));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert_eq!(lost(&pane.events), None);
+        assert!(
+            screens(&pane.events[seen..]).all(|screen| screen.scrolled_back == 0),
+            "a page down at the bottom moved the view"
+        );
+    }
+
+    /// A key sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_key_returns_the_view_back_to_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-c", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('x')
+        })
+        .await;
+    }
+
+    /// A paste sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_returns_the_view_back_to_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-d", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Paste("y".into()));
+        until(&mut pane, "y at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('y')
+        })
+        .await;
+    }
+
+    /// An agent that printed before its pane was opened can be read back.
+    /// The stub sets a title after printing, so once the host has the title
+    /// it has the lines before it too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reading_back_works_on_an_agent_opened_after_it_printed() {
+        let host = start("psb-e", "seq 1 200; printf '\\033]0;printed\\007'; cat");
+        ask_until(&host.socket, "the title", |hello| hello.title == "printed").await;
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "200", |_, text| text.contains("200")).await;
+        pane.pane.send(page(true));
+        until(&mut pane, "170", |events, text| {
+            back(events) > Some(0) && text.lines().any(|line| line == "170")
+        })
+        .await;
+    }
+
+    /// A page key on the alternate screen does nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_page_on_the_alternate_screen_does_nothing() {
+        let (_host, mut pane) = printed_200("psb-f", "printf '\\033[?1049h'; seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// A resize while scrolled back keeps the pane readable, and a key
+    /// afterwards returns to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_resize_while_scrolled_back_keeps_the_pane_readable() {
+        let (_host, mut pane) = printed_200("psb-g", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Resize { cols: 60, rows: 20 });
+        until(&mut pane, "a screen of 60 by 20", |events, _| {
+            newest(events).is_some_and(|screen| (screen.cols, screen.rows) == (60, 20))
+        })
+        .await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('x')
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// After the agent exits, a page key still reads back its last words.
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_the_exit_a_page_key_still_reads_back() {
+        let host = start("psb-h", "seq 1 200");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, text| {
+            events.contains(&PaneEvent::Exited) && text.contains("200")
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        assert_eq!(lost(&pane.events), None);
     }
 
     /// An engine that stopped, as a panic would stop it, is told as lost once.
