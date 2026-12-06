@@ -164,7 +164,10 @@ const DIGITS: [Key; 10] = [
     Key::Digit9,
 ];
 
-/// The key and unshifted character of one printable character, on a US layout.
+/// The key and unshifted character of one printable character, on a US
+/// layout. A character with no key there is its own unshifted character
+/// (its lowercase, for a capital), as the Kitty keyboard protocol has it, so
+/// the key code a program is sent with a modifier is the character's.
 fn character(c: char) -> (Key, Option<char>) {
     match c {
         'a'..='z' => (LETTERS[usize::from(c as u8 - b'a')], Some(c)),
@@ -195,7 +198,16 @@ fn character(c: char) -> (Key, Option<char>) {
         '.' | '>' => (Key::Period, Some('.')),
         '/' | '?' => (Key::Slash, Some('/')),
         ' ' => (Key::Space, Some(' ')),
-        _ => (Key::Unidentified, None),
+        _ => (Key::Unidentified, Some(lowercase(c))),
+    }
+}
+
+/// `c`'s lowercase, when that is one character; else `c`.
+fn lowercase(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(lower), None) => lower,
+        _ => c,
     }
 }
 
@@ -356,6 +368,51 @@ mod tests {
                 encode(&term, &key),
                 "{key:?}"
             );
+        }
+    }
+
+    /// Alt with a character that has no key of its own on a US layout keeps
+    /// the Alt: an ESC before the text in the legacy forms, and the
+    /// character's own codepoint as the key under the Kitty protocol, as
+    /// Alt with a letter is sent.
+    #[test]
+    fn alt_with_a_character_that_has_no_key_of_its_own_keeps_the_alt() {
+        let legacy = terminal();
+        let kitty = fed(b"\x1b[>1u");
+        let cases: Vec<(&Terminal, PaneKey, &[u8])> = vec![
+            (
+                &legacy,
+                with(typed('\u{e9}'), false, true, false),
+                b"\x1b\xc3\xa9",
+            ),
+            (
+                &legacy,
+                with(typed('\u{4e2d}'), false, true, false),
+                "\x1b\u{4e2d}".as_bytes(),
+            ),
+            (&kitty, with(typed('a'), false, true, false), b"\x1b[97;3u"),
+            (
+                &kitty,
+                with(typed('\u{e9}'), false, true, false),
+                b"\x1b[233;3u",
+            ),
+            (
+                &kitty,
+                with(typed('\u{4e2d}'), false, true, false),
+                b"\x1b[20013;3u",
+            ),
+            // A capital is its lowercase's key, with Shift.
+            (
+                &kitty,
+                with(typed('\u{c9}'), false, true, false),
+                b"\x1b[233;4u",
+            ),
+            // Unmodified, it is still its text.
+            (&kitty, typed('\u{e9}'), "\u{e9}".as_bytes()),
+            (&kitty, typed('\u{c9}'), "\u{c9}".as_bytes()),
+        ];
+        for (term, key, bytes) in cases {
+            assert_eq!(encode(term, &key), bytes, "{key:?}");
         }
     }
 }
