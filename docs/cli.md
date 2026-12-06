@@ -147,6 +147,7 @@ settings of that directory (`workspaces."<path>".team` and the like).
 | ui.items_per_page | 50 | default |
 | agent.handoff | - | default |
 | agent.terminal | embedded | default (no hand-off command is set) |
+| agent.cmux | cmux | default |
 | agent.worktree | git | default |
 | agent.worktree_dir | ../{repo}-worktrees | default |
 | agent.setup | pnpm install | config.toml |
@@ -161,7 +162,9 @@ With `--json`, `value` is `null` when there is none, a string, a number, a
 boolean (a switch), or an array of strings (a list of paths), `origin` is
 `file` or `default`, `because` is the rule that gave a default its value
 (`agent.terminal` only, else `null`), `kind` is `text`, `number`, `switch`,
-`choice`, `key` (a key a person presses, such as `agent.leave_key`), or
+`choice`, `key` (a key a person presses, such as `agent.leave_key`),
+`program` (a program found on `PATH`, or a full path, such as `agent.cmux`:
+`config set agent.cmux /Applications/cmux.app/Contents/Resources/bin/cmux`), or
 `paths` (a list of full paths, set as paths separated by commas:
 `config set teams.ENG.repositories "~/dev/acme-app, ~/dev/acme-infra"`), and
 `choices` lists a choice's values (else `null`):
@@ -449,6 +452,11 @@ directory says ([configuration.md](configuration.md#agent)):
 - **`command`**: with the command set as `handoff`, as before. The command
   starts the agent chosen in the settings (`agent.harness`, with its custom
   command and profile folder).
+- **`cmux`**: as `embedded`, but in a new cmux workspace named after the
+  issue, running linear-tui's launcher
+  ([configuration.md](configuration.md#in-cmux)); it needs no embedded
+  terminal, and the cmux program (`agent.cmux`) must be found. The command
+  line never docks the workspace beside linear-tui.
 
 It then picks the issue up: an issue with no assignee is assigned to you, and one in triage, the
 backlog, or not yet started moves to its team's first started state. Someone
@@ -467,15 +475,17 @@ is named as its makers write it, a custom one by the first word of
 named. In linear-tui's own terminal a second line follows: ``The agent starts in
 linear-tui's own terminal. Its worktree and setup run after this command
 returns: `linear-tui agent list` shows whether the agent started or which
-step failed, and g w in linear-tui opens its terminal.`` `--json` prints `{ "issue": "ENG-42", "assigned": true,
+step failed, and g w in linear-tui opens its terminal.`` In cmux the second
+line is `The agent runs in the cmux workspace ENG-42.` `--json` prints `{ "issue": "ENG-42", "assigned": true,
 "from": "Todo", "to": "In Progress", "agent": "Claude Code", "profile":
 "~/.claude-acme", "terminal": "embedded" }`, where `from` and `to` are the
 same name when the state was kept, `agent` and `profile` are `null` when not
-set, and `terminal` is `embedded` or `command`.
+set, and `terminal` is `embedded`, `command` or `cmux`.
 
 It fails, with nothing changed in Linear, when the hand-off is refused (no
 command set with `terminal = "command"`; a build without the embedded
-terminal with `terminal = "embedded"`; no coding agent set; or anything the
+terminal with `terminal = "embedded"`; the cmux program not found with
+`terminal = "cmux"`; no coding agent set; or anything the
 look at the repository refuses, each message naming what to change), when an
 agent already works on the issue (one herdr
 reports, or a running one linear-tui hosts in this workspace; the hosted

@@ -4,9 +4,10 @@
 and `terminal` left unset.** Otherwise `g` `h` uses linear-tui's built-in
 hand-off, which makes the worktree, runs `setup`, and starts the agent in
 linear-tui's own terminal with no script
-([configuration.md](../../docs/configuration.md#the-built-in-hand-off)). A
-recipe is the way to do what those settings cannot, such as a cmux workspace
-per agent.
+([configuration.md](../../docs/configuration.md#the-built-in-hand-off)), or,
+with `terminal = "cmux"`, in a cmux workspace per agent
+([In cmux](../../docs/configuration.md#in-cmux)). A recipe is the way to do
+what those settings cannot.
 
 With a recipe, linear-tui does not start the agent itself: it runs the command
 you configure, and that command does whatever fits your terminal. `cmux.sh`
@@ -61,6 +62,12 @@ agent needs it later.
 
 ## cmux.sh
 
+`terminal = "cmux"` does what `cmux.sh`, `cmux-agents.sh` and `cmux-show.sh`
+do, with no script and no `jq`
+([configuration.md](../../docs/configuration.md#in-cmux)). These scripts stay
+the reference for every cmux call linear-tui makes, and the way to use cmux
+with `terminal = "command"`.
+
 For a cmux user: makes a git worktree on `LINEAR_TUI_BRANCH` at
 `<repo>-worktrees/<issue>`, opens a cmux workspace named after the issue in it,
 and starts the agent there with the prompt as its first message. It refuses
@@ -96,6 +103,9 @@ any other agent is dropped without a message.
 Check it with `shellcheck -x examples/handoff/cmux.sh`.
 
 ## Seeing and reaching the agents: `cmux-agents.sh`, `cmux-show.sh`
+
+With `terminal = "cmux"` neither script is needed: linear-tui lists and docks
+the cmux agents itself. They are for `terminal = "command"`.
 
 Once agents run in cmux, two more scripts let linear-tui mark the issues that
 have one and bring an agent beside it:
