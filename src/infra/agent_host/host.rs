@@ -43,6 +43,9 @@ pub(super) const KILL_AFTER: Duration = Duration::from_secs(5);
 const GROUP_POLL: Duration = Duration::from_millis(50);
 /// How many frames a client may fall behind before it is dropped.
 const CLIENT_QUEUE: usize = 1024;
+/// How long a connection has to send its hello, and an asker, once
+/// answered, to send its stop or leave. An attached client has no limit.
+const HELLO_LIMIT: Duration = Duration::from_secs(5);
 
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
@@ -97,6 +100,9 @@ pub struct HostConfig {
     pub kill_after: Duration,
     /// How many frames a client may fall behind before it is dropped.
     pub client_queue: usize,
+    /// How long a connection has to send its hello, and an asker, once
+    /// answered, to send its stop or leave, before it is dropped.
+    pub hello_limit: Duration,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
     /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
@@ -114,6 +120,7 @@ impl HostConfig {
             linger: LINGER,
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
+            hello_limit: HELLO_LIMIT,
             env: std::env::vars_os().collect(),
             own_signals: true,
         }
@@ -369,6 +376,7 @@ impl Host {
             linger,
             kill_after,
             client_queue,
+            hello_limit,
             env,
             own_signals,
         } = config;
@@ -400,7 +408,7 @@ impl Host {
         let (agent_tx, agent) = mpsc::channel(AGENT_BACKLOG);
         let pty = Pty::spawn(&start, &env, agent_tx)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_BACKLOG);
-        tokio::spawn(accept(listener, request_tx));
+        tokio::spawn(accept(listener, request_tx, hello_limit));
 
         let now = Instant::now();
         let tracker = StateTracker::new(now);

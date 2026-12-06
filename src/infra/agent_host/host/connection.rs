@@ -44,7 +44,12 @@ pub(super) enum Answer {
 }
 
 /// Accept connections from this user, each served by a task of its own.
-pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Request>) {
+/// Each has `hello_limit` to send its hello (see `serve_client`).
+pub(super) async fn accept(
+    listener: UnixListener,
+    requests: mpsc::Sender<Request>,
+    hello_limit: Duration,
+) {
     let me = getuid().as_raw();
     loop {
         let stream = match listener.accept().await {
@@ -59,7 +64,7 @@ pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Reques
             Ok(peer) if peer.uid() == me => {
                 let requests = requests.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = serve_client(stream, requests).await {
+                    if let Err(error) = serve_client(stream, requests, hello_limit).await {
                         tracing::debug!("a client was dropped: {error:#}");
                     }
                 });
@@ -71,8 +76,19 @@ pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Reques
 }
 
 /// One connection: its hello, then asking, a refusal, or the attached stream.
-async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -> Result<()> {
-    let hello = match read_frame(&mut stream).await? {
+/// A connection that has not sent its whole hello within `hello_limit` is
+/// dropped, and so is an asker that, answered, neither sends its stop nor
+/// leaves within it: a client that stays silent cannot hold a connection
+/// open. An attached client may be idle for as long as it likes.
+async fn serve_client(
+    mut stream: UnixStream,
+    requests: mpsc::Sender<Request>,
+    hello_limit: Duration,
+) -> Result<()> {
+    let first = tokio::time::timeout(hello_limit, read_frame(&mut stream))
+        .await
+        .map_err(|_| anyhow!("a client sent no hello within {hello_limit:?}"))??;
+    let hello = match first {
         Frame::ClientHello(hello) => hello,
         other => bail!("a client began with {}", other.name()),
     };
@@ -85,8 +101,12 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
         Answer::Asked(hello) => {
             write_frame(&mut stream, &Frame::HostHello(hello)).await?;
             // An asker may follow its hello with a stop. Anything else ends
-            // the connection, and so does the asker closing it.
-            match read_frame(&mut stream).await {
+            // the connection, and so do the asker closing it and its time
+            // running out.
+            let Ok(next) = tokio::time::timeout(hello_limit, read_frame(&mut stream)).await else {
+                bail!("an asker neither stopped the host nor left within {hello_limit:?}");
+            };
+            match next {
                 Ok(Frame::Stop) => {
                     requests
                         .send(Request::Stop)

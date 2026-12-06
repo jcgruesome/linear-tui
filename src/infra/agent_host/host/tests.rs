@@ -738,6 +738,65 @@ async fn a_client_that_sends_garbage_is_dropped() {
     client::ask(&host.socket, PATIENCE).await.unwrap();
 }
 
+/// Wait for the host to close `stream`, and say how long it took.
+async fn closed_within(stream: &mut UnixStream, what: &str) -> Duration {
+    let started = Instant::now();
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut rest))
+        .await
+        .unwrap_or_else(|_| panic!("the host kept {what} for {PATIENCE:?}"))
+        .unwrap();
+    started.elapsed()
+}
+
+/// A connection that never says hello is dropped once its time is up, and
+/// the host runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_never_says_hello_is_dropped() {
+    let limit = Duration::from_millis(300);
+    let host = start_with("host-silent", "cat", |config| config.hello_limit = limit);
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    // Half a frame: the length of a hello that never comes whole.
+    stream.write_all(&[0, 0, 0, 64, 1]).await.unwrap();
+    let took = closed_within(&mut stream, "a client that never said hello").await;
+    assert!(took >= limit / 2, "dropped after {took:?}");
+    client::ask(&host.socket, PATIENCE).await.unwrap();
+}
+
+/// An asker that neither stops the host nor leaves after its answer is
+/// dropped once its time is up.
+#[tokio::test(flavor = "current_thread")]
+async fn an_asker_that_lingers_is_dropped() {
+    let limit = Duration::from_millis(300);
+    let host = start_with("host-lingers", "cat", |config| config.hello_limit = limit);
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    write_frame(&mut stream, &hello(PROTOCOL, Purpose::Ask))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_frame(&mut stream).await.unwrap(),
+        Frame::HostHello(_)
+    ));
+    closed_within(&mut stream, "an asker that lingered").await;
+    client::ask(&host.socket, PATIENCE).await.unwrap();
+}
+
+/// An attached client that sends nothing for longer than a hello may take
+/// is kept: only the hello has a deadline.
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_attached_client_is_kept() {
+    let limit = Duration::from_millis(200);
+    let host = start_with("host-idle", "cat", |config| config.hello_limit = limit);
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    tokio::time::sleep(limit * 3).await;
+    mirror
+        .attached
+        .send(&Frame::Input(b"ping\n".to_vec()))
+        .await
+        .unwrap();
+    mirror.until("ping twice", |s| count(s, "ping") == 2).await;
+}
+
 /// The socket is private to the user.
 #[tokio::test(flavor = "current_thread")]
 async fn the_socket_is_private() {

@@ -177,6 +177,10 @@ hand-off that cannot start an agent changes nothing in Linear.
   queue that the host fills without blocking. A client that falls behind
   the bound is dropped; it attaches again and gets a fresh snapshot.
   (linear-tui stops reading while `$EDITOR` runs, so this happens.)
+- **A silent client never holds a connection.** A connection has 5
+  seconds to send its whole hello, and an asker, once answered, 5 seconds
+  to send its stop or leave; past that the host drops it. An attached
+  client may stay idle for as long as it likes.
 - **Exit.** When the agent exits the host keeps the last screen for 10
   minutes, then removes its socket and lock and exits. (My call.) An
   exited agent does not count as working on the issue: it does not stop
