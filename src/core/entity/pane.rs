@@ -414,7 +414,11 @@ pub enum PaneEvent {
     Exited,
     /// An attach refused or failed, or a connection dropped: the reason.
     Lost(String),
-    /// The engine could not paste a `Prompt` whole: its text, given back.
+    /// The engine pasted the oldest `Prompt` not yet answered, whole.
+    PromptPasted,
+    /// The oldest `Prompt` not yet answered was not pasted whole: its text,
+    /// given back. Told by the engine, or by the pane itself when the engine
+    /// ended, or the pane closed, before it answered.
     PromptNotPasted(String),
 }
 

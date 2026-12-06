@@ -271,6 +271,9 @@ pub enum Refusal {
     /// known yet.
     #[error("{0}'s terminal is still opening: send the notes once it shows")]
     PaneOpening(String),
+    /// Notes pasted into the pane's agent are still on their way.
+    #[error("{0}'s agent is still taking the last notes: send these once it has")]
+    NotesOnTheirWay(String),
     /// Switching workspace needs another one signed in.
     #[error("Only one workspace is signed in \u{2014} `linear-tui auth login` adds another")]
     OnlyOneWorkspace,

@@ -154,13 +154,17 @@ impl Runtime {
     /// agent runs on.
     pub fn restart(&mut self, mut app: App, client: LinearClient) {
         let (tx, rx) = mpsc::unbounded_channel();
+        // A prompt still on its way is answered in the new session: given
+        // back, it lands on the clipboard there.
         #[cfg(all(unix, feature = "agent-terminal"))]
-        {
-            self.pane = None;
-        }
+        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
         self.listed = command_watch(&app, &self.origin);
         app.set_hosted(self.hosted.clone());
         self.app = app;
+        #[cfg(all(unix, feature = "agent-terminal"))]
+        for answer in answers {
+            self.app.pane_event(answer, Instant::now());
+        }
         self.client = Arc::new(client);
         self.tx = tx;
         self.rx = rx;
@@ -546,8 +550,7 @@ impl Runtime {
         match request {
             agent::Request::OpenPane { identifier } => self.open_pane(identifier),
             agent::Request::ClosePane => {
-                self.pane = None;
-                self.app.pane_closed();
+                self.close_pane();
                 self.dirty = true;
             }
             other => unreachable!("{other:?} is not the pane's to carry out"),
@@ -572,8 +575,7 @@ impl Runtime {
             self.dirty = true;
             return;
         };
-        self.pane = None;
-        self.app.pane_closed();
+        self.close_pane();
         let state_dir = self
             .state_dir
             .as_deref()
@@ -595,14 +597,31 @@ impl Runtime {
         self.pane_dirty = true;
     }
 
+    /// Close the pane open, if any, and tell the app, with the answer to
+    /// every prompt it had not yet answered: none is left unanswered.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn close_pane(&mut self) {
+        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
+        self.app.pane_closed();
+        for answer in answers {
+            self.app.pane_event(answer, Instant::now());
+        }
+    }
+
     /// Send the pane the keys and resizes the app queued for it, then give
     /// the app what the pane told. A lost pane's engine is dropped; the app
     /// keeps its last screen until `g w` closes it. With no pane open, what
-    /// was queued for one is dropped.
+    /// was queued for one is dropped, but for a prompt, which is given back.
     #[cfg(all(unix, feature = "agent-terminal"))]
     fn serve_pane(&mut self, now: Instant) {
         let commands = std::mem::take(&mut self.app.outbox.pane);
         let Some(pane) = &mut self.pane else {
+            for command in commands {
+                if let PaneCommand::Prompt(text) = command {
+                    self.app
+                        .pane_event(crate::core::entity::PaneEvent::PromptNotPasted(text), now);
+                }
+            }
             return;
         };
         for command in commands {
@@ -2936,6 +2955,32 @@ mod tests {
             })
             .await;
             assert_eq!(running.inputs(), inputs + 1);
+        }
+
+        /// Ctrl+S then `g w` before the next pass: the notes are pasted and
+        /// said so, or they come back and are on the clipboard. Never lost.
+        #[tokio::test]
+        async fn ctrl_s_then_closing_at_once_loses_no_notes() {
+            let (_running, mut runtime, mut terminal) =
+                shown("rt-sb-i", "printf '\\033[?2004hready'; cat -v").await;
+            open(&mut runtime, &mut terminal, "ready").await;
+            leave(&mut runtime);
+            noted(&mut runtime);
+            ctrl_s(&mut runtime);
+            leave(&mut runtime);
+            press(&mut runtime, "gw");
+            runtime.send_queued(Instant::now());
+            runtime.settle(false, Instant::now());
+            assert!(runtime.pane.is_none());
+            assert!(runtime.app.notes_pasting.is_none());
+            let status = runtime.app.view.status_message.clone().unwrap_or_default();
+            if status.starts_with("Notes pasted") {
+                assert!(runtime.app.notes.is_empty());
+            } else {
+                assert!(status.contains("on the clipboard"), "{status}");
+                assert_eq!(runtime.app.notes.len(), 1);
+                assert!(runtime.app.outbox.clipboard.is_some());
+            }
         }
 
         /// The row beside the pane turns `Blocked` as soon as the agent in

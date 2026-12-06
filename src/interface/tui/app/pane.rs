@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 
 use super::{App, InputMode, Popup};
 use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneKeyCode, PaneScreen};
-use crate::core::usecase::agent;
+use crate::core::usecase::{agent, notes};
 use crate::interface::tui::keys::{TextField, handle_key, text_field};
 use crate::interface::tui::layout::{first_row, inner, split};
 use crate::interface::tui::pane_key::pane_key;
@@ -187,8 +187,10 @@ impl App {
     /// to the clipboard, so nothing written is lost.
     pub fn pane_event(&mut self, event: PaneEvent, now: Instant) {
         let Some(pane) = self.pane.as_mut() else {
-            if let PaneEvent::PromptNotPasted(text) = event {
-                self.notes_not_pasted(text);
+            match event {
+                PaneEvent::PromptPasted => self.notes_pasted(),
+                PaneEvent::PromptNotPasted(text) => self.notes_not_pasted(text),
+                _ => {}
             }
             return;
         };
@@ -235,21 +237,42 @@ impl App {
                 // Already ended: there is nothing more to lose.
                 PanePhase::Exited | PanePhase::Lost(_) => {}
             },
+            PaneEvent::PromptPasted => self.notes_pasted(),
             PaneEvent::PromptNotPasted(text) => self.notes_not_pasted(text),
         }
     }
 
-    /// The notes' prompt the engine could not paste whole: on the
-    /// clipboard instead, and the status says so.
+    /// The agent took the notes' prompt whole: the notes it carried are
+    /// gone, and the status says so.
+    fn notes_pasted(&mut self) {
+        if let Some(pasting) = self.notes_pasting.take() {
+            self.set_status(format!(
+                "Notes pasted into {}'s agent, not submitted: read them, then Enter",
+                pasting.identifier
+            ));
+        }
+    }
+
+    /// The notes' prompt could not be pasted whole: on the clipboard
+    /// instead, the notes it carried back in the list, and the status says
+    /// so (`notes::not_taken`).
     fn notes_not_pasted(&mut self, text: String) {
         self.outbox.clipboard = Some(text);
-        let whose = match self.pane.as_ref() {
-            Some(pane) => format!("{}'s agent", pane.identifier),
-            None => "The agent".to_owned(),
+        let status = match self.notes_pasting.take() {
+            Some(pasting) => {
+                notes::not_taken(&mut self.notes, pasting.sent);
+                format!(
+                    "{}'s agent could not take the notes whole, so they are on the clipboard \
+                     instead, and kept as notes",
+                    pasting.identifier
+                )
+            }
+            None => {
+                "The agent could not take the notes whole, so they are on the clipboard instead"
+                    .to_owned()
+            }
         };
-        self.set_status(format!(
-            "{whose} could not take the notes whole, so they are on the clipboard instead"
-        ));
+        self.set_status(status);
     }
 
     /// Swallow key presses until [`EXIT_GUARD`] from `now`, when the pane
@@ -1840,13 +1863,74 @@ mod tests {
             matches!(sent.as_slice(), [PaneCommand::Prompt(text)] if text.contains("look")),
             "{sent:?}"
         );
-        assert_eq!(
-            status(&app),
-            Some("Notes pasted into ENG-42's agent, not submitted: read them, then Enter")
-        );
         assert_eq!(keys(&app), Side::Pane);
         assert!(app.notes.is_empty());
         assert_eq!(app.outbox.clipboard, None);
+    }
+
+    /// The notes are said to be pasted only once the agent's pane says it
+    /// took them whole.
+    #[test]
+    fn the_notes_are_said_to_be_pasted_only_once_the_agent_took_them() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        let pasted = "Notes pasted into ENG-42's agent, not submitted: read them, then Enter";
+        assert_ne!(status(&app), Some(pasted));
+        app.pane_event(PaneEvent::PromptPasted, Instant::now());
+        assert_eq!(status(&app), Some(pasted));
+        assert!(app.notes.is_empty());
+        assert_eq!(app.outbox.clipboard, None);
+    }
+
+    /// Notes pasted into a pane that could not take them come back, and
+    /// their prompt is on the clipboard.
+    #[test]
+    fn notes_a_pane_could_not_take_come_back_and_are_on_the_clipboard() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        let Some(PaneCommand::Prompt(text)) = sent(&app).pop() else {
+            panic!("a prompt");
+        };
+        app.pane_event(PaneEvent::PromptNotPasted(text.clone()), Instant::now());
+        assert_eq!(app.outbox.clipboard, Some(text));
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some(
+                "ENG-42's agent could not take the notes whole, so they are on the clipboard \
+                 instead, and kept as notes"
+            )
+        );
+    }
+
+    /// While notes are on their way to the pane's agent, Ctrl+S sends no
+    /// more, and keeps them.
+    #[test]
+    fn while_notes_are_on_their_way_ctrl_s_sends_no_more() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        app.outbox.pane.clear();
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some("ENG-42's agent is still taking the last notes: send these once it has")
+        );
     }
 
     /// Ctrl+S tells why an agent that does not take a paste whole is sent
@@ -1908,8 +1992,8 @@ mod tests {
         assert!(app.notes.is_empty());
     }
 
-    /// Notes the engine hands back go to the clipboard, with or without a
-    /// pane, and the status says so.
+    /// A prompt handed back goes to the clipboard, with or without a pane,
+    /// even with no notes on their way, and the status says so.
     #[test]
     fn notes_the_engine_hands_back_go_to_the_clipboard() {
         let mut with_pane = app();
@@ -1918,9 +2002,7 @@ mod tests {
         assert_eq!(with_pane.outbox.clipboard.as_deref(), Some("x"));
         assert_eq!(
             status(&with_pane),
-            Some(
-                "ENG-42's agent could not take the notes whole, so they are on the clipboard instead"
-            )
+            Some("The agent could not take the notes whole, so they are on the clipboard instead")
         );
         let mut no_pane = app();
         no_pane.pane_event(PaneEvent::PromptNotPasted("y".into()), Instant::now());

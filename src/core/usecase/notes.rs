@@ -3,7 +3,8 @@
 //!
 //! [`add`] writes one; [`prompt`] is what they make together; [`send`]
 //! hands them to the agent (into its pane, through herdr, or by the
-//! clipboard) and [`discard`] drops them.
+//! clipboard) and [`discard`] drops them. [`not_taken`] keeps notes an
+//! agent's pane could not take.
 //! [`salvage`] keeps a prompt herdr could not take.
 
 use super::Refusal;
@@ -29,8 +30,10 @@ pub enum Delivery {
     Herdr(Request),
     /// Anywhere else: this text, for the clipboard.
     Clipboard(String),
-    /// Paste into the agent's pane, unsubmitted.
-    Pane(String),
+    /// Paste this text into the agent's pane, unsubmitted. `sent` are the
+    /// notes it carries, out of the list: they are gone once the agent has
+    /// taken the text whole, and come back ([`not_taken`]) if it cannot.
+    Pane { text: String, sent: Notes },
 }
 
 /// The agent's pane that is open, as the notes see it.
@@ -51,6 +54,9 @@ pub enum PaneState {
     Open { bracketed_paste: bool },
     /// The agent has exited, or the connection to it is gone.
     Ended,
+    /// Notes sent earlier are on their way to the agent: it has not yet
+    /// said it took them, whatever else the pane is doing.
+    Pasting,
 }
 
 /// **Write a note** on an issue (`n`) or on the whole view (`N`).
@@ -107,12 +113,21 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// the user reads it and presses Enter. That needs an agent that takes a
 /// paste whole (bracketed paste): one that does not is not sent the notes,
 /// and they are kept, since its lines would be submitted one by one. While
-/// the pane is still opening the agent's modes are not known, so the notes
-/// wait. A pane whose agent has exited, or whose connection is gone, takes
-/// nothing, and the notes go where they go with no pane: inside herdr the
-/// prompt is handed to the agent beside linear-tui; anywhere else it goes to
-/// the clipboard, to paste into whichever agent the user runs. Once sent,
-/// the notes are gone.
+/// the pane is still opening (or open with nothing shown yet) the agent's
+/// modes are not known, so the notes wait. A pane whose agent has exited, or
+/// whose connection is gone, takes nothing, and the notes go where they go
+/// with no pane: inside herdr the prompt is handed to the agent beside
+/// linear-tui; anywhere else it goes to the clipboard, to paste into
+/// whichever agent the user runs. Once sent, the notes are gone.
+///
+/// Notes pasted into a pane are not gone yet: they travel with the prompt
+/// (`Delivery::Pane`), out of the list, so notes written or discarded
+/// meanwhile are their own. Only once the agent's pane says it took the
+/// prompt whole are they gone and the user told so. If it cannot (its agent
+/// stopped taking a paste whole, its connection went, or the pane closed
+/// before it said so), the prompt goes to the clipboard and the user is told
+/// that instead: nothing written is lost. Until then more notes are not sent
+/// to it: they wait, kept, so one paste never lands inside another.
 pub fn send(
     notes: &mut Notes,
     view: String,
@@ -123,6 +138,9 @@ pub fn send(
         return Err(Refusal::NoNotes);
     }
     let into_pane = match pane.map(|pane| (pane.state, &pane.identifier)) {
+        Some((PaneState::Pasting, identifier)) => {
+            return Err(Refusal::NotesOnTheirWay(identifier.clone()));
+        }
         Some((PaneState::Opening, identifier)) => {
             return Err(Refusal::PaneOpening(identifier.clone()));
         }
@@ -141,14 +159,27 @@ pub fn send(
         Some((PaneState::Ended, _)) | None => false,
     };
     let handoff = prompt(notes, view);
-    notes.clear();
+    let sent = std::mem::take(notes);
     Ok(if into_pane {
-        Delivery::Pane(salvage(&handoff).unwrap_or_default())
+        Delivery::Pane {
+            text: salvage(&handoff).unwrap_or_default(),
+            sent,
+        }
     } else if herdr {
         Delivery::Herdr(Request::Deliver(handoff))
     } else {
         Delivery::Clipboard(salvage(&handoff).unwrap_or_default())
     })
+}
+
+/// **Keep notes the agent could not take.** Notes pasted into an agent's
+/// pane (`sent`) that it did not take whole come back to the list, in front
+/// of any written since and in their order, so they can be sent again; their
+/// prompt goes to the clipboard too, so nothing written is lost. Returns how
+/// many notes now wait.
+pub fn not_taken(notes: &mut Notes, sent: Notes) -> usize {
+    notes.put_back(sent);
+    notes.len()
 }
 
 /// **Discard the notes** unsent. Returns how many there were.
@@ -285,18 +316,43 @@ mod tests {
         }
     }
 
-    /// With a pane open on an agent that takes a paste whole, the notes are pasted into it, and are gone.
+    /// With a pane open on an agent that takes a paste whole, the notes are
+    /// pasted into it, and travel with the prompt: out of the list, kept
+    /// until the agent has taken them.
     #[test]
-    fn with_a_pane_open_the_notes_are_pasted_into_its_agent() {
+    fn with_a_pane_open_the_notes_travel_with_the_prompt_into_its_agent() {
         let mut notes = two_notes();
         let open = pane(PaneState::Open {
             bracketed_paste: true,
         });
-        let Ok(Delivery::Pane(text)) = send(&mut notes, "Views".into(), false, Some(&open)) else {
+        let Ok(Delivery::Pane { text, sent }) =
+            send(&mut notes, "Views".into(), false, Some(&open))
+        else {
             panic!("expected the pane");
         };
         assert!(text.contains("**ENG-42**"), "{text}");
+        assert_eq!(sent.len(), 2);
         assert!(notes.is_empty());
+    }
+
+    /// While a prompt is on its way to the pane's agent, the notes are not
+    /// sent, and are kept.
+    #[test]
+    fn while_a_prompt_is_on_its_way_the_notes_wait() {
+        let mut notes = two_notes();
+        let refusal = send(
+            &mut notes,
+            "Views".into(),
+            true,
+            Some(&pane(PaneState::Pasting)),
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::NotesOnTheirWay("ENG-42".into()));
+        assert_eq!(
+            refusal.to_string(),
+            "ENG-42's agent is still taking the last notes: send these once it has"
+        );
+        assert_eq!(notes.len(), 2);
     }
 
     /// The pane comes before herdr: inside herdr too, the agent in the pane gets the notes.
@@ -307,7 +363,7 @@ mod tests {
         });
         assert!(matches!(
             send(&mut two_notes(), "Views".into(), true, Some(&open)),
-            Ok(Delivery::Pane(_))
+            Ok(Delivery::Pane { .. })
         ));
     }
 
@@ -370,6 +426,37 @@ mod tests {
         assert_eq!(
             send(&mut Notes::default(), "Views".into(), false, Some(&open)),
             Err(Refusal::NoNotes)
+        );
+    }
+
+    // ------------------------------------------------------- not_taken
+
+    /// Notes the agent could not take come back, in front of the notes
+    /// written since, in their order.
+    #[test]
+    fn notes_the_agent_could_not_take_come_back_before_those_written_since() {
+        let mut sent = two_notes();
+        let mut notes = Notes::default();
+        let Ok(Delivery::Pane { sent: carried, .. }) = send(
+            &mut sent,
+            "Views".into(),
+            false,
+            Some(&pane(PaneState::Open {
+                bracketed_paste: true,
+            })),
+        ) else {
+            panic!("expected the pane");
+        };
+        add(&mut notes, None, "written since");
+        assert_eq!(not_taken(&mut notes, carried), 3);
+        let bodies: Vec<&str> = notes.iter().map(|note| note.body.as_str()).collect();
+        assert_eq!(
+            bodies,
+            [
+                "reproduce first\nthen fix",
+                "the top three are one bug",
+                "written since"
+            ]
         );
     }
 

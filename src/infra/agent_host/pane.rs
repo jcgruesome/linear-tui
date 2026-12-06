@@ -7,6 +7,7 @@
 //! [`PaneCommand`]s, [`PaneEvent`]s and [`PaneScreen`]s cross to the UI
 //! thread, which never waits on a host.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,6 +40,11 @@ use crate::core::usecase::agent::{Scrolled, Scrolling, scroll};
 pub const ATTACH_LIMIT: Duration = Duration::from_secs(3);
 /// How long a frame drawn inside a synchronized-output hold is kept back.
 pub const HOLD_LIMIT: Duration = Duration::from_millis(150);
+/// How long the host is given to take each frame of a paste under way when
+/// the pane closes: a paste is never cut after its start marker while the
+/// host takes it, and a host that takes nothing for this long has the
+/// connection closed instead, so the close still ends the engine.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// The shortest time between two published screens.
 const PUBLISH_EVERY: Duration = Duration::from_millis(4);
 /// The most frames one batch takes before the screen is looked at.
@@ -249,6 +255,11 @@ pub struct Pane {
     /// Whether `Exited` or `Lost` was told: after either, an engine that
     /// ends is no news.
     ended: bool,
+    /// The text of every `Prompt` sent and not yet answered, oldest first:
+    /// each is answered once, by the engine (`PromptPasted`,
+    /// `PromptNotPasted`), or by the pane when the engine ends or the pane
+    /// closes first, so notes on their way are never lost.
+    unanswered: VecDeque<String>,
     /// Whether the engine's thread has ended, as `poll` saw it.
     #[cfg(test)]
     engine_gone: bool,
@@ -265,11 +276,45 @@ impl Pane {
         fg: Option<Rgb>,
         bg: Option<Rgb>,
     ) -> Pane {
-        Self::open_holding(state_dir, identifier, cols, rows, fg, bg, HOLD_LIMIT)
+        Self::open_holding(
+            state_dir,
+            identifier,
+            cols,
+            rows,
+            fg,
+            bg,
+            HOLD_LIMIT,
+            CLOSE_GRACE,
+        )
+    }
+
+    /// [`Pane::open`] with no colours, a hold limit of `hold_limit` and a
+    /// close's grace of `close_grace`.
+    #[cfg(test)]
+    fn open_with(
+        state_dir: &Path,
+        identifier: &str,
+        cols: u16,
+        rows: u16,
+        hold_limit: Duration,
+        close_grace: Duration,
+    ) -> Pane {
+        Self::open_holding(
+            state_dir,
+            identifier,
+            cols,
+            rows,
+            None,
+            None,
+            hold_limit,
+            close_grace,
+        )
     }
 
     /// [`Pane::open`], with a frame inside a hold kept back for up to
-    /// `hold_limit`.
+    /// `hold_limit`, and a paste under way when the pane closes given
+    /// `close_grace` for the host to take each frame.
+    #[allow(clippy::too_many_arguments, reason = "the limits are the tests' own")]
     fn open_holding(
         state_dir: &Path,
         identifier: &str,
@@ -278,6 +323,7 @@ impl Pane {
         fg: Option<Rgb>,
         bg: Option<Rgb>,
         hold_limit: Duration,
+        close_grace: Duration,
     ) -> Pane {
         let (cols, rows) = clamp(cols, rows);
         let (commands, commands_rx) = unbounded_channel();
@@ -292,6 +338,7 @@ impl Pane {
             fg,
             bg,
             hold_limit,
+            close_grace,
         };
         let engine = Engine {
             events: events_tx.clone(),
@@ -313,19 +360,52 @@ impl Pane {
             events,
             screen,
             ended: false,
+            unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
         }
     }
 
     /// Never waits. `Close` ends the engine whatever it is doing, a send the
-    /// host holds back included.
-    pub fn send(&self, command: PaneCommand) {
-        if command == PaneCommand::Close {
-            self.closed.send_replace(true);
+    /// host holds back included, but for the rest of a paste under way,
+    /// which the host is given `CLOSE_GRACE` per frame to take.
+    pub fn send(&mut self, command: PaneCommand) {
+        match &command {
+            PaneCommand::Close => {
+                self.closed.send_replace(true);
+            }
+            PaneCommand::Prompt(text) => self.unanswered.push_back(text.clone()),
+            _ => {}
         }
-        // An engine that has ended takes no command; `poll` tells why.
+        // An engine that has ended takes no command; `poll` tells why, and
+        // answers a prompt it took none of.
         let _ = self.commands.send(command);
+    }
+
+    /// Close the pane, and answer every prompt not yet answered: pasted,
+    /// when the engine said so before the close, or given back. Never waits.
+    pub fn close(mut self) -> Vec<PaneEvent> {
+        self.send(PaneCommand::Close);
+        let mut answers = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if matches!(
+                event,
+                PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
+            ) {
+                self.unanswered.pop_front();
+                answers.push(event);
+            }
+        }
+        answers.extend(self.give_back_unanswered());
+        answers
+    }
+
+    /// Every prompt not yet answered, given back.
+    fn give_back_unanswered(&mut self) -> Vec<PaneEvent> {
+        self.unanswered
+            .drain(..)
+            .map(PaneEvent::PromptNotPasted)
+            .collect()
     }
 
     /// What happened since the last call, in order, then the newest screen if there is one. Never waits.
@@ -346,7 +426,19 @@ impl Pane {
                     if matches!(event, PaneEvent::Exited | PaneEvent::Lost(_)) {
                         self.ended = true;
                     }
+                    if matches!(
+                        event,
+                        PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
+                    ) {
+                        self.unanswered.pop_front();
+                    }
+                    // A loss is the engine's last word: what it did not
+                    // answer by then, it never will.
+                    let lost = matches!(event, PaneEvent::Lost(_));
                     events.push(event);
+                    if lost {
+                        events.extend(self.give_back_unanswered());
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 // A panic on the engine's thread must not leave a pane that
@@ -360,6 +452,8 @@ impl Pane {
                         self.ended = true;
                         events.push(PaneEvent::Lost(STOPPED.to_owned()));
                     }
+                    // Quiet or not, an engine gone answers nothing more.
+                    events.extend(self.give_back_unanswered());
                     break;
                 }
             }
@@ -380,6 +474,7 @@ impl Pane {
             events,
             screen: Arc::new(Mutex::new(None)),
             ended: false,
+            unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
         }
@@ -403,6 +498,7 @@ struct Start {
     fg: Option<Rgb>,
     bg: Option<Rgb>,
     hold_limit: Duration,
+    close_grace: Duration,
 }
 
 /// The engine's ends of the pane: what it tells, and where it puts screens.
@@ -460,7 +556,7 @@ impl Engine {
             // Dropping the attach closes its connection: the host forgets it.
             () = closed(&mut commands) => return Ok(()),
         };
-        let mut mirror = Mirror::new(self, attached, close, start.hold_limit)?;
+        let mut mirror = Mirror::new(self, attached, close, start.hold_limit, start.close_grace)?;
         mirror.serve(&mut commands).await
     }
 }
@@ -513,6 +609,8 @@ struct Mirror<'e> {
     stale: Option<Stale>,
     last_publish: Option<Instant>,
     exited: bool,
+    /// See [`CLOSE_GRACE`].
+    close_grace: Duration,
 }
 
 impl<'e> Mirror<'e> {
@@ -523,6 +621,7 @@ impl<'e> Mirror<'e> {
         attached: Attached,
         closed: watch::Receiver<bool>,
         hold_limit: Duration,
+        close_grace: Duration,
     ) -> Result<Self> {
         let mut term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
@@ -551,6 +650,7 @@ impl<'e> Mirror<'e> {
             stale: None,
             last_publish: None,
             exited: false,
+            close_grace,
         };
         mirror.settle(Instant::now())?;
         Ok(mirror)
@@ -597,12 +697,10 @@ impl<'e> Mirror<'e> {
                         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
                         let bytes = encode_paste(text, bracketed)?;
                         self.back_to_the_bottom(Instant::now())?;
-                        for frame in input_frames(&bytes, INPUT_MAX) {
-                            match self.send(&frame).await {
-                                Sent::Done => {}
-                                Sent::Closed => return Ok(()),
-                                Sent::Failed(error) => return self.end(error),
-                            }
+                        match self.send_paste(&bytes).await {
+                            Sent::Done => {}
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
                         }
                     }
                     Some(PaneCommand::Resize { cols, rows }) => {
@@ -657,12 +755,12 @@ impl<'e> Mirror<'e> {
                         }
                         let bytes = encode_paste(text, true)?;
                         self.back_to_the_bottom(Instant::now())?;
-                        for frame in input_frames(&bytes, INPUT_MAX) {
-                            match self.send(&frame).await {
-                                Sent::Done => {}
-                                Sent::Closed => return Ok(()),
-                                Sent::Failed(error) => return self.end(error),
-                            }
+                        // Answered only once written whole; any other end
+                        // leaves the pane to give the text back.
+                        match self.send_paste(&bytes).await {
+                            Sent::Done => self.engine.tell(PaneEvent::PromptPasted),
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
                         }
                     }
                 },
@@ -709,6 +807,40 @@ impl<'e> Mirror<'e> {
             // An error is the pane dropped: closed all the same.
             _ = self.closed.wait_for(|closed| *closed) => Sent::Closed,
         }
+    }
+
+    /// Send `bytes` as one paste: its frames in order, never cut after its
+    /// start marker while the host takes it. A close before the first byte
+    /// is handed over sends nothing. A close after it is honoured once the
+    /// paste is written whole, or once the host takes nothing of a frame for
+    /// the close's grace, when the connection is closed instead: the host
+    /// then sees the connection end, never a live one left inside a paste.
+    async fn send_paste(&mut self, bytes: &[u8]) -> Sent {
+        if *self.closed.borrow() {
+            return Sent::Closed;
+        }
+        for frame in input_frames(bytes, INPUT_MAX) {
+            let grace = self.close_grace;
+            let send = self.attached.send(&frame);
+            tokio::pin!(send);
+            let sent = tokio::select! {
+                biased;
+                sent = &mut send => Some(sent),
+                // An error is the pane dropped: closed all the same.
+                _ = self.closed.wait_for(|closed| *closed) => None,
+            };
+            let sent = match sent {
+                Some(sent) => sent,
+                None => match tokio::time::timeout(grace, send).await {
+                    Ok(sent) => sent,
+                    Err(_) => return Sent::Closed,
+                },
+            };
+            if let Err(error) = sent {
+                return Sent::Failed(error);
+            }
+        }
+        Sent::Done
     }
 
     /// The connection failed or closed with `error`. After the exit, a
@@ -1304,8 +1436,13 @@ mod tests {
     /// Open ENG-42 at 80 by 24, holding a frame for up to `hold_limit`, and
     /// wait for `Opened`.
     async fn opened_holding(state: &Path, hold_limit: Duration) -> Watched {
-        attached(Pane::open_holding(
-            state, "ENG-42", 80, 24, None, None, hold_limit,
+        attached(Pane::open_with(
+            state,
+            "ENG-42",
+            80,
+            24,
+            hold_limit,
+            CLOSE_GRACE,
         ))
         .await
     }
@@ -2141,6 +2278,194 @@ mod tests {
         })
         .await;
         assert_eq!(lost(&pane.events), None);
+    }
+
+    /// A prompt pasted whole is answered once it is: the engine says so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_pasted_whole_is_answered_as_pasted() {
+        let host = start("psb-r", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the answer", |events, _| {
+            events.contains(&PaneEvent::PromptPasted)
+        })
+        .await;
+        assert!(
+            !pane
+                .events
+                .iter()
+                .any(|e| matches!(e, PaneEvent::PromptNotPasted(_)))
+        );
+    }
+
+    /// A prompt sent to an engine that has already ended (its loss told,
+    /// not yet read) comes back after the loss.
+    #[test]
+    fn a_prompt_sent_to_an_engine_that_has_ended_comes_back() {
+        let mut pane = Pane::stopped();
+        pane.send(PaneCommand::Prompt("a".into()));
+        assert_eq!(
+            pane.poll(),
+            [
+                PaneEvent::Lost(STOPPED.into()),
+                PaneEvent::PromptNotPasted("a".into())
+            ]
+        );
+        assert_eq!(pane.poll(), []);
+    }
+
+    /// A prompt the engine never answers before it is lost comes back
+    /// after the loss. Sent before the attach fails, it is never taken.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_unanswered_when_the_pane_is_lost_comes_back() {
+        let dir = scratch("psb-s");
+        let mut pane = watch(Pane::open(&dir.join("state"), "ENG-7", 80, 24, None, None));
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a".into()))
+        })
+        .await;
+        let lost_at = pane
+            .events
+            .iter()
+            .position(|e| matches!(e, PaneEvent::Lost(_)));
+        let back_at = pane
+            .events
+            .iter()
+            .position(|e| *e == PaneEvent::PromptNotPasted("a".into()));
+        assert!(lost_at < back_at, "{:?}", pane.events);
+    }
+
+    /// Closing a pane with a prompt not yet answered answers it: pasted, if
+    /// the engine said so first, or given back. Never neither, never both.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_with_a_prompt_unanswered_answers_it() {
+        let host = start("psb-t", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        let answers = pane.pane.close();
+        assert!(
+            answers == [PaneEvent::PromptPasted]
+                || answers == [PaneEvent::PromptNotPasted("a\nb".into())],
+            "{answers:?}"
+        );
+    }
+
+    /// A prompt and a close in one go never leave the agent inside half a
+    /// paste: it got all of it, end marker included, or none. The second
+    /// pane's key, echoed after whatever the first sent, orders the two.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_and_a_close_at_once_paste_all_or_nothing() {
+        let host = start("psb-u", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut first = opened(&host.state_dir(), 80, 24).await;
+        until(&mut first, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        first.pane.send(PaneCommand::Prompt("a\nb".into()));
+        first.pane.send(PaneCommand::Close);
+        let answers = first.pane.close();
+        let mut second = opened(&host.state_dir(), 80, 24).await;
+        second.pane.send(typed('x'));
+        until(&mut second, "x", |_, text| text.contains('x')).await;
+        let text = second.newest.clone();
+        let started = text.contains("200~");
+        let ended = text.contains("b^[[201~");
+        assert_eq!(started, ended, "half a paste:\n{text}");
+        assert_eq!(
+            answers == [PaneEvent::PromptPasted],
+            started,
+            "{answers:?}\n{text}"
+        );
+    }
+
+    /// Closing a pane ends its engine even while a send to the host is held
+    /// back: the agent reads no input, so the host stops reading the pane's
+    /// connection and the socket fills. Each paste is a whole frame the host
+    /// takes only once the last is written, so the engine is inside a paste
+    /// that cannot finish when the close comes; once the host takes nothing
+    /// for the close's grace the connection is closed, and the engine stops.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_ends_the_engine_while_a_send_is_held_back() {
+        let host = start("psb-v", "stty raw -echo; printf ready; sleep 300");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        let chunk = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..4 {
+            pane.pane.send(PaneCommand::Paste(chunk.clone()));
+        }
+        pane.pane.send(PaneCommand::Close);
+        until(&mut pane, "the engine to stop", |events, _| {
+            lost(events) == Some(STOPPED)
+        })
+        .await;
+    }
+
+    /// A paste under way when the pane closes is written whole, end marker
+    /// included, while the host keeps taking it. The agent first reads
+    /// nothing, so the host holds the filler and the prompt waits in the
+    /// socket; once the close is sent the agent reads again, the host takes
+    /// the rest, and the engine finishes the prompt before it ends. Its
+    /// answer says whether it began; either way the agent never got half.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_under_way_when_the_pane_closes_is_written_whole() {
+        let host = start(
+            "psb-w",
+            "stty raw -echo; printf '\\033[?2004hready'; \
+             while [ ! -e go ]; do sleep 0.01; done; cat > got",
+        );
+        let mut pane = attached(Pane::open_with(
+            &host.state_dir(),
+            "ENG-42",
+            80,
+            24,
+            HOLD_LIMIT,
+            DAY,
+        ))
+        .await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        let filler = "x".repeat(2 * 1024 * 1024);
+        let prompt = "y".repeat(2 * 1024 * 1024);
+        pane.pane.send(PaneCommand::Paste(filler.clone()));
+        pane.pane.send(PaneCommand::Prompt(prompt.clone()));
+        host.until_inputs(1).await;
+        pane.pane.send(PaneCommand::Close);
+        std::fs::write(host.scratch.join("go"), b"").unwrap();
+        until(&mut pane, "the prompt's answer", |events, _| {
+            events
+                .iter()
+                .any(|e| matches!(e, PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)))
+        })
+        .await;
+        let pasted = pane.events.contains(&PaneEvent::PromptPasted);
+        let whole = |bytes: usize| bytes + PASTE_MARKERS;
+        let expected = whole(filler.len()) + if pasted { whole(prompt.len()) } else { 0 };
+        let got = host.scratch.join("got");
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let len = std::fs::metadata(&got).map_or(0, |m| m.len() as usize);
+            if len == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the agent got {len} bytes, not {expected} (pasted: {pasted})"
+            );
+            tokio::time::sleep(ms(5)).await;
+        }
+        let bytes = std::fs::read(&got).unwrap();
+        assert!(bytes.ends_with(b"\x1b[201~"));
     }
 
     /// A prompt pasted into the agent returns the view to the bottom.

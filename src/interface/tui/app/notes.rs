@@ -6,6 +6,16 @@ use crate::core::entity::{Handoff, PaneCommand, Subject};
 use crate::core::usecase::Refusal;
 use crate::core::usecase::notes::{self, Delivery, PaneState, PaneTarget};
 
+/// Notes on their way into an agent's pane: kept until it says it took
+/// them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotesPasting {
+    /// The issue whose agent they were pasted into.
+    pub identifier: String,
+    /// The notes the prompt carries.
+    pub sent: Notes,
+}
+
 impl App {
     /// `n`: a note on the issue under the cursor — or on the view, where
     /// there is none.
@@ -58,9 +68,11 @@ impl App {
             return;
         }
         let view = self.view_label();
+        let pasting = self.notes_pasting.is_some();
         let pane = self.pane.as_ref().map(|pane| PaneTarget {
             identifier: pane.identifier.clone(),
             state: match pane.phase {
+                _ if pasting => PaneState::Pasting,
                 PanePhase::Opening => PaneState::Opening,
                 PanePhase::Open => PaneState::Open {
                     bracketed_paste: pane.screen.modes.bracketed_paste,
@@ -74,15 +86,16 @@ impl App {
                 self.outbox.clipboard = Some(text);
                 self.set_status("Notes copied — paste them into your agent");
             }
-            Ok(Delivery::Pane(text)) => {
+            Ok(Delivery::Pane { text, sent }) => {
                 // The keys first: taking them takes the agent's size back,
                 // before the prompt is drawn at it.
                 self.give_pane_the_keys();
                 self.outbox.pane.push(PaneCommand::Prompt(text));
-                let identifier = pane.map(|pane| pane.identifier).unwrap_or_default();
-                self.set_status(format!(
-                    "Notes pasted into {identifier}'s agent, not submitted: read them, then Enter"
-                ));
+                // Told pasted, or given back, by the pane's events.
+                self.notes_pasting = Some(NotesPasting {
+                    identifier: pane.map(|pane| pane.identifier).unwrap_or_default(),
+                    sent,
+                });
             }
             // Say how to write one, in the keys of this terminal.
             Err(Refusal::NoNotes) => self.set_status(format!(
