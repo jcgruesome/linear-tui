@@ -167,9 +167,10 @@ impl App {
                 .clamp(0, max as isize) as usize;
         } else if self.view.show_help {
             self.scroll_help(delta);
-        } else if contains(self.frame.pane_area, x, y) || self.pane_covers_board() {
-            // The pane does not scroll yet, and the board is not under it or
-            // is hidden by it.
+        } else if contains(self.frame.pane_area, x, y) {
+            self.wheel_over_pane(x, y, delta < 0);
+        } else if self.pane_covers_board() {
+            // The board is hidden by the pane.
         } else {
             self.scroll_list_or_detail(delta);
         }

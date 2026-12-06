@@ -127,10 +127,15 @@ every key goes to the agent.
 | --- | --- |
 | `Ctrl+\`, the leave key | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
 | every other key | Goes to the agent, `Ctrl+C` included |
-| `Shift+PageUp`, `Shift+PageDown` | Kept by linear-tui for scrolling the pane, which is not built yet: they do nothing |
+| `Shift+PageUp`, `Shift+PageDown` | Scroll the pane's scrollback up or down by a page. linear-tui keeps them: they never reach the agent. On an agent's full-screen (alternate) screen, which has no scrollback, they do nothing |
+| wheel | Over the pane: scrolls its scrollback by 3 rows, or goes to the agent when the agent tracks the mouse. On an agent's full-screen (alternate) screen it does nothing unless the agent tracks the mouse. It still reads back over an exited pane while its last screen is kept, and it never moves the keys |
 | paste | Goes to the agent as one paste |
 | click | In the pane: gives it the keys, while its agent runs. Anywhere else: gives them to the board |
 
+- Scrolling is the pane's own: the agent, and any other linear-tui showing
+  it, are not scrolled. While the view is back from the bottom, the pane's
+  title says how far (`· 120 lines back`). Anything typed or pasted to the
+  agent, or a wheel turn sent to it, returns the view to the bottom first.
 - The status bar says who has the keys, with your leave key in place of
   `Ctrl+\`: `agent has the keys · Ctrl+\ back to linear-tui` beside the
   board, `agent has the keys · Ctrl+\ closes the pane` when the pane covers

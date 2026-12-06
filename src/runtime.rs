@@ -1576,6 +1576,19 @@ mod tests {
             }
         }
 
+        /// The control channel cannot scroll a pane: the scroll keys are keys
+        /// the pane holds, and the pane is the person's.
+        #[tokio::test]
+        async fn the_control_channel_cannot_scroll_a_pane() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            opened(&mut runtime, &mut terminal);
+            for key in ["<S-PageUp>", "<S-PageDown>"] {
+                let reply = asked(&mut runtime, &tx, &mut terminal, press(key));
+                assert_eq!(reply.error, Some(KEYBOARD_ONLY.into()), "{key}");
+                assert!(runtime.app.outbox.pane.is_empty(), "{key}");
+            }
+        }
+
         /// A refused key from the control channel leaves the status line the
         /// person was reading as it was.
         #[tokio::test]

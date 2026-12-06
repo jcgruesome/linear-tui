@@ -7,10 +7,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use super::{App, InputMode, Popup};
-use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
+use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneKeyCode, PaneScreen};
 use crate::core::usecase::agent;
 use crate::interface::tui::keys::{TextField, handle_key, text_field};
-use crate::interface::tui::layout::{inner, split};
+use crate::interface::tui::layout::{first_row, inner, split};
 use crate::interface::tui::pane_key::pane_key;
 
 /// How long after the agent ends, or its connection goes, the key presses
@@ -372,9 +372,11 @@ impl App {
 
     /// A key press while the pane holds the keys. The leave key closes a
     /// pane that covers the board, and otherwise gives the board the keys.
-    /// `Shift+PageUp` and `Shift+PageDown` do nothing. Any other press a
-    /// terminal sends is sent to the agent once the pane is open, and
-    /// dropped while it is opening. None of this from the control channel.
+    /// `Shift+PageUp` and `Shift+PageDown` scroll the pane a page, once it is
+    /// open (`agent::scroll`). Any other press a terminal sends is sent to
+    /// the agent once the pane is open. Everything but the leave key is
+    /// dropped while the pane is opening. None of this from the control
+    /// channel.
     pub fn key_to_pane(&mut self, key: KeyEvent) {
         if self.refuse_control() {
             return;
@@ -390,17 +392,55 @@ impl App {
             }
             return;
         }
-        if pressed.scrolls() {
-            return;
-        }
-        if self
+        let open = self
             .pane
             .as_ref()
-            .is_some_and(|pane| pane.phase == PanePhase::Open)
-        {
-            self.reclaim_size();
-            self.outbox.pane.push(PaneCommand::Key(pressed));
+            .is_some_and(|pane| pane.phase == PanePhase::Open);
+        if !open {
+            return;
         }
+        if pressed.scrolls() {
+            // A scroll reaches no agent, so the size is not taken back.
+            let up = pressed.code == PaneKeyCode::PageUp;
+            self.outbox.pane.push(PaneCommand::Page { up });
+            return;
+        }
+        self.reclaim_size();
+        self.outbox.pane.push(PaneCommand::Key(pressed));
+    }
+
+    /// The wheel over the pane, at frame cell `x`, `y`: up or down a turn.
+    ///
+    /// The pane's engine decides where the turn goes (`agent::scroll`): the
+    /// agent's scrollback, the agent itself when it tracks the mouse, or
+    /// nowhere. It is placed on the cell of the agent's screen under the
+    /// pointer, as `paint` lays the screen out; over the title row or the
+    /// left border, on the nearest cell, so the whole pane scrolls. An open
+    /// pane or an exited one, whose last screen can still be read, takes it;
+    /// one opening, lost, or with no screen yet has nothing to scroll. The
+    /// wheel never moves the keys: a click does that. Refused for the
+    /// control channel, which has no mouse today.
+    pub(super) fn wheel_over_pane(&mut self, x: u16, y: u16, up: bool) {
+        if self.refuse_control() {
+            return;
+        }
+        let inner = self.frame.pane_inner;
+        let Some(pane) = self.pane.as_ref() else {
+            return;
+        };
+        if !matches!(pane.phase, PanePhase::Open | PanePhase::Exited) {
+            return;
+        }
+        let screen = &pane.screen;
+        if screen.cols == 0 || screen.rows == 0 {
+            return;
+        }
+        let col = x.saturating_sub(inner.x).min(screen.cols - 1);
+        let row = y
+            .saturating_sub(inner.y)
+            .saturating_add(first_row(screen.rows, inner.height))
+            .min(screen.rows - 1);
+        self.outbox.pane.push(PaneCommand::Wheel { up, col, row });
     }
 
     /// Text the person pasted, which reaches one of four places: the agent,
@@ -851,19 +891,37 @@ mod tests {
         assert!(sent(&app).is_empty());
     }
 
-    /// Shift+PageUp and Shift+PageDown are kept for scrolling, and do
-    /// nothing yet.
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    /// Shift+PageUp and Shift+PageDown scroll the pane, and run no binding.
     #[test]
-    fn shift_page_up_and_down_stay_with_linear_tui_and_do_nothing() {
+    fn shift_page_up_and_down_scroll_the_pane() {
         let mut app = app();
         opened(&mut app);
         let selected = app.selected_index();
-        for code in [KeyCode::PageUp, KeyCode::PageDown] {
-            press(&mut app, KeyEvent::new(code, KeyModifiers::SHIFT));
-        }
-        assert!(sent(&app).is_empty());
+        press(&mut app, shift(KeyCode::PageUp));
+        press(&mut app, shift(KeyCode::PageDown));
+        assert_eq!(
+            sent(&app),
+            [
+                PaneCommand::Page { up: true },
+                PaneCommand::Page { up: false }
+            ]
+        );
         assert_eq!(keys(&app), Side::Pane);
         assert_eq!(app.selected_index(), selected);
+    }
+
+    /// While the pane opens, the scroll keys are dropped.
+    #[test]
+    fn the_scroll_keys_are_dropped_while_opening() {
+        let mut app = app();
+        opening(&mut app);
+        press(&mut app, shift(KeyCode::PageUp));
+        press(&mut app, shift(KeyCode::PageDown));
+        assert!(sent(&app).is_empty());
     }
 
     /// A press no terminal sends bytes for is not sent.
@@ -900,16 +958,108 @@ mod tests {
         assert_eq!(app.selected_index(), 1);
     }
 
-    /// The wheel over the pane does not move the board's cursor.
+    /// A screen of 86 columns by `rows`, blank.
+    fn screen_of(rows: u16) -> PaneScreen {
+        PaneScreen {
+            cols: 86,
+            rows,
+            cells: vec![PaneCell::default(); 86 * usize::from(rows)],
+            ..PaneScreen::default()
+        }
+    }
+
+    /// The pane open on a screen of 86 by `rows`, the board with the keys.
+    fn shown(app: &mut App, rows: u16) {
+        opened(app);
+        app.pane_event(PaneEvent::Screen(screen_of(rows)), Instant::now());
+        press(app, leave());
+        assert_eq!(keys(app), Side::Board);
+    }
+
+    fn wheel(up: bool, col: u16, row: u16) -> PaneCommand {
+        PaneCommand::Wheel { up, col, row }
+    }
+
+    /// The wheel over the pane scrolls it, and the board stays where it was.
     #[test]
-    fn the_wheel_over_the_pane_does_not_scroll_the_board() {
+    fn the_wheel_over_the_pane_scrolls_it_not_the_board() {
         let mut app = app();
-        opened(&mut app);
-        press(&mut app, leave());
-        app.wheel(150, 20, 1);
+        shown(&mut app, 38);
+        let inner = app.frame.pane_inner;
+        app.wheel(150, 20, -1);
+        assert_eq!(sent(&app), [wheel(true, 150 - inner.x, 20 - inner.y)]);
         assert_eq!(app.selected_index(), 0);
+        assert_eq!(keys(&app), Side::Board);
         app.wheel(30, 4, 1);
         assert_eq!(app.selected_index(), 1);
+    }
+
+    /// A screen taller than the pane is placed as it is painted, by its bottom rows.
+    #[test]
+    fn the_wheel_is_placed_on_the_screen_as_it_is_painted() {
+        let mut app = app();
+        shown(&mut app, 48);
+        let inner = app.frame.pane_inner;
+        app.wheel(150, inner.y, 1);
+        assert_eq!(sent(&app), [wheel(false, 150 - inner.x, 10)]);
+    }
+
+    /// The wheel over the title row is placed on the top row.
+    #[test]
+    fn the_wheel_over_the_title_row_is_placed_on_the_top_row() {
+        let mut app = app();
+        shown(&mut app, 48);
+        let area = app.frame.pane_area;
+        app.wheel(area.x, area.y, -1);
+        assert_eq!(sent(&app), [wheel(true, 0, 10)]);
+    }
+
+    /// The wheel over a pane that is opening, or whose connection is gone, does nothing.
+    #[test]
+    fn the_wheel_over_an_opening_or_lost_pane_does_nothing() {
+        let mut opening_app = app();
+        opening(&mut opening_app);
+        opening_app.wheel(150, 20, -1);
+        assert!(sent(&opening_app).is_empty());
+        let mut lost = app();
+        shown(&mut lost, 38);
+        lost.pane_event(PaneEvent::Lost("gone".into()), Instant::now());
+        lost.wheel(150, 20, -1);
+        assert!(sent(&lost).is_empty());
+    }
+
+    /// The wheel over an exited pane still reads back.
+    #[test]
+    fn the_wheel_over_an_exited_pane_still_reads_back() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        app.wheel(150, 20, -1);
+        assert_eq!(sent(&app).len(), 1);
+        assert!(matches!(sent(&app)[0], PaneCommand::Wheel { up: true, .. }));
+    }
+
+    /// The wheel does not give the pane the keys.
+    #[test]
+    fn the_wheel_does_not_move_the_keys() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.wheel(150, 20, 1);
+        assert_eq!(keys(&app), Side::Board);
+        press(&mut app, leave());
+        app.wheel(30, 4, 1);
+        assert_eq!(keys(&app), Side::Pane);
+    }
+
+    /// An overlay over the pane takes the wheel.
+    #[test]
+    fn an_overlay_over_the_pane_takes_the_wheel() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.open_help();
+        app.wheel(150, 20, 1);
+        assert_eq!(app.view.help_scroll, 1);
+        assert!(sent(&app).is_empty());
     }
 
     /// `g w` on the issue the pane shows asks to close the pane.

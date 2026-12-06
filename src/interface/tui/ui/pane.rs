@@ -77,16 +77,10 @@ fn style_of(cell: &PaneCell) -> Style {
         .add_modifier(modifier)
 }
 
-/// The screen row shown at the top of an area `rows` high: a taller screen
-/// shows its bottom rows, a shorter one starts at the top.
-fn first_row(screen: &PaneScreen, rows: u16) -> u16 {
-    screen.rows.saturating_sub(rows)
-}
-
 /// Paints `screen` into `area` of `buf`: columns from the left, and when the
 /// screen is taller than the area its bottom rows.
 pub fn paint(screen: &PaneScreen, area: Rect, buf: &mut Buffer) {
-    let first = first_row(screen, area.height);
+    let first = layout::first_row(screen.rows, area.height);
     for y in 0..area.height.min(screen.rows) {
         for x in 0..area.width.min(screen.cols) {
             let Some(cell) = screen.cell(x, first + y) else {
@@ -127,7 +121,9 @@ pub fn paint(screen: &PaneScreen, area: Rect, buf: &mut Buffer) {
 }
 
 /// The pane's title: the issue, the agent's own title (unknown while
-/// opening), and how the agent is doing when it is not simply running.
+/// opening), how the agent is doing when it is not simply running, and how
+/// many lines back the view is when it is not live, so a person reading
+/// back knows it.
 pub fn title(pane: &PaneView) -> String {
     let (named, after) = match &pane.phase {
         PanePhase::Opening => (false, Some("opening")),
@@ -135,11 +131,18 @@ pub fn title(pane: &PaneView) -> String {
         PanePhase::Exited => (true, Some("exited")),
         PanePhase::Lost(_) => (true, Some("gone")),
     };
-    let mut parts = vec![pane.identifier.as_str()];
+    let mut parts = vec![pane.identifier.clone()];
     if named && !pane.title.is_empty() {
-        parts.push(&pane.title);
+        parts.push(pane.title.clone());
     }
-    parts.extend(after);
+    parts.extend(after.map(str::to_owned));
+    let readable = matches!(pane.phase, PanePhase::Open | PanePhase::Exited);
+    match pane.screen.scrolled_back {
+        0 => {}
+        _ if !readable => {}
+        1 => parts.push("1 line back".to_owned()),
+        back => parts.push(format!("{back} lines back")),
+    }
     parts.join(" \u{b7} ")
 }
 
@@ -152,7 +155,7 @@ pub fn cursor_at(pane: &PaneView, has_keys: bool, inner: Rect) -> Option<Positio
         return None;
     }
     let (x, y) = pane.screen.cursor?;
-    let y = y.checked_sub(first_row(&pane.screen, inner.height))?;
+    let y = y.checked_sub(layout::first_row(pane.screen.rows, inner.height))?;
     if x >= inner.width || y >= inner.height {
         return None;
     }
@@ -409,5 +412,45 @@ mod tests {
         let pane = view(s, PanePhase::Opening, Side::Pane);
         assert_eq!(title(&pane), "ENG-42 \u{b7} opening");
         assert_eq!(shown(pane, Rect::new(0, 0, 4, 3)), None);
+    }
+
+    /// A pane in `phase` whose view is `back` rows above the bottom.
+    fn scrolled(phase: PanePhase, back: usize) -> PaneView {
+        let screen = PaneScreen {
+            scrolled_back: back,
+            ..PaneScreen::default()
+        };
+        view(screen, phase, Side::Pane)
+    }
+
+    /// A pane scrolled back says how many lines back its view is.
+    #[test]
+    fn a_pane_scrolled_back_says_how_far() {
+        assert_eq!(
+            title(&scrolled(PanePhase::Open, 120)),
+            "ENG-42 \u{b7} \u{2733} Claude Code \u{b7} 120 lines back"
+        );
+        assert_eq!(
+            title(&scrolled(PanePhase::Open, 1)),
+            "ENG-42 \u{b7} \u{2733} Claude Code \u{b7} 1 line back"
+        );
+    }
+
+    /// A live pane says nothing of scrolling.
+    #[test]
+    fn a_live_pane_says_nothing_of_scrolling() {
+        assert_eq!(
+            title(&scrolled(PanePhase::Open, 0)),
+            "ENG-42 \u{b7} \u{2733} Claude Code"
+        );
+    }
+
+    /// An exited pane scrolled back says both, the exit first.
+    #[test]
+    fn an_exited_pane_scrolled_back_says_both() {
+        assert_eq!(
+            title(&scrolled(PanePhase::Exited, 3)),
+            "ENG-42 \u{b7} \u{2733} Claude Code \u{b7} exited \u{b7} 3 lines back"
+        );
     }
 }

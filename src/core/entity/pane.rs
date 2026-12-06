@@ -372,13 +372,11 @@ pub enum PaneCommand {
         rows: u16,
     },
     /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
-    #[allow(dead_code, reason = "TEMPORARY: sent from plan task 4")]
     Page {
         up: bool,
     },
     /// A turn of the wheel over the agent's cell at `col`, `row` (of the
     /// screen, not the frame).
-    #[allow(dead_code, reason = "TEMPORARY: sent from plan task 4")]
     Wheel {
         up: bool,
         col: u16,
