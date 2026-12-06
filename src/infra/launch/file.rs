@@ -119,6 +119,55 @@ pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Refuse `path` unless it is a launch file as linear-tui writes one: a
+/// regular file, not a link, directly inside `<state_dir>/handoff/`, the
+/// user's own and readable by them alone (mode `0600`), named
+/// `<ISSUE>-<milliseconds>.json`. Nothing is read, changed or deleted: the
+/// launcher runs the file's `setup` and deletes the file once read, so a
+/// path typed by hand must never reach that.
+#[cfg(unix)]
+pub fn check(path: &Path, state_dir: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let shown = path.display();
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".json"))
+        .and_then(|stem| stem.rsplit_once('-'))
+        .is_some_and(|(identifier, millis)| {
+            crate::core::entity::is_identifier(identifier)
+                && !millis.is_empty()
+                && millis.chars().all(|c| c.is_ascii_digit())
+        });
+    if !named {
+        bail!("{shown} is not named as a launch file (<ISSUE>-<milliseconds>.json)");
+    }
+    let handoff = state_dir.join("handoff");
+    let inside = match (
+        path.parent().map(fs::canonicalize),
+        fs::canonicalize(&handoff),
+    ) {
+        (Some(Ok(parent)), Ok(handoff)) => parent == handoff,
+        _ => false,
+    };
+    if !inside {
+        bail!("{shown} is not in {}", handoff.display());
+    }
+    let metadata = fs::symlink_metadata(path).with_context(|| format!("could not read {shown}"))?;
+    if !metadata.file_type().is_file() {
+        bail!("{shown} is not a regular file");
+    }
+    if metadata.uid() != rustix::process::getuid().as_raw() {
+        bail!("{shown} is not yours");
+    }
+    let mode = metadata.mode() & 0o777;
+    if mode != 0o600 {
+        bail!("{shown} may be read or written by others (mode {mode:o}, not 600)");
+    }
+    Ok(())
+}
+
 /// Read the launch file at `path` and delete it, before anything else is
 /// done with it. A file of another version is refused, deleted all the
 /// same.
@@ -246,6 +295,86 @@ mod tests {
         );
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A state directory with a launch file written as the app writes it,
+    /// and the file's path.
+    #[cfg(unix)]
+    fn written(name: &str) -> (PathBuf, PathBuf) {
+        let state = scratch(name);
+        let path = write(&state.join("handoff"), &sample()).unwrap();
+        (state, path)
+    }
+
+    /// A launch file the app wrote passes the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_file_the_app_wrote_passes() {
+        let (state, path) = written("check-ok");
+        check(&path, &state).unwrap();
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    /// Asserts `path` is refused with words holding `why`, and left alone.
+    #[cfg(unix)]
+    fn refused(path: &Path, state: &Path, why: &str) {
+        let before = fs::symlink_metadata(path).ok().map(|m| m.len());
+        let error = format!("{:#}", check(path, state).unwrap_err());
+        assert!(error.contains(why), "{error}");
+        assert_eq!(fs::symlink_metadata(path).ok().map(|m| m.len()), before);
+        assert!(path.exists() || fs::symlink_metadata(path).is_ok());
+    }
+
+    /// A file outside the state directory's `handoff/` is refused, and left.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_elsewhere_is_refused_and_left() {
+        let (state, path) = written("check-elsewhere");
+        let notes = state.join("ENG-42-1.json");
+        fs::copy(&path, &notes).unwrap();
+        refused(&notes, &state, "is not in");
+        let other = scratch("check-elsewhere-other");
+        refused(&path, &other, "is not in");
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    /// A file not named as the app names launch files is refused, and left.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_named_otherwise_is_refused_and_left() {
+        let (state, path) = written("check-name");
+        for name in ["notes.txt", "ENG-42.json", "x-1.json", "ENG-42-1a.json"] {
+            let other = path.with_file_name(name);
+            fs::copy(&path, &other).unwrap();
+            refused(&other, &state, "is not named as a launch file");
+        }
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    /// A link, even to a launch file, is refused, and left.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_refused_and_left() {
+        let (state, path) = written("check-link");
+        let link = path.with_file_name("ENG-7-2.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        refused(&link, &state, "is not a regular file");
+        let folder = path.with_file_name("ENG-7-3.json");
+        fs::create_dir(&folder).unwrap();
+        refused(&folder, &state, "is not a regular file");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    /// A file others may read or write is refused, and left.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_others_may_read_is_refused_and_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let (state, path) = written("check-mode");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        refused(&path, &state, "mode 644");
+        let _ = fs::remove_dir_all(&state);
     }
 
     /// A name that would put the file elsewhere is refused before anything

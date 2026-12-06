@@ -12,8 +12,10 @@
 //!
 //! A step that fails stops the launch: nothing after it runs, and the
 //! failure names the step and any worktree already made, which is left in
-//! place. Replacing the process needs a Unix system; elsewhere the launch
-//! is refused once the file is taken, before anything is made.
+//! place. Before anything, the path given is checked to be a launch file
+//! linear-tui wrote ([`file::check`]); one that is not is refused untouched.
+//! Replacing the process needs a Unix system; elsewhere the launch is
+//! refused before the file is read.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -81,10 +83,29 @@ pub fn launch_from_args(args: &[String]) -> Failure {
     if dashes != "--" || words.is_empty() {
         return reading(USAGE.to_string());
     }
-    match file::take(Path::new(file)) {
+    let path = Path::new(file);
+    if let Err(error) = checked(path) {
+        return reading(format!("{error:#}"));
+    }
+    match file::take(path) {
         Ok(launch) => run(&launch, words),
         Err(error) => reading(format!("{error:#}")),
     }
+}
+
+/// Refuse a path that is not a launch file linear-tui wrote, under the
+/// state directory the app uses, before it is read or deleted.
+#[cfg(unix)]
+fn checked(path: &Path) -> anyhow::Result<()> {
+    let state_dir = crate::infra::disk::snapshot::state_dir()?;
+    file::check(path, &state_dir)
+}
+
+/// Without a Unix system the launcher cannot become the agent, so it
+/// touches nothing, the launch file included.
+#[cfg(not(unix))]
+fn checked(_path: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("the launcher needs a Unix system")
 }
 
 fn reading(reason: String) -> Failure {
@@ -95,15 +116,10 @@ fn reading(reason: String) -> Failure {
     }
 }
 
-/// Without a Unix system the launcher cannot become the agent, so it makes
-/// nothing either.
+/// Never reached without a Unix system: [`checked`] refuses first.
 #[cfg(not(unix))]
 fn run(_launch: &file::LaunchFile, _words: &[String]) -> Failure {
-    Failure {
-        step: Step::Agent,
-        reason: "the launcher needs a Unix system".to_string(),
-        left: None,
-    }
+    unreachable!("the launcher refuses before reading without a Unix system")
 }
 
 #[cfg(unix)]

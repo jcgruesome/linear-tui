@@ -643,6 +643,10 @@ fn a_launched_agent_runs_in_its_worktree_and_is_listed_by_name() {
         "prompt": "Work on ENG-1",
     });
     std::fs::write(&file, launch.to_string()).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let out = lab.run(&[
         "agent",
         "start",

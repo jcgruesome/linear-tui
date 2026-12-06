@@ -258,6 +258,8 @@ impl Lab {
             "prompt": PROMPT,
         });
         fs::write(&file, json.to_string()).unwrap();
+        // Readable by its owner alone, as linear-tui writes it.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         file
     }
 
@@ -585,6 +587,41 @@ fn a_launch_file_of_another_version_is_refused() {
         "{stderr}"
     );
     assert!(!file.exists(), "the launch file was left");
+    assert!(!lab.agent_ran());
+}
+
+/// A path that is not a launch file linear-tui wrote (here a note outside
+/// the state directory, as `linear-tui agent launch ~/notes.txt -- true`
+/// would name) is refused without being read or deleted, and nothing runs.
+#[test]
+fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
+    let lab = Lab::new("not-launch");
+    let notes = lab.dir.join("home").join("notes.txt");
+    fs::write(&notes, "my notes").unwrap();
+    let ran = lab.launch(&notes, &["claude"]);
+    ran.assert_failed();
+    let stderr = ran.stderr();
+    assert!(
+        stderr.contains("linear-tui: reading the launch file failed:")
+            && stderr.contains("is not named as a launch file"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "my notes");
+    assert!(!lab.agent_ran());
+
+    // Named as one, but readable by others: refused and left too.
+    let file = lab.launch_file(
+        &lab.repo(),
+        json!({"kind": "none"}),
+        Some("touch \"$OUT/setup-ran\""),
+        None,
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let ran = lab.launch(&file, &["claude"]);
+    ran.assert_failed();
+    assert!(ran.stderr().contains("mode 644"), "{}", ran.stderr());
+    assert!(file.exists());
+    assert!(!lab.out("setup-ran").exists());
     assert!(!lab.agent_ran());
 }
 
