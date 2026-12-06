@@ -148,6 +148,10 @@ what happens when a step fails are in
 [configuration.md](configuration.md#the-built-in-hand-off). It needs a
 linear-tui built with the embedded terminal; without one it says so.
 
+The agent's first message, your notes included, is its last argument, so
+for as long as the agent runs other users of the same machine can read it in
+`ps`. Keep secrets out of notes you hand off on a shared machine.
+
 A hand-off you ask for with a key opens the agent's pane, so its trust prompt,
 if it asks one, is answered there. One an agent asks for through
 `linear-tui tui press "g h"` starts the agent without opening a pane, and
