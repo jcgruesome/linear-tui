@@ -22,12 +22,13 @@ use anyhow::{Result, bail};
 
 use crate::core::entity::Launch;
 
+pub mod agents;
 #[cfg(all(test, unix))]
 pub(crate) mod support;
 
-/// How long one cmux call may take before it is stopped and counts as a
-/// failure.
-#[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
+/// How long one cmux, `ps`, `lsof` or `git` call may take before it is
+/// stopped and counts as a failure.
+#[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
 pub const CALL_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long `new-workspace` may take: the hand-off command's limit.
@@ -134,13 +135,42 @@ fn utf8(path: &Path) -> Result<String> {
     }
 }
 
-/// Run `program args…` with `CMUX_QUIET=1` and `PATH` = `path`, within
-/// `limit`: its stdout, or an error holding the first line it wrote (to
-/// stderr, else stdout), else how it ended. Its output is read on threads
-/// so a full pipe cannot stall it; at its limit it is killed, and that is a
-/// failure.
+/// `tree --all --json`, read; within [`CALL_LIMIT`].
+#[cfg(unix)]
+pub(crate) fn tree_with(program: &str, path: &OsStr) -> Result<crate::core::entity::CmuxTree> {
+    let json = run(
+        program,
+        &[
+            "tree".to_string(),
+            "--all".to_string(),
+            "--json".to_string(),
+        ],
+        path,
+        CALL_LIMIT,
+    )
+    .map_err(|error| anyhow::anyhow!("cmux did not answer: {error:#}"))?;
+    crate::core::entity::CmuxTree::parse(&json).map_err(|error| anyhow::anyhow!(error))
+}
+
+/// Run cmux: `program args…` with `CMUX_QUIET=1` and `PATH` = `path`,
+/// within `limit` ([`run_program`]).
 #[cfg(unix)]
 pub(crate) fn run(program: &str, args: &[String], path: &OsStr, limit: Duration) -> Result<String> {
+    run_program(program, args, path, &[("CMUX_QUIET", "1")], limit)
+}
+
+/// Run `program args…` with `PATH` = `path` and `envs` set, within `limit`:
+/// its stdout, or an error holding the first line it wrote (to stderr, else
+/// stdout), else how it ended. Its output is read on threads so a full pipe
+/// cannot stall it; at its limit it is killed, and that is a failure.
+#[cfg(unix)]
+pub(crate) fn run_program(
+    program: &str,
+    args: &[String],
+    path: &OsStr,
+    envs: &[(&str, &str)],
+    limit: Duration,
+) -> Result<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -149,7 +179,7 @@ pub(crate) fn run(program: &str, args: &[String], path: &OsStr, limit: Duration)
     let deadline = Instant::now() + limit;
     let mut child = Command::new(program)
         .args(args)
-        .env("CMUX_QUIET", "1")
+        .envs(envs.iter().copied())
         .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

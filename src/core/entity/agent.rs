@@ -36,7 +36,7 @@ pub enum AgentSource {
 /// arguments is looked at, since the prompt is there: a wrapper such as
 /// `env claude` and a file named like an agent, as in `vim pi`, are no
 /// agent.
-#[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
+#[cfg_attr(not(unix), allow(dead_code, reason = "agents in cmux are listed only on Unix"))]
 pub fn agent_named(args: &str, names: &[String]) -> Option<String> {
     let mut words = args.split([' ', '\t', '\n']).filter(|w| !w.is_empty());
     let first = words.next()?;

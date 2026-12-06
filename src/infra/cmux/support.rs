@@ -24,7 +24,6 @@ const NEVER_REAL: [&str; 6] = ["cmux", "linear-tui", "claude", "goose", "codex",
 
 /// The git environment of every scratch repository: no global or system
 /// config, a fixed author.
-#[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
 pub const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -157,7 +156,6 @@ impl Lab {
     }
 
     /// What `cmux tree` prints, now.
-    #[allow(dead_code, reason = "used by listing the agents in cmux, plan task 5")]
     pub fn tree(&self, json: &str) {
         fs::write(self.dir.join("tree.json"), json).unwrap();
     }
@@ -225,6 +223,119 @@ impl Lab {
             .map(|entries| entries.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "left behind: {left:?}");
+    }
+}
+
+/// A terminal: the `ps -o args=` of its processes, one per line, and the
+/// branch of the git checkout they run in.
+pub struct Term {
+    pub args: &'static str,
+    pub branch: &'static str,
+}
+
+impl Term {
+    pub fn new(args: &'static str, branch: &'static str) -> Term {
+        Term { args, branch }
+    }
+}
+
+impl Lab {
+    /// Stub `ps` and `lsof` answering from tables, as `tests/recipes.rs`
+    /// does: `ps -t <tty> -o pid=`, `ps -p <pid> -o args=`, `ps -o tty= -p
+    /// <pid>` (from `own-tty`) and `lsof -a -d cwd -p <pid> -Fn`; anything
+    /// else fails. Terminal `i` is `surface:<i>` on `/dev/ttys00<i>`, all in
+    /// `workspace:1` (`w`), its processes numbered from `100 + 10 i`, each in
+    /// a scratch checkout on its branch. The checkouts, in order.
+    pub fn terminals(&self, terms: &[Term]) -> Vec<PathBuf> {
+        let table = self.dir.join("table");
+        fs::create_dir_all(&table).unwrap();
+        let t = table.display();
+        self.write_stub(
+            "ps",
+            &format!(
+                "[ $# -eq 4 ] || exit 2
+                 case \"$1 $3 $4\" in
+                 '-t -o pid=') cat \"{t}/tty-${{2##*/}}\" ;;
+                 '-p -o args=') cat \"{t}/args-$2\" ;;
+                 '-o -p '*) [ \"$2\" = tty= ] || exit 2; cat \"{t}/own-tty\" ;;
+                 *) exit 2 ;;
+esac
+"
+            ),
+        );
+        self.write_stub(
+            "lsof",
+            &format!(
+                "[ $# -eq 6 ] && [ \"$*\" = \"-a -d cwd -p $5 -Fn\" ] || exit 2
+cat \"{t}/cwd-$5\"
+"
+            ),
+        );
+        self.assert_stubs_win(&["ps", "lsof"]);
+        let mut surfaces = Vec::new();
+        let mut checkouts = Vec::new();
+        for (i, term) in terms.iter().enumerate() {
+            let tty = format!("ttys{i:03}");
+            let repo = self.dir.join(format!("term-{i}"));
+            fs::create_dir_all(&repo).unwrap();
+            for git in [
+                vec!["init", "-q"],
+                vec!["commit", "-q", "--allow-empty", "-m", "init"],
+                vec!["checkout", "-q", "-b", term.branch],
+            ] {
+                let status = Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(&git)
+                    .envs(GIT_ENV.iter().copied())
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git {git:?} failed");
+            }
+            let mut pids = String::new();
+            for (j, line) in term.args.lines().enumerate() {
+                let pid = 100 + i * 10 + j;
+                pids.push_str(&format!("  {pid}\n"));
+                fs::write(table.join(format!("args-{pid}")), format!("{line}\n")).unwrap();
+                fs::write(
+                    table.join(format!("cwd-{pid}")),
+                    format!("p{pid}\nn{}\n", repo.display()),
+                )
+                .unwrap();
+            }
+            fs::write(table.join(format!("tty-{tty}")), pids).unwrap();
+            surfaces.push(format!(
+                r#"{{"ref":"surface:{i}","type":"terminal","tty":"/dev/{tty}"}}"#
+            ));
+            checkouts.push(repo);
+        }
+        self.tree(&format!(
+            r#"{{"windows":[{{"workspaces":[{{"ref":"workspace:1","title":"w","panes":[{{"surfaces":[{}]}}]}}]}}]}}"#,
+            surfaces.join(",")
+        ));
+        checkouts
+    }
+
+    /// The process `pid` has ended: `ps -p` fails for it.
+    pub fn end_process(&self, pid: u32) {
+        fs::remove_file(self.dir.join("table").join(format!("args-{pid}"))).unwrap();
+    }
+
+    /// The working directory of `pid` cannot be read.
+    pub fn forget_cwd(&self, pid: u32) {
+        fs::write(
+            self.dir.join("table").join(format!("cwd-{pid}")),
+            format!("p{pid}\n"),
+        )
+        .unwrap();
+    }
+
+    /// linear-tui's own tty, as `ps -o tty= -p <pid>` prints it.
+    #[allow(dead_code, reason = "used by the dock, plan task 6")]
+    pub fn own_tty(&self, tty: &str) {
+        let table = self.dir.join("table");
+        fs::create_dir_all(&table).unwrap();
+        fs::write(table.join("own-tty"), format!("{tty}\n")).unwrap();
     }
 }
 

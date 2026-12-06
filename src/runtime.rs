@@ -29,6 +29,7 @@ use crate::infra::agent_host::pane::Pane;
 #[cfg(all(unix, feature = "agent-terminal"))]
 use crate::infra::agent_host::protocol::Rgb;
 use crate::infra::agents::CommandWatch;
+use crate::infra::cmux::agents::CmuxWatch;
 use crate::infra::disk::snapshot::{Recorder, timestamp_now};
 use crate::infra::dispatch;
 use crate::infra::herdr::AgentWatch;
@@ -61,6 +62,9 @@ pub struct Runtime {
     agents: Option<AgentWatch>,
     /// What the user's own command says the agents work on; outside herdr.
     listed: Option<CommandWatch>,
+    /// The agents in cmux terminals, listed while the terminal is cmux, and
+    /// the cmux they are listed from.
+    cmux: Option<(crate::core::entity::Cmux, CmuxWatch)>,
     /// The hosts linear-tui started, listed in the background; only once
     /// `watch_hosts` is called.
     #[cfg(all(unix, feature = "agent-terminal"))]
@@ -111,6 +115,7 @@ impl Runtime {
         // Only the herdr plugin writes the agents file.
         let agents = app.herdr.then(AgentWatch::new).flatten();
         let listed = command_watch(&app, &origin);
+        let cmux = cmux_watch(&app);
         Self {
             app,
             cache: ui::Cache::default(),
@@ -122,6 +127,7 @@ impl Runtime {
             recorder,
             agents,
             listed,
+            cmux,
             #[cfg(all(unix, feature = "agent-terminal"))]
             hosts: None,
             hosted: Vec::new(),
@@ -159,6 +165,7 @@ impl Runtime {
             self.pane = None;
         }
         self.listed = command_watch(&app, &self.origin);
+        self.cmux = cmux_watch(&app);
         app.set_hosted(self.hosted.clone());
         self.app = app;
         self.client = Arc::new(client);
@@ -331,6 +338,13 @@ impl Runtime {
             )
         {
             self.listed = command_watch(&self.app, &self.origin);
+        }
+        let place = self.app.cmux_place();
+        if place.as_ref() != self.cmux.as_ref().map(|(cmux, _)| cmux) {
+            self.cmux = cmux_watch(&self.app);
+            if self.cmux.is_none() {
+                self.app.set_cmux_agents(Vec::new());
+            }
         }
     }
 
@@ -505,6 +519,15 @@ impl Runtime {
             }
             if let Some(list) = watch.poll() {
                 self.app.set_agents(list);
+                self.dirty = true;
+            }
+        }
+        if let Some((_, watch)) = &mut self.cmux {
+            if agents_changed {
+                watch.ask();
+            }
+            if let Some(list) = watch.poll() {
+                self.app.set_cmux_agents(list);
                 self.dirty = true;
             }
         }
@@ -732,6 +755,21 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
             let commands = crate::core::entity::commands(app.harness_command());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
+}
+
+/// The watch on the agents in cmux, while the terminal of the directory
+/// linear-tui runs in is cmux; none otherwise.
+#[cfg(not(test))]
+fn cmux_watch(app: &App) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
+    app.cmux_place()
+        .map(|cmux| (cmux.clone(), CmuxWatch::start(cmux)))
+}
+
+/// Tests never run the real cmux: no runtime of theirs watches it. The
+/// watch itself is tested against a stub in `infra::cmux::agents`.
+#[cfg(test)]
+fn cmux_watch(_app: &App) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
+    None
 }
 
 /// For a request that acts outside linear-tui rather than on Linear: what

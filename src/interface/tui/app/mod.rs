@@ -205,9 +205,13 @@ pub struct App {
     /// Whether there is a terminal to lend `$EDITOR`. A headless instance
     /// has none, and edits a description in a field instead.
     pub external_editor: bool,
-    /// The agents shown on rows and details: the running hosted agents of
-    /// the organisation, then `watched`. Composed by `compose_agents`.
+    /// The agents shown on rows and details: the hosted agents of the
+    /// organisation, then `cmux_agents`, then `watched`. Composed by
+    /// `compose_agents`.
     pub agents: Vec<crate::core::entity::AgentLink>,
+    /// The agents in cmux terminals, as linear-tui last listed them, while
+    /// the terminal is cmux.
+    cmux_agents: Vec<crate::core::entity::AgentLink>,
     /// What herdr or the `agents` command last said.
     watched: Vec<crate::core::entity::AgentLink>,
     /// Every host the watcher found, of any organisation.
@@ -349,6 +353,7 @@ impl App {
             herdr: false,
             external_editor: false,
             agents: Vec::new(),
+            cmux_agents: Vec::new(),
             watched: Vec::new(),
             hosted: Vec::new(),
             hosted_here: Vec::new(),

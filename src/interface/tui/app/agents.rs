@@ -2,13 +2,33 @@
 //! The rules are `usecase::agent`; this resolves which issue is meant.
 
 use super::*;
-use crate::core::entity::{AgentLink, Hosted};
+use crate::core::entity::{AgentLink, Cmux, Hosted, Terminal, commands};
 
 impl App {
     /// Take the latest list of agents from herdr or the `agents` command.
     pub fn set_agents(&mut self, agents: Vec<AgentLink>) {
         self.watched = agents;
         self.compose_agents();
+    }
+
+    /// Take the latest list of the agents in cmux terminals.
+    pub fn set_cmux_agents(&mut self, agents: Vec<AgentLink>) {
+        self.cmux_agents = agents;
+        self.compose_agents();
+    }
+
+    /// `Some` while the terminal of the directory linear-tui runs in is
+    /// cmux: the cmux program, and the agent commands its agents are
+    /// listed by (every known agent's, and a custom agent's first word).
+    pub fn cmux_place(&self) -> Option<Cmux> {
+        let settings = self.handoff_settings.as_ref()?;
+        (settings.terminal == Terminal::Cmux).then(|| Cmux {
+            program: settings.cmux.clone(),
+            names: commands(settings.harness_command.as_deref())
+                .split(' ')
+                .map(String::from)
+                .collect(),
+        })
     }
 
     /// Take the watcher's latest list of hosted agents.
@@ -24,6 +44,9 @@ impl App {
         let organization = self.store.organization.as_ref().map(|o| o.id.as_str());
         let rows = usecase::agent::hosted_rows(&self.hosted, organization);
         self.agents = rows.links;
+        // Before the command's, so an `agents` recipe left set beside
+        // `terminal = "cmux"` does not take `g w` from the built-in dock.
+        self.agents.extend(self.cmux_agents.iter().cloned());
         self.agents.extend(self.watched.iter().cloned());
         self.hosted_here = rows.hosted;
     }
@@ -1058,5 +1081,95 @@ mod tests {
             app.view.error_popup.as_deref(),
             Some("Could not look at /r/acme-app: git could not be run\n\nLinear was not changed.")
         );
+    }
+
+    /// An agent found `source`, on `issue`, in the pane `pane`.
+    fn found_agent(pane: &str, issue: &str, source: crate::core::entity::AgentSource) -> AgentLink {
+        AgentLink {
+            pane: pane.into(),
+            workspace: None,
+            workspace_label: None,
+            agent: "claude".into(),
+            status: crate::core::entity::AgentStatus::Unknown,
+            cwd: None,
+            issue: Some(issue.into()),
+            source,
+        }
+    }
+
+    /// The agents in cmux mark their issues' rows.
+    #[test]
+    fn cmux_agents_mark_their_issue_rows() {
+        let mut app = app();
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        assert_eq!(app.agent_for("eng-42").unwrap().pane, "surface:7");
+    }
+
+    /// The `agents` command answering keeps the agents in cmux.
+    #[test]
+    fn the_other_sources_answering_keeps_the_cmux_agents() {
+        let mut app = app();
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        app.set_agents(Vec::new());
+        app.set_hosted(Vec::new());
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "surface:7");
+    }
+
+    /// The agents in cmux answering keeps the command's.
+    #[test]
+    fn the_cmux_agents_answering_keeps_the_other_sources() {
+        let mut app = app();
+        app.set_agents(vec![found_agent(
+            "p1",
+            "ENG-42",
+            crate::core::entity::AgentSource::Command,
+        )]);
+        app.set_cmux_agents(Vec::new());
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "p1");
+    }
+
+    /// Of a cmux agent and a command's agent on one issue, the cmux agent is
+    /// the issue's, so `g w` docks it.
+    #[test]
+    fn a_cmux_agent_comes_before_a_commands_agent_on_the_same_issue() {
+        let mut app = app();
+        app.set_agents(vec![found_agent(
+            "p1",
+            "ENG-42",
+            crate::core::entity::AgentSource::Command,
+        )]);
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "surface:7");
+    }
+
+    /// linear-tui looks for agents in cmux only while the terminal is cmux,
+    /// by every known agent's command and a custom agent's.
+    #[test]
+    fn cmux_place_is_set_only_for_terminal_cmux() {
+        let mut app = app();
+        assert_eq!(app.cmux_place(), None);
+        app.handoff_settings = Some(command_settings(Some("run")));
+        assert_eq!(app.cmux_place(), None);
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            harness_command: Some("mytool --chat".into()),
+            ..command_settings(None)
+        });
+        let place = app.cmux_place().unwrap();
+        assert_eq!(place.program, "cmux");
+        assert_eq!(place.names.last().map(String::as_str), Some("mytool"));
+        assert!(place.names.contains(&"claude".to_string()));
     }
 }
