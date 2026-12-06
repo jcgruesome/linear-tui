@@ -176,6 +176,12 @@ struct Chosen<'a> {
     profile: Option<&'a ProfileFolder>,
 }
 
+/// The longest first message an embedded hand-off gives its agent, in
+/// bytes: it is the agent's last argument, and a system refuses to start a
+/// program whose arguments are too long (about 128 KiB on Linux), which
+/// would only show after the issue moved.
+pub const PROMPT_LIMIT: usize = 96 * 1024;
+
 /// The last line of the prompt when a worktree is made for the agent.
 pub const WORKTREE_LINE: &str =
     "This worktree is the checkout for this issue. Do not create another.";
@@ -233,7 +239,9 @@ pub const WORKTREE_LINE: &str =
 /// git worktree needs Linear's branch name for the issue, and one git can
 /// make (by the rules of `git check-ref-format --branch`), so a name git
 /// would refuse is refused before the issue moves; a worktree made by a
-/// command needs that command.
+/// command needs that command. Notes so long that the agent's first
+/// message would pass 96 KiB are refused too, as the system would refuse to
+/// start the agent with them.
 ///
 /// Then the repository is looked at first: the hand-off asks for that, and
 /// is asked again with what was found. What was found about another issue,
@@ -383,6 +391,11 @@ fn embedded(
         }
         _ => {}
     }
+    let (mut prompt, notes) = prompt_for(issue, notes);
+    // Counted with the worktree line, which most launches end with.
+    if prompt.len() + 2 + WORKTREE_LINE.len() > PROMPT_LIMIT {
+        return Err(Refusal::PromptTooLong(identifier.clone()));
+    }
     let program = agent.command[0].clone();
     let checkout = looked.filter(|c| {
         c.issue_id == *issue_id
@@ -467,7 +480,6 @@ fn embedded(
         ),
         WorktreeKind::None => WorktreePlan::None,
     };
-    let (mut prompt, notes) = prompt_for(issue, notes);
     if worktree != WorktreePlan::None {
         prompt.push_str("\n\n");
         prompt.push_str(WORKTREE_LINE);
@@ -1842,6 +1854,36 @@ mod tests {
                 "{branch}"
             );
         }
+    }
+
+    /// Notes too long to pass to the agent are refused before anything
+    /// changes, naming the issue.
+    #[test]
+    fn notes_too_long_for_the_embedded_terminal_are_refused() {
+        let hand = |notes: &Notes| {
+            hand_off(
+                &store_in_acme(),
+                &[],
+                notes,
+                &eng_42(),
+                &settings(WorktreeKind::Git),
+                true,
+                None,
+            )
+        };
+        assert_eq!(
+            hand(&notes_of_size(PROMPT_LIMIT)),
+            Err(Refusal::PromptTooLong("ENG-42".into()))
+        );
+        assert!(matches!(
+            hand(&notes_of_size(1024)),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// One note about ENG-42 of `size` bytes.
+    fn notes_of_size(size: usize) -> Notes {
+        notes(&[(Some("ENG-42"), "x".repeat(size).as_str())])
     }
 
     /// A worktree made by a command needs that command.

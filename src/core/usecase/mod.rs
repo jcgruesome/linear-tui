@@ -252,6 +252,12 @@ pub enum Refusal {
         "Linear's branch name for {identifier}, {branch:?}, is not one git can make: set agent.worktree to command or none"
     )]
     BadBranchName { identifier: String, branch: String },
+    /// The first message of an embedded hand-off is too long to pass to the
+    /// agent as an argument.
+    #[error(
+        "The notes for {0} are too long for linear-tui's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
+    )]
+    PromptTooLong(String),
     /// The worktree is to be made by a command, and none is set.
     #[error("agent.worktree is command, but agent.worktree_command is not set")]
     NoWorktreeCommand,

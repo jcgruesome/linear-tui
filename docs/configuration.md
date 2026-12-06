@@ -225,6 +225,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | `worktree = "git"` and the issue's branch exists | Delete or rename the branch |
 | `worktree = "git"` and the repository has no remote, or several and none is `origin` | Add a remote, or `agent.worktree` to `command` |
 | The remote's default branch is not known locally | Run `git remote set-head <remote> --auto` in the repository |
+| The agent's first message would pass 96 KiB (long notes), too long to pass as its argument | Shorten the notes, or `terminal = "command"` |
 | An agent already works on the issue | `g` `w` goes to it |
 
 A profile folder that does not exist, is not a folder, or is not a full path
