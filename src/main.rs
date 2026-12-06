@@ -497,8 +497,10 @@ where
 
 /// Whether a session is over: the user quit, or picked another workspace.
 /// Not while a settings change is being written or waits its turn: the
-/// session ends once every one is written, so a change asked for just
-/// before is never dropped with the app that held it.
+/// session ends once every one is answered, so a change asked for just
+/// before is never dropped with the app that held it; meanwhile the status
+/// line says the settings are being saved. Every settings request is
+/// answered, even by a task that dies (`runtime::settings_answer`).
 /// A switch is drawn first, so "Switching to …" shows while the next session
 /// is prepared.
 fn session_over<B>(runtime: &mut Runtime, terminal: &mut Terminal<B>) -> Result<bool>
@@ -508,6 +510,11 @@ where
 {
     let ending = runtime.app.switch_to.is_some() || runtime.app.should_quit;
     if ending && !runtime.app.settings_settled() {
+        const SAVING: &str = "Saving settings\u{2026}";
+        if runtime.app.view.status_message.as_deref() != Some(SAVING) {
+            runtime.app.set_status(SAVING);
+            runtime.touch();
+        }
         return Ok(false);
     }
     if runtime.app.switch_to.is_some() {
@@ -782,6 +789,25 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// While the session waits for a settings change to be written, the
+    /// status line says so.
+    #[tokio::test]
+    async fn a_session_waiting_on_settings_says_so() {
+        let path = config_file("saying", "[ui]\ntheme = \"ocean\"\nsidebar = true\n");
+        let mut runtime = on_settings(&path);
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        runtime.app.quit();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        assert!(!session_over(&mut runtime, &mut terminal).unwrap());
+        assert_eq!(
+            runtime.app.view.status_message.as_deref(),
+            Some("Saving settings\u{2026}")
+        );
+        end_session(&mut runtime, |_| {}).await;
     }
 
     /// With nothing being written, the session ends at once.
