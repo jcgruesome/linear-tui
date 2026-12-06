@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::pty::{leader_exited, others_in_group, signal_outcome};
+use super::pty::{Backlog, leader_exited, others_in_group, signal_outcome};
 use super::*;
 use crate::core::entity::AgentStatus;
 use crate::infra::agent_host::client::{self, Attached};
@@ -795,6 +795,94 @@ async fn an_idle_attached_client_is_kept() {
         .await
         .unwrap();
     mirror.until("ping twice", |s| count(s, "ping") == 2).await;
+}
+
+/// `len` bytes of input, letters only, so a raw terminal passes them as is.
+fn letters(len: usize) -> Vec<u8> {
+    (b'a'..=b'z').cycle().take(len).collect()
+}
+
+/// Input for an agent that reads none holds its sender back once the
+/// host's backlog is full, rather than piling up in the host, and the host
+/// still answers everyone else.
+#[tokio::test(flavor = "current_thread")]
+async fn input_an_agent_does_not_read_holds_its_sender_back() {
+    let host = start_with(
+        "host-backlog",
+        "stty raw -echo; : > raw; sleep 300",
+        |config| {
+            config.input_backlog = 64 * 1024;
+        },
+    );
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let chunk = letters(64 * 1024);
+    let sent = tokio::time::timeout(Duration::from_secs(2), async {
+        // 16 MiB: far more than the backlog, the PTY and the socket hold.
+        for _ in 0..256 {
+            attached.send(&Frame::Input(chunk.clone())).await.unwrap();
+        }
+    })
+    .await;
+    assert!(sent.is_err(), "16 MiB of input nobody read went through");
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
+    assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// The backlog holds no more than its size, gives room back as input is
+/// written or dropped, and turns away what it has no room for now instead
+/// of waiting (the terminal's own answers, which the host never waits for).
+#[tokio::test(flavor = "current_thread")]
+async fn the_backlog_holds_its_size_and_no_more() {
+    assert!(Backlog::new(0).is_err());
+    let backlog = Backlog::new(10).unwrap();
+    let first = backlog.queue(vec![b'a'; 6]).await;
+    let second = backlog.try_queue(vec![b'b'; 4]).ok().unwrap();
+    assert_eq!(backlog.try_queue(vec![b'c']).unwrap_err(), b"c");
+    assert_eq!(backlog.try_queue(vec![b'd'; 11]).unwrap_err().len(), 11);
+    let waiting = tokio::time::timeout(Duration::from_millis(50), backlog.queue(vec![b'e'; 5]));
+    assert!(
+        waiting.await.is_err(),
+        "a queue beyond the room did not wait"
+    );
+    drop(first);
+    let third = backlog.try_queue(vec![b'f'; 6]).ok().unwrap();
+    drop((second, third));
+    backlog.try_queue(vec![b'g'; 10]).ok().unwrap();
+}
+
+/// Input held back reaches the agent whole and in order once it reads.
+#[tokio::test(flavor = "current_thread")]
+async fn input_held_back_reaches_the_agent_whole() {
+    const LEN: usize = 300_000;
+    let script = format!("stty raw -echo; : > raw; sleep 1; head -c {LEN} > got; cat");
+    let host = start_with("host-heldback", &script, |config| {
+        config.input_backlog = 4096;
+    });
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let input = letters(LEN);
+    tokio::time::timeout(PATIENCE, async {
+        for piece in input.chunks(50_000) {
+            attached.send(&Frame::Input(piece.to_vec())).await.unwrap();
+        }
+    })
+    .await
+    .expect("the input did not go through once the agent read it");
+    let got = host.scratch.join("got");
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(&got).map_or(0, |m| m.len()) < LEN as u64 {
+        assert!(Instant::now() < deadline, "the agent did not get it all");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        std::fs::read(&got).unwrap() == input,
+        "the input came out changed"
+    );
 }
 
 /// The socket is private to the user.

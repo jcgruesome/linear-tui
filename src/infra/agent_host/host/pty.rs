@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -17,7 +18,7 @@ use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process_group, waitid,
 };
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::{FromAgent, START_COLS, START_ROWS};
 use crate::core::entity::HostStart;
@@ -36,7 +37,7 @@ const HIDDEN_ENV: [&str; 4] = ["TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRA
 pub(super) struct Pty {
     pub(super) master: Box<dyn MasterPty + Send>,
     /// To the writer thread; `None` once writing failed.
-    pub(super) input: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    pub(super) input: Option<std::sync::mpsc::Sender<Queued>>,
     /// The agent's process id, which names its process group: portable-pty
     /// makes the agent a session leader.
     pub(super) group: Pid,
@@ -44,6 +45,71 @@ pub(super) struct Pty {
     /// that exited stays a zombie, so `group` still names its group, never
     /// a stranger's, and a stop can end what the agent left running.
     _reap: std::sync::mpsc::Sender<()>,
+}
+
+/// Room for the bytes of input that may wait for the agent to read them:
+/// in requests to the loop and in the writer thread's queue alike. Shared
+/// by every connection and the host's own terminal.
+#[derive(Clone)]
+pub(super) struct Backlog {
+    room: Arc<Semaphore>,
+    size: usize,
+}
+
+/// Bytes for the agent, holding their room in the [`Backlog`] until the
+/// writer thread has written them, or they are dropped.
+#[derive(Debug)]
+pub(super) struct Queued {
+    pub(super) bytes: Vec<u8>,
+    _room: OwnedSemaphorePermit,
+}
+
+impl Backlog {
+    /// Room for `size` bytes, at least 1.
+    pub(super) fn new(size: usize) -> Result<Self> {
+        if size == 0 || size > Semaphore::MAX_PERMITS || u32::try_from(size).is_err() {
+            bail!("an input backlog of {size} bytes cannot be kept");
+        }
+        Ok(Self {
+            room: Arc::new(Semaphore::new(size)),
+            size,
+        })
+    }
+
+    /// The most bytes one `queue` takes.
+    pub(super) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Wait for room for `bytes`, at most [`Backlog::size`] of them.
+    pub(super) async fn queue(&self, bytes: Vec<u8>) -> Queued {
+        let room = Arc::clone(&self.room)
+            .acquire_many_owned(self.count(&bytes))
+            .await
+            .expect("the input backlog is never closed");
+        Queued { bytes, _room: room }
+    }
+
+    /// `bytes` with their room, or back when there is none now.
+    pub(super) fn try_queue(&self, bytes: Vec<u8>) -> std::result::Result<Queued, Vec<u8>> {
+        if bytes.len() > self.size {
+            return Err(bytes);
+        }
+        match Arc::clone(&self.room).try_acquire_many_owned(self.count(&bytes)) {
+            Ok(room) => Ok(Queued { bytes, _room: room }),
+            Err(_) => Err(bytes),
+        }
+    }
+
+    fn count(&self, bytes: &[u8]) -> u32 {
+        assert!(
+            bytes.len() <= self.size,
+            "{} bytes of input are more than the backlog of {} holds",
+            bytes.len(),
+            self.size
+        );
+        u32::try_from(bytes.len()).expect("the backlog's size fits a u32")
+    }
 }
 
 /// What a signal to the agent's process group came to.
@@ -253,10 +319,7 @@ impl Pty {
         group: Pid,
         mut child: Box<dyn portable_pty::Child + Send + Sync>,
         events: mpsc::Sender<FromAgent>,
-    ) -> Result<(
-        std::sync::mpsc::Sender<Vec<u8>>,
-        std::sync::mpsc::Sender<()>,
-    )> {
+    ) -> Result<(std::sync::mpsc::Sender<Queued>, std::sync::mpsc::Sender<()>)> {
         let mut reader = master
             .try_clone_reader()
             .context("reading the agent's PTY")?;
@@ -290,13 +353,19 @@ impl Pty {
             .context("starting the agent's output thread")?;
 
         let mut writer = master.take_writer().context("writing the agent's PTY")?;
-        let (input, inputs) = std::sync::mpsc::channel::<Vec<u8>>();
+        // Unbounded as a channel, bounded by the room each `Queued` holds
+        // (see `Backlog`), which it gives back once written.
+        let (input, inputs) = std::sync::mpsc::channel::<Queued>();
         let failed = events.clone();
         std::thread::Builder::new()
             .name("agent-input".into())
             .spawn(move || {
-                for bytes in inputs {
-                    if let Err(error) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
+                for queued in inputs {
+                    let written = writer
+                        .write_all(&queued.bytes)
+                        .and_then(|()| writer.flush());
+                    drop(queued);
+                    if let Err(error) = written {
                         // Nobody to tell once the loop has ended.
                         let _ = failed.blocking_send(FromAgent::WriteFailed(error));
                         return;
