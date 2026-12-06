@@ -194,6 +194,7 @@ mod tests {
             here_harness: None,
             here_profile: None,
             harness_command: None,
+            cmux: "cmux".into(),
             here: "/r/here".into(),
             teams: Default::default(),
             general: Default::default(),

@@ -54,7 +54,7 @@ pub use project::*;
 // `settings::Origin` is left out: `instance::Origin` already has that name here.
 pub use settings::{
     DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition, is_full_path,
-    is_team_key,
+    is_program, is_team_key,
 };
 pub use team::*;
 pub use view::*;

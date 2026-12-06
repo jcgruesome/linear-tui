@@ -111,6 +111,11 @@ pub struct HandoffSettings {
     pub here_profile: Option<ProfileFolder>,
     /// The words of a `custom` agent, from `[agent]` only.
     pub harness_command: Option<String>,
+    /// The cmux program (`agent.cmux`, `[agent]` only), for `terminal =
+    /// "cmux"`: a name found on `PATH`, or a full path with `~/` expanded;
+    /// `cmux` unless set.
+    #[allow(dead_code, reason = "used by the cmux hand-off, plan task 4")]
+    pub cmux: String,
     /// The repository linear-tui runs in.
     pub here: PathBuf,
     /// Each team's repositories, by the team's key, in the order written.
@@ -367,6 +372,7 @@ mod tests {
             here_harness: None,
             here_profile: None,
             harness_command: None,
+            cmux: "cmux".into(),
             here: PathBuf::from(here),
             teams: [("ENG".to_string(), eng.iter().map(PathBuf::from).collect())]
                 .into_iter()

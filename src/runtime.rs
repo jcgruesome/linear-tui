@@ -2214,6 +2214,7 @@ mod tests {
                 here_harness: None,
                 here_profile: None,
                 harness_command: None,
+                cmux: "cmux".into(),
                 here: "/r/here".into(),
                 teams: [("ENG".to_string(), vec!["/r/acme-app".into()])]
                     .into_iter()

@@ -867,6 +867,7 @@ mod tests {
             here_harness: chosen.harness.map(String::from),
             here_profile: chosen.profile.cloned(),
             harness_command: chosen.command.map(String::from),
+            cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: Default::default(),
             general: Default::default(),
@@ -1684,6 +1685,7 @@ mod tests {
             here_harness: None,
             here_profile: None,
             harness_command: None,
+            cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: [("ENG".to_string(), vec![PathBuf::from("/r/acme-app")])]
                 .into_iter()

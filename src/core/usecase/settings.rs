@@ -12,7 +12,7 @@ use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
     DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition,
-    is_full_path, is_team_key, plain_words,
+    is_full_path, is_program, is_team_key, plain_words,
 };
 
 /// What the settings use cases ask of the disk.
@@ -129,7 +129,7 @@ fn default_value(definition: &Definition) -> Option<Value> {
     let default = definition.default?;
     let name = definition.path.join(".");
     Some(match definition.kind {
-        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => {
+        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress | Kind::Program => {
             Value::Text(default.to_string())
         }
         Kind::Paths => Value::List(default.split(',').map(|p| p.trim().to_string()).collect()),
@@ -166,7 +166,14 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// nothing in it is refused (unset it instead), and so is an empty path
 /// between two commas, or a path that is neither full nor from `~/`. A
 /// team's key (the `ENG` of `teams.ENG.repositories`) is upper-case letters
-/// and digits, as Linear's are; any other is refused, naming the key. No value unsets the setting,
+/// and digits, as Linear's are; any other is refused, naming the key. A
+/// program (the cmux program, `agent.cmux`) is a name found on `PATH` or a
+/// full path: empty is refused (unset it instead); with no `/`, it must be
+/// one plain word not starting with `-` (else "a program is a name found
+/// on PATH, or a full path"); with a `/`, it must be a full path or start
+/// with `~/`, and hold no control character. `agent.cmux` exists only
+/// under `[agent]`: the cmux program belongs to the machine, not to a
+/// repository. No value unsets the setting,
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
@@ -241,6 +248,9 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         Kind::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_string())),
         Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
         Kind::KeyPress => PaneKey::leave_key(text).map(|key| Value::Text(key.spelling())),
+        Kind::Program => is_program(text)
+            .map(|()| Value::Text(text.to_string()))
+            .map_err(str::to_string),
         Kind::Paths => {
             let paths: Vec<&str> = text.split(',').map(str::trim).collect();
             if paths.iter().all(|path| path.is_empty()) {
@@ -423,7 +433,7 @@ mod tests {
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
         );
-        assert_eq!(rows.len(), 19);
+        assert_eq!(rows.len(), 20);
     }
 
     /// Credentials are never listed, even when the file holds some.
@@ -864,6 +874,71 @@ mod tests {
     fn without_teams_no_team_row_is_listed() {
         let rows = list(&Settings::default(), Some("/r"), &[]);
         assert!(rows.iter().all(|r| r.definition.section != Section::Teams));
+    }
+
+    /// The cmux program is kept by name, or by a full path or one from `~/`,
+    /// a space and all.
+    #[test]
+    fn a_cmux_program_by_name_or_full_path_is_kept() {
+        for text in [
+            "cmux",
+            "/Applications/cmux.app/Contents/Resources/bin/cmux",
+            "~/bin/cmux",
+            "/opt/my apps/cmux",
+        ] {
+            let change = change(&Settings::default(), "agent.cmux", Some(text)).unwrap();
+            assert_eq!(change.value, Some(Value::Text(text.into())), "{text}");
+        }
+    }
+
+    /// A relative path, an empty value, an option, several words, a control
+    /// character or a quote is refused as a cmux program.
+    #[test]
+    fn a_relative_or_odd_cmux_program_is_refused() {
+        for (text, reason) in [
+            ("bin/cmux", "a path must be a full path or start with ~/"),
+            ("", "is empty: unset it instead"),
+            ("-x", "a program is a name found on PATH, or a full path"),
+            (
+                "cmux --x",
+                "a program is a name found on PATH, or a full path",
+            ),
+            ("a\nb", "a program is a name found on PATH, or a full path"),
+            ("cm'ux", "a program is a name found on PATH, or a full path"),
+            (
+                "/opt/a\tb",
+                "a program's path may not hold a control character",
+            ),
+        ] {
+            let refusal = change(&Settings::default(), "agent.cmux", Some(text)).unwrap_err();
+            assert_eq!(
+                refusal,
+                Refusal::BadValue {
+                    key: "agent.cmux".into(),
+                    reason: reason.into()
+                },
+                "{text:?}"
+            );
+        }
+        let directory = change(
+            &Settings::default(),
+            r#"workspaces."/r".cmux"#,
+            Some("cmux"),
+        );
+        assert!(
+            matches!(directory, Err(Refusal::NoSuchSetting(_))),
+            "{directory:?}"
+        );
+    }
+
+    /// The cmux program shows its default, `cmux`, when the file leaves it
+    /// out.
+    #[test]
+    fn the_cmux_program_shows_its_default() {
+        let rows = list(&Settings::default(), None, &[]);
+        let cmux = row(&rows, "agent.cmux");
+        assert_eq!(cmux.value, Some(Value::Text("cmux".into())));
+        assert_eq!(cmux.origin, Origin::Default);
     }
 
     /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.
