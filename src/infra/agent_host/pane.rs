@@ -2,10 +2,10 @@
 //! host, mirrors its terminal, and publishes what it shows as plain data.
 //!
 //! The emulator's handles are `!Send`, so the mirror, its reader and its key
-//! encoder are made on the engine's thread and die there. The connection
-//! (`Attached`) never leaves that thread either. Only [`PaneCommand`]s,
-//! [`PaneEvent`]s and [`PaneScreen`]s cross to the UI thread, which never
-//! waits on a host.
+//! and wheel encoders are made on the engine's thread and die there. The
+//! connection (`Attached`) never leaves that thread either. Only
+//! [`PaneCommand`]s, [`PaneEvent`]s and [`PaneScreen`]s cross to the UI
+//! thread, which never waits on a host.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
@@ -26,6 +26,7 @@ use super::client::{self, Attached};
 use super::files::Agents;
 use super::host::{MAX_COLS, MAX_ROWS};
 use super::keys::KeyEncoder;
+use super::mouse::WheelEncoder;
 use super::protocol::{Frame, MAX_FRAME, Rgb};
 use crate::core::entity::{
     PaneCell, PaneColor, PaneCommand, PaneEvent, PaneModes, PaneScreen, PaneWide,
@@ -496,6 +497,7 @@ struct Mirror<'e> {
     term: Terminal,
     reader: Reader,
     keys: KeyEncoder,
+    wheel: WheelEncoder,
     hold: Hold,
     stale: Option<Stale>,
     last_publish: Option<Instant>,
@@ -519,6 +521,7 @@ impl<'e> Mirror<'e> {
         term.events().for_each(drop);
         let reader = Reader::new()?;
         let keys = KeyEncoder::new().map_err(|error| unreadable(format!("{error:#}")))?;
+        let wheel = WheelEncoder::new().map_err(|error| unreadable(format!("{error:#}")))?;
         // The mirror's own size: the host's hello may predate its resize.
         let cols = term.cols().map_err(unreadable)?;
         let rows = term.rows().map_err(unreadable)?;
@@ -532,6 +535,7 @@ impl<'e> Mirror<'e> {
             term,
             reader,
             keys,
+            wheel,
             hold: Hold::new(hold_limit),
             stale: None,
             last_publish: None,
@@ -607,8 +611,29 @@ impl<'e> Mirror<'e> {
                         let modes = modes(&self.term).map_err(unreadable)?;
                         self.apply_scroll(scroll(Scrolling::Page { up }, modes, self.exited, rows))?;
                     }
-                    // The wheel (plan task 3).
-                    Some(PaneCommand::Wheel { .. }) => {}
+                    // Taken after the exit too, when it scrolls the mirror;
+                    // an agent that has exited is sent nothing.
+                    Some(PaneCommand::Wheel { up, col, row }) => {
+                        let rows = self.term.rows().map_err(unreadable)?;
+                        let modes = modes(&self.term).map_err(unreadable)?;
+                        match scroll(Scrolling::Wheel { up }, modes, self.exited, rows) {
+                            Scrolled::ToAgent => {
+                                let bytes = self
+                                    .wheel
+                                    .encode(&self.term, up, col, row)
+                                    .map_err(|error| unreadable(format!("{error:#}")))?;
+                                if !bytes.is_empty() {
+                                    self.back_to_the_bottom(Instant::now())?;
+                                    match self.send(&Frame::Input(bytes)).await {
+                                        Sent::Done => {}
+                                        Sent::Closed => return Ok(()),
+                                        Sent::Failed(error) => return self.end(error),
+                                    }
+                                }
+                            }
+                            other => self.apply_scroll(other)?,
+                        }
+                    }
                     // The notes into the pane (plan task 5).
                     Some(PaneCommand::Prompt(_)) => {}
                 },
@@ -1938,6 +1963,90 @@ mod tests {
         pane.pane.send(page(true));
         until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
         assert_eq!(lost(&pane.events), None);
+    }
+
+    // The wheel, in the engine.
+
+    fn wheel(up: bool) -> PaneCommand {
+        PaneCommand::Wheel { up, col: 0, row: 0 }
+    }
+
+    /// The wheel reaches an agent that tracks the mouse, in its format.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_reaches_an_agent_that_tracks_the_mouse() {
+        let host = start("psb-i", "printf '\\033[?1000h\\033[?1006hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        pane.pane.send(wheel(true));
+        until(&mut pane, "the wheel", |_, text| {
+            text.contains("^[[<64;1;1M")
+        })
+        .await;
+    }
+
+    /// The wheel scrolls the scrollback of an agent that does not track the
+    /// mouse, and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_scrolls_the_scrollback_of_an_agent_that_does_not() {
+        let (host, mut pane) = printed_200("psb-j", "seq 1 200; cat -v").await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+        assert!(!pane.newest.contains("^["), "{}", pane.newest);
+    }
+
+    /// The wheel on the alternate screen of an agent that does not track the
+    /// mouse sends nothing, and scrolls nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_on_the_alternate_screen_sends_nothing() {
+        let host = start("psb-k", "printf '\\033[?1049hready'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        pane.pane.send(wheel(true));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert!(!pane.newest.contains("^["), "{}", pane.newest);
+        assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// After the exit, the wheel reads back what the agent printed, though
+    /// it tracked the mouse.
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_the_exit_the_wheel_still_reads_back() {
+        let host = start("psb-l", "printf '\\033[?1000h'; seq 1 200");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, text| {
+            events.contains(&PaneEvent::Exited) && text.contains("200")
+        })
+        .await;
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// A wheel turn sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_sent_to_the_agent_returns_the_view_to_the_bottom() {
+        let (_host, mut pane) =
+            printed_200("psb-m", "seq 1 200; printf '\\033[?1000h'; cat -v").await;
+        until(&mut pane, "the mouse tracked", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(wheel(false));
+        until(&mut pane, "the bottom", |events, _| back(events) == Some(0)).await;
     }
 
     /// An engine that stopped, as a panic would stop it, is told as lost once.

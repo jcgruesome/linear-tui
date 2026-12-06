@@ -34,6 +34,9 @@ pub mod client;
 mod keys;
 
 #[cfg(all(unix, feature = "agent-terminal"))]
+mod mouse;
+
+#[cfg(all(unix, feature = "agent-terminal"))]
 mod spawn;
 
 #[cfg(all(unix, feature = "agent-terminal"))]

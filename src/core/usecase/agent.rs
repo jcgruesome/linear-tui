@@ -163,10 +163,6 @@ pub const WHEEL_ROWS: isize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scrolling {
     /// A turn of the wheel over the pane.
-    #[allow(
-        dead_code,
-        reason = "TEMPORARY: the engine scrolls with the wheel from plan task 3"
-    )]
     Wheel { up: bool },
     /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
     Page { up: bool },
