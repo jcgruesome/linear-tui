@@ -60,6 +60,7 @@ setting has no value.
 | `Enter`, `Space` | Change: flip a switch, pick from a list, or type a value (`Enter` saves, `Esc` gives up) |
 | `x`, `Backspace` | Unset, back to the default |
 | `Esc`, `q` | Back to where you were |
+| `?`, `Ctrl+K` | The help, and the command palette with these actions in it |
 
 A value that does not fit, such as a sidebar width out of range, is refused
 with the reason in place of the help, and nothing is written. A saved setting

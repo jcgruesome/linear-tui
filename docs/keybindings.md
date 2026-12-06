@@ -166,6 +166,22 @@ every key goes to the agent.
 - Only a person at the keyboard reaches the pane. `linear-tui tui` neither
   opens it, closes it, nor types into it ([cli.md](cli.md#linear-tui-tui-command---json---workspace-path)).
 
+## Settings screen
+
+On the settings screen (`g` `s`) the keys act on the setting under the cursor.
+`?` and `Ctrl+K` open the help and the palette there too; the palette offers
+these as *Change setting*, *Unset setting*, *Next settings section*,
+*Previous settings section*, and *Leave settings*. See
+[configuration.md](configuration.md#settings-screen).
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑` | Move between settings |
+| `Enter`, `Space` | Change: flip a switch, pick from a list, or type a value |
+| `x`, `Backspace` | Unset, back to the default |
+| `Tab` / `Shift+Tab` | Next / previous section |
+| `Esc`, `q` | Back to where you were |
+
 ## Other
 
 | Key | Action |
