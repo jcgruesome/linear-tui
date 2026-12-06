@@ -9,6 +9,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
+use super::pty::{Inputs, Queued};
 use crate::infra::agent_host::protocol::{ClientHello, Frame, HostHello, read_frame, write_frame};
 
 /// How long the listener pauses after a failed accept, so a persistent
@@ -21,7 +22,8 @@ pub(super) enum Request {
         hello: ClientHello,
         answer: oneshot::Sender<Answer>,
     },
-    Input(Vec<u8>),
+    /// A client's frame of input, with its turn.
+    Input(Queued),
     Resize {
         client: u64,
         cols: u16,
@@ -44,7 +46,14 @@ pub(super) enum Answer {
 }
 
 /// Accept connections from this user, each served by a task of its own.
-pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Request>) {
+/// Each has `hello_limit` to send its hello (see `serve_client`), and its
+/// input waits for its turn in `inputs` (see `read_client`).
+pub(super) async fn accept(
+    listener: UnixListener,
+    requests: mpsc::Sender<Request>,
+    hello_limit: Duration,
+    inputs: Inputs,
+) {
     let me = getuid().as_raw();
     loop {
         let stream = match listener.accept().await {
@@ -58,8 +67,9 @@ pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Reques
         match stream.peer_cred() {
             Ok(peer) if peer.uid() == me => {
                 let requests = requests.clone();
+                let inputs = inputs.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = serve_client(stream, requests).await {
+                    if let Err(error) = serve_client(stream, requests, hello_limit, inputs).await {
                         tracing::debug!("a client was dropped: {error:#}");
                     }
                 });
@@ -71,8 +81,20 @@ pub(super) async fn accept(listener: UnixListener, requests: mpsc::Sender<Reques
 }
 
 /// One connection: its hello, then asking, a refusal, or the attached stream.
-async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -> Result<()> {
-    let hello = match read_frame(&mut stream).await? {
+/// A connection that has not sent its whole hello within `hello_limit` is
+/// dropped, and so is an asker that, answered, neither sends its stop nor
+/// leaves within it: a client that stays silent cannot hold a connection
+/// open. An attached client may be idle for as long as it likes.
+async fn serve_client(
+    mut stream: UnixStream,
+    requests: mpsc::Sender<Request>,
+    hello_limit: Duration,
+    inputs: Inputs,
+) -> Result<()> {
+    let first = tokio::time::timeout(hello_limit, read_frame(&mut stream))
+        .await
+        .map_err(|_| anyhow!("a client sent no hello within {hello_limit:?}"))??;
+    let hello = match first {
         Frame::ClientHello(hello) => hello,
         other => bail!("a client began with {}", other.name()),
     };
@@ -85,8 +107,12 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
         Answer::Asked(hello) => {
             write_frame(&mut stream, &Frame::HostHello(hello)).await?;
             // An asker may follow its hello with a stop. Anything else ends
-            // the connection, and so does the asker closing it.
-            match read_frame(&mut stream).await {
+            // the connection, and so do the asker closing it and its time
+            // running out.
+            let Ok(next) = tokio::time::timeout(hello_limit, read_frame(&mut stream)).await else {
+                bail!("an asker neither stopped the host nor left within {hello_limit:?}");
+            };
+            match next {
                 Ok(Frame::Stop) => {
                     requests
                         .send(Request::Stop)
@@ -115,7 +141,7 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
             // Whichever ends first ends the connection; dropping the halves
             // closes it.
             let outcome = tokio::select! {
-                outcome = read_client(reader, client, &requests) => outcome,
+                outcome = read_client(reader, client, &requests, &inputs) => outcome,
                 outcome = write_client(writer, hello, frames) => outcome,
                 Ok(()) = killed => Err(anyhow!("the host dropped it")),
             };
@@ -126,15 +152,21 @@ async fn serve_client(mut stream: UnixStream, requests: mpsc::Sender<Request>) -
     }
 }
 
-/// An attached client's frames, as requests to the loop.
+/// An attached client's frames, as requests to the loop. A frame of input
+/// waits for its turn in `inputs`, and nothing more is read from the client
+/// meanwhile: a client that types or pastes faster than the agent reads is
+/// held back on its socket, and no input is dropped.
 async fn read_client(
     mut reader: OwnedReadHalf,
     client: u64,
     requests: &mpsc::Sender<Request>,
+    inputs: &Inputs,
 ) -> Result<()> {
     loop {
         let request = match read_frame(&mut reader).await? {
-            Frame::Input(bytes) => Request::Input(bytes),
+            // Held back here, a `Stop` behind it unread too: `agent stop`
+            // comes on a connection of its own.
+            Frame::Input(bytes) => Request::Input(inputs.frame(bytes).await),
             Frame::Resize { cols, rows } => {
                 ensure!(
                     super::size_allowed(cols, rows),

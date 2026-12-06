@@ -23,7 +23,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use self::connection::{Answer, Request, accept};
-use self::pty::{Pty, Signalled, bind, group_may_have_members, pty_size, signal_group};
+use self::pty::{
+    Inputs, Pty, Queued, Signalled, bind, group_may_have_members, pty_size, signal_group,
+};
 use super::files::{Agents, Claim};
 use super::protocol::{ClientHello, Frame, HostHello, MAX_FRAME, PROTOCOL, Purpose, Rgb};
 use super::state::StateTracker;
@@ -50,6 +52,12 @@ const CLIENT_BACKLOG: usize = 32 * 1024 * 1024;
 /// bytes decides when a client fell behind, not the count of frames (a PTY
 /// read gives as little as 1 KB on macOS).
 const CLIENT_QUEUE: usize = 64 * 1024;
+/// How long a connection has to send its hello, and an asker, once
+/// answered, to send its stop or leave. An attached client has no limit.
+const HELLO_LIMIT: Duration = Duration::from_secs(5);
+/// How many bytes of the terminal's answers to the agent's queries may
+/// wait for it to read them (see `Inputs`).
+const ANSWER_BUDGET: usize = 64 * 1024;
 
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
@@ -107,6 +115,9 @@ pub struct HostConfig {
     /// How many bytes of output a client may fall behind before it is
     /// dropped.
     pub client_backlog: usize,
+    /// How long a connection has to send its hello, and an asker, once
+    /// answered, to send its stop or leave, before it is dropped.
+    pub hello_limit: Duration,
     /// The environment the agent starts from: the caller's.
     pub env: Vec<(OsString, OsString)>,
     /// Whether the host sets its own handling of SIGTERM, SIGINT, SIGHUP
@@ -142,6 +153,7 @@ impl HostConfig {
             kill_after: KILL_AFTER,
             client_queue: CLIENT_QUEUE,
             client_backlog: CLIENT_BACKLOG,
+            hello_limit: HELLO_LIMIT,
             env: std::env::vars_os().collect(),
             own_signals: true,
             #[cfg(test)]
@@ -409,6 +421,8 @@ struct Host {
     term: Terminal,
     tracker: StateTracker,
     pty: Pty,
+    /// The bound on input waiting for the agent, shared with the connections.
+    inputs: Inputs,
     clients: BTreeMap<u64, Client>,
     pending: BTreeMap<u64, Pending>,
     next_client: u64,
@@ -441,6 +455,7 @@ impl Host {
             kill_after,
             client_queue,
             client_backlog,
+            hello_limit,
             env,
             own_signals,
             #[cfg(test)]
@@ -474,7 +489,8 @@ impl Host {
         let (agent_tx, agent) = mpsc::channel(AGENT_BACKLOG);
         let pty = Pty::spawn(&start, &env, agent_tx)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_BACKLOG);
-        tokio::spawn(accept(listener, request_tx));
+        let inputs = Inputs::new(ANSWER_BUDGET)?;
+        tokio::spawn(accept(listener, request_tx, hello_limit, inputs.clone()));
 
         let now = Instant::now();
         let tracker = StateTracker::new(now);
@@ -488,6 +504,7 @@ impl Host {
             term,
             tracker,
             pty,
+            inputs,
             clients: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_client: 0,
@@ -631,12 +648,12 @@ impl Host {
                     self.pending.remove(&client);
                 }
             }
-            Request::Input(bytes) => {
+            Request::Input(queued) => {
                 #[cfg(test)]
                 self.seen
                     .inputs
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                self.write_pty(bytes);
+                self.write_pty(queued);
                 self.tracker.input();
             }
             Request::Resize { client, cols, rows } => {
@@ -937,7 +954,9 @@ impl Host {
                 // Once the agent died on the hang-up, the stop ends when
                 // its group is empty or at the kill, whichever comes first.
                 let exited = self.exit.exited_at.is_some();
-                if exited && !self.group_may_have_members()? {
+                if exited
+                    && stop_is_over(self.group_may_have_members(), || self.signal(Signal::KILL))?
+                {
                     return Ok(Flow::End);
                 }
                 if now >= kill_at {
@@ -1011,7 +1030,18 @@ impl Host {
         let events: Vec<TermEvent> = self.term.events().collect();
         for event in events {
             match event {
-                TermEvent::PtyWrite(bytes) => self.write_pty(bytes),
+                TermEvent::PtyWrite(bytes) => match self.inputs.answer(bytes) {
+                    Ok(queued) => self.write_pty(queued),
+                    // Never silently: the agent has left that many bytes of
+                    // answers unread, so another would not be read either.
+                    Err(bytes) => tracing::warn!(
+                        "{} bytes the terminal answered {}'s agent with were dropped: \
+                         {} bytes of its answers wait unread",
+                        bytes.len(),
+                        self.start.identifier,
+                        self.inputs.answer_budget()
+                    ),
+                },
                 TermEvent::Bell | TermEvent::DesktopNotification { .. } => {
                     self.tracker.asked_for_user();
                 }
@@ -1028,16 +1058,16 @@ impl Host {
         }
     }
 
-    fn write_pty(&mut self, bytes: Vec<u8>) {
+    fn write_pty(&mut self, queued: Queued) {
         let Some(input) = &self.pty.input else {
             tracing::warn!(
                 "{} bytes for {}'s agent dropped: it takes no more input",
-                bytes.len(),
+                queued.bytes.len(),
                 self.start.identifier
             );
             return;
         };
-        if input.send(bytes).is_err() {
+        if input.send(queued).is_err() {
             // The writer thread ended; it says why with `WriteFailed`.
             self.pty.input = None;
         }
@@ -1098,6 +1128,25 @@ impl Host {
             cols: self.cols,
             rows: self.rows,
         }
+    }
+}
+
+/// Whether a stop whose agent died on the hang-up is over, given whether
+/// its group may still have members (`checked`). An empty group is killed
+/// all the same, for a member forked while it was looked over (see
+/// `others_in_group`), and so is a group that could not be looked over,
+/// before the error ends the host: nothing it started outlives the stop.
+/// The leader is still unreaped, so the group is still the agent's own.
+fn stop_is_over(checked: Result<bool>, kill: impl FnOnce() -> Result<()>) -> Result<bool> {
+    match checked {
+        Ok(true) => Ok(false),
+        Ok(false) => kill().map(|()| true),
+        Err(error) => match kill() {
+            Ok(()) => Err(error.context("so the agent's group was killed")),
+            Err(killing) => {
+                Err(error.context(format!("and killing the agent's group failed: {killing:#}")))
+            }
+        },
     }
 }
 
