@@ -7,10 +7,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use super::{App, InputMode, Popup};
-use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneScreen};
-use crate::core::usecase::agent;
+use crate::core::entity::{AgentStatus, PaneCommand, PaneEvent, PaneKeyCode, PaneScreen};
+use crate::core::usecase::{agent, notes};
 use crate::interface::tui::keys::{TextField, handle_key, text_field};
-use crate::interface::tui::layout::{inner, split};
+use crate::interface::tui::layout::{first_row, inner, split};
 use crate::interface::tui::pane_key::pane_key;
 
 /// How long after the agent ends, or its connection goes, the key presses
@@ -181,8 +181,17 @@ impl App {
     /// When the agent exits or its connection goes, the board gets the keys
     /// back; if the pane had them, the presses typed for the agent in the
     /// next [`EXIT_GUARD`] are swallowed, so they do not run as bindings.
+    ///
+    /// Notes the engine could not paste whole come back as
+    /// `PromptNotPasted`, in any phase and with or without a pane: they go
+    /// to the clipboard, so nothing written is lost.
     pub fn pane_event(&mut self, event: PaneEvent, now: Instant) {
         let Some(pane) = self.pane.as_mut() else {
+            match event {
+                PaneEvent::PromptPasted => self.notes_pasted(),
+                PaneEvent::PromptNotPasted(text) => self.notes_not_pasted(text),
+                _ => {}
+            }
             return;
         };
         match event {
@@ -194,12 +203,18 @@ impl App {
             PaneEvent::Resized { cols, rows } => pane.size = (cols, rows),
             PaneEvent::Screen(screen) => pane.screen = screen,
             PaneEvent::Title(title) => pane.title = title,
-            PaneEvent::Status(status) => pane.status = status,
+            PaneEvent::Status(status) => {
+                pane.status = status;
+                let identifier = pane.identifier.clone();
+                self.follow_pane_status(&identifier, status);
+            }
             PaneEvent::Exited => {
                 pane.phase = PanePhase::Exited;
                 let had_keys = pane.take_keys();
+                let identifier = pane.identifier.clone();
                 self.guard_keys(had_keys, now);
-                // Its row marks it done as soon as the hosts answer.
+                // Its row is done at once, and the hosts are asked again.
+                self.follow_pane_status(&identifier, AgentStatus::Done);
                 self.outbox.agents_changed = true;
             }
             PaneEvent::Lost(reason) => match pane.phase {
@@ -222,7 +237,42 @@ impl App {
                 // Already ended: there is nothing more to lose.
                 PanePhase::Exited | PanePhase::Lost(_) => {}
             },
+            PaneEvent::PromptPasted => self.notes_pasted(),
+            PaneEvent::PromptNotPasted(text) => self.notes_not_pasted(text),
         }
+    }
+
+    /// The agent took the notes' prompt whole: the notes it carried are
+    /// gone, and the status says so.
+    fn notes_pasted(&mut self) {
+        if let Some(pasting) = self.notes_pasting.take() {
+            self.set_status(format!(
+                "Notes pasted into {}'s agent, not submitted: read them, then Enter",
+                pasting.identifier
+            ));
+        }
+    }
+
+    /// The notes' prompt could not be pasted whole: on the clipboard
+    /// instead, the notes it carried back in the list, and the status says
+    /// so (`notes::not_taken`).
+    fn notes_not_pasted(&mut self, text: String) {
+        self.outbox.clipboard = Some(text);
+        let status = match self.notes_pasting.take() {
+            Some(pasting) => {
+                notes::not_taken(&mut self.notes, pasting.sent);
+                format!(
+                    "{}'s agent could not take the notes whole, so they are on the clipboard \
+                     instead, and kept as notes",
+                    pasting.identifier
+                )
+            }
+            None => {
+                "The agent could not take the notes whole, so they are on the clipboard instead"
+                    .to_owned()
+            }
+        };
+        self.set_status(status);
     }
 
     /// Swallow key presses until [`EXIT_GUARD`] from `now`, when the pane
@@ -370,9 +420,11 @@ impl App {
 
     /// A key press while the pane holds the keys. The leave key closes a
     /// pane that covers the board, and otherwise gives the board the keys.
-    /// `Shift+PageUp` and `Shift+PageDown` do nothing. Any other press a
-    /// terminal sends is sent to the agent once the pane is open, and
-    /// dropped while it is opening. None of this from the control channel.
+    /// `Shift+PageUp` and `Shift+PageDown` scroll the pane a page, once it is
+    /// open (`agent::scroll`). Any other press a terminal sends is sent to
+    /// the agent once the pane is open. Everything but the leave key is
+    /// dropped while the pane is opening. None of this from the control
+    /// channel.
     pub fn key_to_pane(&mut self, key: KeyEvent) {
         if self.refuse_control() {
             return;
@@ -388,17 +440,55 @@ impl App {
             }
             return;
         }
-        if pressed.scrolls() {
-            return;
-        }
-        if self
+        let open = self
             .pane
             .as_ref()
-            .is_some_and(|pane| pane.phase == PanePhase::Open)
-        {
-            self.reclaim_size();
-            self.outbox.pane.push(PaneCommand::Key(pressed));
+            .is_some_and(|pane| pane.phase == PanePhase::Open);
+        if !open {
+            return;
         }
+        if pressed.scrolls() {
+            // A scroll reaches no agent, so the size is not taken back.
+            let up = pressed.code == PaneKeyCode::PageUp;
+            self.outbox.pane.push(PaneCommand::Page { up });
+            return;
+        }
+        self.reclaim_size();
+        self.outbox.pane.push(PaneCommand::Key(pressed));
+    }
+
+    /// The wheel over the pane, at frame cell `x`, `y`: up or down a turn.
+    ///
+    /// The pane's engine decides where the turn goes (`agent::scroll`): the
+    /// agent's scrollback, the agent itself when it tracks the mouse, or
+    /// nowhere. It is placed on the cell of the agent's screen under the
+    /// pointer, as `paint` lays the screen out; over the title row or the
+    /// left border, on the nearest cell, so the whole pane scrolls. An open
+    /// pane or an exited one, whose last screen can still be read, takes it;
+    /// one opening, lost, or with no screen yet has nothing to scroll. The
+    /// wheel never moves the keys: a click does that. Refused for the
+    /// control channel, which has no mouse today.
+    pub(super) fn wheel_over_pane(&mut self, x: u16, y: u16, up: bool) {
+        if self.refuse_control() {
+            return;
+        }
+        let inner = self.frame.pane_inner;
+        let Some(pane) = self.pane.as_ref() else {
+            return;
+        };
+        if !matches!(pane.phase, PanePhase::Open | PanePhase::Exited) {
+            return;
+        }
+        let screen = &pane.screen;
+        if screen.cols == 0 || screen.rows == 0 {
+            return;
+        }
+        let col = x.saturating_sub(inner.x).min(screen.cols - 1);
+        let row = y
+            .saturating_sub(inner.y)
+            .saturating_add(first_row(screen.rows, inner.height))
+            .min(screen.rows - 1);
+        self.outbox.pane.push(PaneCommand::Wheel { up, col, row });
     }
 
     /// Text the person pasted, which reaches one of four places: the agent,
@@ -570,7 +660,7 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
-    use crate::core::entity::{Hosted, PaneCell, PaneCommand, PaneEvent, PaneKey};
+    use crate::core::entity::{Hosted, PaneCell, PaneCommand, PaneEvent, PaneKey, PaneModes};
     use crate::core::usecase::{Request, agent};
     use crate::interface::tui::app::{App, FormField, IssueSource, ListRow};
     use crate::interface::tui::pane_key::pane_key;
@@ -673,6 +763,7 @@ mod tests {
                 ..PaneCell::default()
             }],
             cursor: None,
+            ..PaneScreen::default()
         }
     }
 
@@ -688,6 +779,31 @@ mod tests {
     fn covering(app: &mut App) {
         app.frame.pane_area = app.frame.content_area;
         app.frame.pane_inner = Rect::new(26, 1, 174, 38);
+    }
+
+    /// A screen whose agent takes bracketed paste, or not.
+    fn pasting(bracketed_paste: bool) -> PaneScreen {
+        PaneScreen {
+            modes: PaneModes {
+                bracketed_paste,
+                ..PaneModes::default()
+            },
+            ..screen("x")
+        }
+    }
+
+    /// A note on the view, `look`, written by the person at the keyboard.
+    fn noted(app: &mut App) {
+        app.start_note_on_view();
+        for c in "look".chars() {
+            app.view.note.insert(c);
+        }
+        app.submit_note();
+        assert_eq!(app.notes.len(), 1);
+    }
+
+    fn status(app: &App) -> Option<&str> {
+        app.view.status_message.as_deref()
     }
 
     /// Ends the guard an exit or a loss set.
@@ -849,19 +965,37 @@ mod tests {
         assert!(sent(&app).is_empty());
     }
 
-    /// Shift+PageUp and Shift+PageDown are kept for scrolling, and do
-    /// nothing yet.
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    /// Shift+PageUp and Shift+PageDown scroll the pane, and run no binding.
     #[test]
-    fn shift_page_up_and_down_stay_with_linear_tui_and_do_nothing() {
+    fn shift_page_up_and_down_scroll_the_pane() {
         let mut app = app();
         opened(&mut app);
         let selected = app.selected_index();
-        for code in [KeyCode::PageUp, KeyCode::PageDown] {
-            press(&mut app, KeyEvent::new(code, KeyModifiers::SHIFT));
-        }
-        assert!(sent(&app).is_empty());
+        press(&mut app, shift(KeyCode::PageUp));
+        press(&mut app, shift(KeyCode::PageDown));
+        assert_eq!(
+            sent(&app),
+            [
+                PaneCommand::Page { up: true },
+                PaneCommand::Page { up: false }
+            ]
+        );
         assert_eq!(keys(&app), Side::Pane);
         assert_eq!(app.selected_index(), selected);
+    }
+
+    /// While the pane opens, the scroll keys are dropped.
+    #[test]
+    fn the_scroll_keys_are_dropped_while_opening() {
+        let mut app = app();
+        opening(&mut app);
+        press(&mut app, shift(KeyCode::PageUp));
+        press(&mut app, shift(KeyCode::PageDown));
+        assert!(sent(&app).is_empty());
     }
 
     /// A press no terminal sends bytes for is not sent.
@@ -898,16 +1032,108 @@ mod tests {
         assert_eq!(app.selected_index(), 1);
     }
 
-    /// The wheel over the pane does not move the board's cursor.
+    /// A screen of 86 columns by `rows`, blank.
+    fn screen_of(rows: u16) -> PaneScreen {
+        PaneScreen {
+            cols: 86,
+            rows,
+            cells: vec![PaneCell::default(); 86 * usize::from(rows)],
+            ..PaneScreen::default()
+        }
+    }
+
+    /// The pane open on a screen of 86 by `rows`, the board with the keys.
+    fn shown(app: &mut App, rows: u16) {
+        opened(app);
+        app.pane_event(PaneEvent::Screen(screen_of(rows)), Instant::now());
+        press(app, leave());
+        assert_eq!(keys(app), Side::Board);
+    }
+
+    fn wheel(up: bool, col: u16, row: u16) -> PaneCommand {
+        PaneCommand::Wheel { up, col, row }
+    }
+
+    /// The wheel over the pane scrolls it, and the board stays where it was.
     #[test]
-    fn the_wheel_over_the_pane_does_not_scroll_the_board() {
+    fn the_wheel_over_the_pane_scrolls_it_not_the_board() {
         let mut app = app();
-        opened(&mut app);
-        press(&mut app, leave());
-        app.wheel(150, 20, 1);
+        shown(&mut app, 38);
+        let inner = app.frame.pane_inner;
+        app.wheel(150, 20, -1);
+        assert_eq!(sent(&app), [wheel(true, 150 - inner.x, 20 - inner.y)]);
         assert_eq!(app.selected_index(), 0);
+        assert_eq!(keys(&app), Side::Board);
         app.wheel(30, 4, 1);
         assert_eq!(app.selected_index(), 1);
+    }
+
+    /// A screen taller than the pane is placed as it is painted, by its bottom rows.
+    #[test]
+    fn the_wheel_is_placed_on_the_screen_as_it_is_painted() {
+        let mut app = app();
+        shown(&mut app, 48);
+        let inner = app.frame.pane_inner;
+        app.wheel(150, inner.y, 1);
+        assert_eq!(sent(&app), [wheel(false, 150 - inner.x, 10)]);
+    }
+
+    /// The wheel over the title row is placed on the top row.
+    #[test]
+    fn the_wheel_over_the_title_row_is_placed_on_the_top_row() {
+        let mut app = app();
+        shown(&mut app, 48);
+        let area = app.frame.pane_area;
+        app.wheel(area.x, area.y, -1);
+        assert_eq!(sent(&app), [wheel(true, 0, 10)]);
+    }
+
+    /// The wheel over a pane that is opening, or whose connection is gone, does nothing.
+    #[test]
+    fn the_wheel_over_an_opening_or_lost_pane_does_nothing() {
+        let mut opening_app = app();
+        opening(&mut opening_app);
+        opening_app.wheel(150, 20, -1);
+        assert!(sent(&opening_app).is_empty());
+        let mut lost = app();
+        shown(&mut lost, 38);
+        lost.pane_event(PaneEvent::Lost("gone".into()), Instant::now());
+        lost.wheel(150, 20, -1);
+        assert!(sent(&lost).is_empty());
+    }
+
+    /// The wheel over an exited pane still reads back.
+    #[test]
+    fn the_wheel_over_an_exited_pane_still_reads_back() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        app.wheel(150, 20, -1);
+        assert_eq!(sent(&app).len(), 1);
+        assert!(matches!(sent(&app)[0], PaneCommand::Wheel { up: true, .. }));
+    }
+
+    /// The wheel does not give the pane the keys.
+    #[test]
+    fn the_wheel_does_not_move_the_keys() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.wheel(150, 20, 1);
+        assert_eq!(keys(&app), Side::Board);
+        press(&mut app, leave());
+        app.wheel(30, 4, 1);
+        assert_eq!(keys(&app), Side::Pane);
+    }
+
+    /// An overlay over the pane takes the wheel.
+    #[test]
+    fn an_overlay_over_the_pane_takes_the_wheel() {
+        let mut app = app();
+        shown(&mut app, 38);
+        app.open_help();
+        app.wheel(150, 20, 1);
+        assert_eq!(app.view.help_scroll, 1);
+        assert!(sent(&app).is_empty());
     }
 
     /// `g w` on the issue the pane shows asks to close the pane.
@@ -986,6 +1212,70 @@ mod tests {
         app.outbox.agents_changed = false;
         app.pane_event(PaneEvent::Exited, Instant::now());
         assert!(app.outbox.agents_changed);
+    }
+
+    /// The row of the issue in the pane takes the agent's state as soon as the pane hears it.
+    #[test]
+    fn the_row_takes_the_panes_state_at_once() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Blocked)
+        );
+    }
+
+    /// When the agent in the pane exits, its row is marked done at once.
+    #[test]
+    fn when_the_agent_in_the_pane_exits_its_row_is_done_at_once() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Done)
+        );
+        assert!(app.hosted_on("ENG-42").is_some());
+    }
+
+    /// The watcher's next answer is still the word on the row.
+    #[test]
+    fn the_watchers_next_answer_replaces_the_panes_word() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        let mut idle = hosted("ENG-42");
+        idle.status = AgentStatus::Idle;
+        app.set_hosted(vec![idle, hosted("ENG-51")]);
+        assert_eq!(
+            app.agent_for("ENG-42").map(|a| a.status),
+            Some(AgentStatus::Idle)
+        );
+    }
+
+    /// The pane's state does not touch another issue's row.
+    #[test]
+    fn the_panes_state_leaves_other_rows_alone() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert_eq!(
+            app.agent_for("ENG-51").map(|a| a.status),
+            Some(AgentStatus::Working)
+        );
+    }
+
+    /// A pane whose host the watcher has not listed adds no row.
+    #[test]
+    fn the_panes_state_adds_no_host_the_watcher_has_not_listed() {
+        let mut app = app();
+        app.set_hosted(vec![hosted("ENG-51")]);
+        opened(&mut app);
+        app.pane_event(PaneEvent::Status(AgentStatus::Blocked), Instant::now());
+        assert_eq!(app.agent_for("ENG-42"), None);
+        assert_eq!(app.hosted.len(), 1);
     }
 
     /// Keys typed for the agent just after it exits are swallowed, not run
@@ -1555,6 +1845,203 @@ mod tests {
         app.open_help();
         app.paste("x\n".into());
         assert!(app.view.show_help);
+    }
+
+    // The notes into the pane.
+
+    /// With the board focused, Ctrl+S pastes the notes into the agent in the
+    /// pane, unsubmitted, and the pane takes the keys.
+    #[test]
+    fn ctrl_s_with_the_board_focused_pastes_the_notes_into_the_pane() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        let sent = sent(&app);
+        assert!(
+            matches!(sent.as_slice(), [PaneCommand::Prompt(text)] if text.contains("look")),
+            "{sent:?}"
+        );
+        assert_eq!(keys(&app), Side::Pane);
+        assert!(app.notes.is_empty());
+        assert_eq!(app.outbox.clipboard, None);
+    }
+
+    /// The notes are said to be pasted only once the agent's pane says it
+    /// took them whole.
+    #[test]
+    fn the_notes_are_said_to_be_pasted_only_once_the_agent_took_them() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        let pasted = "Notes pasted into ENG-42's agent, not submitted: read them, then Enter";
+        assert_ne!(status(&app), Some(pasted));
+        app.pane_event(PaneEvent::PromptPasted, Instant::now());
+        assert_eq!(status(&app), Some(pasted));
+        assert!(app.notes.is_empty());
+        assert_eq!(app.outbox.clipboard, None);
+    }
+
+    /// Notes pasted into a pane that could not take them come back, and
+    /// their prompt is on the clipboard.
+    #[test]
+    fn notes_a_pane_could_not_take_come_back_and_are_on_the_clipboard() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        let Some(PaneCommand::Prompt(text)) = sent(&app).pop() else {
+            panic!("a prompt");
+        };
+        app.pane_event(PaneEvent::PromptNotPasted(text.clone()), Instant::now());
+        assert_eq!(app.outbox.clipboard, Some(text));
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some(
+                "ENG-42's agent could not take the notes whole, so they are on the clipboard \
+                 instead, and kept as notes"
+            )
+        );
+    }
+
+    /// While notes are on their way to the pane's agent, Ctrl+S sends no
+    /// more, and keeps them.
+    #[test]
+    fn while_notes_are_on_their_way_ctrl_s_sends_no_more() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        app.outbox.pane.clear();
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some("ENG-42's agent is still taking the last notes: send these once it has")
+        );
+    }
+
+    /// Ctrl+S tells why an agent that does not take a paste whole is sent
+    /// no notes, and keeps them.
+    #[test]
+    fn ctrl_s_tells_why_an_agent_that_does_not_take_a_paste_whole_gets_no_notes() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(false)), Instant::now());
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some(
+                "ENG-42's agent does not take a paste whole, so the notes were not sent: \
+                 their lines would be submitted one by one"
+            )
+        );
+        assert_eq!(app.outbox.clipboard, None);
+    }
+
+    /// Ctrl+S while the pane opens keeps the notes, and says why.
+    #[test]
+    fn ctrl_s_while_the_pane_opens_keeps_the_notes() {
+        let mut app = app();
+        opening(&mut app);
+        press(&mut app, leave());
+        assert_eq!(keys(&app), Side::Board);
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some("ENG-42's terminal is still opening: send the notes once it shows")
+        );
+    }
+
+    /// Ctrl+S on a pane open with nothing shown yet keeps the notes, and says
+    /// it is still opening: the agent's modes are not known before a screen.
+    #[test]
+    fn ctrl_s_before_the_first_screen_says_the_pane_is_still_opening() {
+        let mut app = app();
+        opened(&mut app);
+        press(&mut app, leave());
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.notes.len(), 1);
+        assert_eq!(
+            status(&app),
+            Some("ENG-42's terminal is still opening: send the notes once it shows")
+        );
+    }
+
+    /// Ctrl+S with an exited pane copies the notes, as with no pane.
+    #[test]
+    fn ctrl_s_with_an_exited_pane_copies_the_notes() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        guard_passed(&mut app);
+        noted(&mut app);
+        press(&mut app, ctrl('s'));
+        assert!(sent(&app).is_empty());
+        assert!(
+            app.outbox
+                .clipboard
+                .as_deref()
+                .is_some_and(|t| t.contains("look"))
+        );
+        assert!(app.notes.is_empty());
+    }
+
+    /// A prompt handed back goes to the clipboard, with or without a pane,
+    /// even with no notes on their way, and the status says so.
+    #[test]
+    fn notes_the_engine_hands_back_go_to_the_clipboard() {
+        let mut with_pane = app();
+        opened(&mut with_pane);
+        with_pane.pane_event(PaneEvent::PromptNotPasted("x".into()), Instant::now());
+        assert_eq!(with_pane.outbox.clipboard.as_deref(), Some("x"));
+        assert_eq!(
+            status(&with_pane),
+            Some("The agent could not take the notes whole, so they are on the clipboard instead")
+        );
+        let mut no_pane = app();
+        no_pane.pane_event(PaneEvent::PromptNotPasted("y".into()), Instant::now());
+        assert_eq!(no_pane.outbox.clipboard.as_deref(), Some("y"));
+        assert_eq!(
+            status(&no_pane),
+            Some("The agent could not take the notes whole, so they are on the clipboard instead")
+        );
+    }
+
+    /// With the pane focused, Ctrl+S is the agent's, and the notes stay.
+    #[test]
+    fn ctrl_s_with_the_pane_focused_goes_to_the_agent() {
+        let mut app = app();
+        opened(&mut app);
+        app.pane_event(PaneEvent::Screen(pasting(true)), Instant::now());
+        noted(&mut app);
+        assert_eq!(keys(&app), Side::Pane);
+        press(&mut app, ctrl('s'));
+        assert_eq!(sent(&app), [PaneCommand::Key(key_of(ctrl('s')))]);
+        assert_eq!(app.notes.len(), 1);
     }
 
     /// While the pane covers the board, the wheel scrolls no list or detail.
