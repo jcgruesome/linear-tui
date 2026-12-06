@@ -216,6 +216,12 @@ pub enum Refusal {
     /// The agent to dock is in no cmux terminal any more.
     #[error("The agent's terminal is gone: {0}")]
     AgentGone(String),
+    /// With `terminal = "cmux"`, the issue's agent came from the `agents`
+    /// command, which linear-tui does not dock, and no `show` command is set.
+    #[error(
+        "The agent on {0} was listed by your `agents` command, which linear-tui does not dock in cmux: set `show` under `[agent]` to reach it"
+    )]
+    NotACmuxAgent(String),
     /// cmux gave linear-tui's window no ref, so no move can name it.
     #[error("cmux did not say which window linear-tui is in, so nothing is moved")]
     NoWindowRef,

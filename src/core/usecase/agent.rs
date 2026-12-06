@@ -134,8 +134,9 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 /// caller keeps. Otherwise, inside herdr, herdr brings that agent's pane to
 /// the front. Elsewhere the user's own `show` command does it, told the
 /// issue and the agent's pane: it brings the agent beside linear-tui, or
-/// sends back one already there. With none of those for that agent, the
-/// user is told every way.
+/// sends back one already there. With `terminal = "cmux"` and no `show`
+/// command, an agent the `agents` command listed cannot be reached, and the
+/// user is told to set `show` for it.
 pub fn jump(
     agents: &[AgentLink],
     hosted: &[Hosted],
@@ -182,13 +183,14 @@ pub fn jump(
             pane: agent.pane.clone(),
         });
     }
-    match show {
-        Some(command) => Ok(Request::Show(Show {
+    match (show, cmux) {
+        (Some(command), _) => Ok(Request::Show(Show {
             command: command.to_string(),
             identifier: identifier.to_string(),
             pane: agent.pane.clone(),
         })),
-        None => Err(Refusal::NoShowCommand),
+        (None, Some(_)) => Err(Refusal::NotACmuxAgent(identifier.to_string())),
+        (None, None) => Err(Refusal::NoShowCommand),
     }
 }
 
@@ -3022,23 +3024,26 @@ mod tests {
     }
 
     /// With `terminal = "cmux"` and no show command, a command's agent
-    /// cannot be reached, and the user is told every way.
+    /// cannot be reached, and the user is told why in words that fit: not
+    /// to set the terminal they have set.
     #[test]
     fn with_terminal_cmux_and_no_show_command_a_commands_agent_is_refused() {
         let agents = [found_on("ENG-7", "w1:p1", AgentSource::Command)];
-        assert_eq!(
-            jump(
-                &agents,
-                &[],
-                None,
-                true,
-                "ENG-7",
-                false,
-                None,
-                Some(&a_cmux())
-            ),
-            Err(Refusal::NoShowCommand)
-        );
+        let refusal = jump(
+            &agents,
+            &[],
+            None,
+            true,
+            "ENG-7",
+            false,
+            None,
+            Some(&a_cmux()),
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::NotACmuxAgent("ENG-7".into()));
+        let words = refusal.to_string();
+        assert!(!words.contains("terminal = \"cmux\""), "{words}");
+        assert!(words.contains("`show`"), "{words}");
     }
 
     /// A hosted agent still opens its pane with `terminal = "cmux"`.
