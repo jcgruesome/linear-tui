@@ -383,7 +383,6 @@ pub enum PaneCommand {
         row: u16,
     },
     /// The notes' prompt, pasted only as one bracketed paste.
-    #[allow(dead_code, reason = "TEMPORARY: sent from plan task 5")]
     Prompt(String),
     Close,
 }
@@ -416,7 +415,6 @@ pub enum PaneEvent {
     /// An attach refused or failed, or a connection dropped: the reason.
     Lost(String),
     /// The engine could not paste a `Prompt` whole: its text, given back.
-    #[allow(dead_code, reason = "TEMPORARY: told from plan task 5")]
     PromptNotPasted(String),
 }
 

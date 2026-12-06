@@ -634,8 +634,26 @@ impl<'e> Mirror<'e> {
                             other => self.apply_scroll(other)?,
                         }
                     }
-                    // The notes into the pane (plan task 5).
-                    Some(PaneCommand::Prompt(_)) => {}
+                    // Pasted only whole: the app chose to paste from the
+                    // last screen's modes, which the agent may have changed
+                    // since. Given back rather than typed line by line,
+                    // which would submit each line.
+                    Some(PaneCommand::Prompt(text)) => {
+                        let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
+                        if self.exited || !bracketed {
+                            self.engine.tell(PaneEvent::PromptNotPasted(text));
+                            continue;
+                        }
+                        let bytes = encode_paste(text, true)?;
+                        self.back_to_the_bottom(Instant::now())?;
+                        for frame in input_frames(&bytes, INPUT_MAX) {
+                            match self.send(&frame).await {
+                                Sent::Done => {}
+                                Sent::Closed => return Ok(()),
+                                Sent::Failed(error) => return self.end(error),
+                            }
+                        }
+                    }
                 },
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }
@@ -2047,6 +2065,78 @@ mod tests {
         until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
         pane.pane.send(wheel(false));
         until(&mut pane, "the bottom", |events, _| back(events) == Some(0)).await;
+    }
+
+    // The notes' prompt, in the engine.
+
+    /// A prompt is pasted whole, between the markers, and not submitted.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_is_pasted_whole_and_not_submitted() {
+        let host = start("psb-n", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        until(&mut pane, "the wrapped prompt", |_, text| {
+            text.contains("^[[200~a") && text.contains("b^[[201~")
+        })
+        .await;
+    }
+
+    /// A prompt for an agent that does not take a paste whole comes back,
+    /// and nothing is typed to it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_for_an_agent_that_stopped_taking_a_paste_whole_comes_back() {
+        let host = start("psb-o", "printf 'ready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        let inputs = host.inputs();
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a\nb".into()))
+        })
+        .await;
+        // A key after it puts the two in order at the host.
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert_eq!(host.inputs(), inputs + 1);
+    }
+
+    /// A prompt after the exit comes back, and the pane stays.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_after_the_exit_comes_back() {
+        let host = start("psb-p", "printf '\\033[?2004hbye'");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, _| {
+            events.contains(&PaneEvent::Exited)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a".into()))
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// A prompt pasted into the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_returns_the_view_to_the_bottom() {
+        let (_host, mut pane) =
+            printed_200("psb-q", "seq 1 200; printf '\\033[?2004h'; cat -v").await;
+        until(&mut pane, "bracketed paste", |events, _| {
+            newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Prompt("z".into()));
+        until(&mut pane, "the prompt at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains("^[[200~z")
+        })
+        .await;
     }
 
     /// An engine that stopped, as a panic would stop it, is told as lost once.

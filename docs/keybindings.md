@@ -100,15 +100,15 @@ on your clipboard, see [troubleshooting.md](troubleshooting.md#copying-does-noth
 ## Notes for your agent
 
 Linear has no agent beside it, so these are linear-tui's own. Jot remarks while
-you read, then send them all as one prompt: inside [herdr](herdr.md) to the
-agent in the same workspace, anywhere else to the clipboard. See
-[agents.md](agents.md).
+you read, then send them all as one prompt: to the agent in a pane open beside
+the board, else inside [herdr](herdr.md) to the agent in the same workspace,
+anywhere else to the clipboard. See [agents.md](agents.md).
 
 | Key | Action |
 | --- | --- |
 | `n` | Note on the issue under the cursor (`Ctrl+Enter` to add) |
 | `Shift+N` | Note on the whole view |
-| `Ctrl+S` | Send the notes to your agent |
+| `Ctrl+S` | Send the notes to your agent. With an agent's pane open and the board focused, the notes are pasted into that agent, not submitted, and the pane takes the keys: read them, then Enter. An agent that does not take a paste whole (bracketed paste) is not sent them, since each line would be submitted on its own; they are kept. While the pane opens they wait; once its agent has exited they go where they go with no pane. With the pane focused, `Ctrl+S` is the agent's |
 | `g` `w` | Go to the agent working on the issue. On an issue with an agent linear-tui hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#7-agents-beside-linear-tui-outside-herdr)) |
 | `g` `h` | Hand the issue off to a coding agent, with the command set as `handoff` ([agents.md](agents.md#6-you-hand-an-issue-to-an-agent)) |
 

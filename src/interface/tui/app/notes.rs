@@ -2,9 +2,9 @@
 //! about, and where the prompt goes. The rules are `usecase::notes`.
 
 use super::*;
-use crate::core::entity::Handoff;
-use crate::core::entity::Subject;
-use crate::core::usecase::notes::{self, Delivery};
+use crate::core::entity::{Handoff, PaneCommand, Subject};
+use crate::core::usecase::Refusal;
+use crate::core::usecase::notes::{self, Delivery, PaneState, PaneTarget};
 
 impl App {
     /// `n`: a note on the issue under the cursor — or on the view, where
@@ -49,21 +49,47 @@ impl App {
 
     /// `Ctrl+S`: send the notes as one prompt. Not from the control channel
     /// while an agent's pane is open, as they would reach its terminal.
+    ///
+    /// Into the pane, the prompt is pasted and the pane takes the keys: what
+    /// the person does next is read it and press Enter, which must reach the
+    /// agent.
     pub fn send_notes(&mut self) {
         if self.pane.is_some() && self.refuse_control() {
             return;
         }
         let view = self.view_label();
-        match notes::send(&mut self.notes, view, self.herdr) {
+        let pane = self.pane.as_ref().map(|pane| PaneTarget {
+            identifier: pane.identifier.clone(),
+            state: match pane.phase {
+                PanePhase::Opening => PaneState::Opening,
+                PanePhase::Open => PaneState::Open {
+                    bracketed_paste: pane.screen.modes.bracketed_paste,
+                },
+                PanePhase::Exited | PanePhase::Lost(_) => PaneState::Ended,
+            },
+        });
+        match notes::send(&mut self.notes, view, self.herdr, pane.as_ref()) {
             Ok(Delivery::Herdr(request)) => self.request(request),
             Ok(Delivery::Clipboard(text)) => {
                 self.outbox.clipboard = Some(text);
                 self.set_status("Notes copied — paste them into your agent");
             }
+            Ok(Delivery::Pane(text)) => {
+                // The keys first: taking them takes the agent's size back,
+                // before the prompt is drawn at it.
+                self.give_pane_the_keys();
+                self.outbox.pane.push(PaneCommand::Prompt(text));
+                let identifier = pane.map(|pane| pane.identifier).unwrap_or_default();
+                self.set_status(format!(
+                    "Notes pasted into {identifier}'s agent, not submitted: read them, then Enter"
+                ));
+            }
             // Say how to write one, in the keys of this terminal.
-            Err(refusal) => self.set_status(format!(
-                "{refusal} — n notes the issue under the cursor, N the whole view"
+            Err(Refusal::NoNotes) => self.set_status(format!(
+                "{} — n notes the issue under the cursor, N the whole view",
+                Refusal::NoNotes
             )),
+            Err(refusal) => self.set_status(refusal.to_string()),
         }
     }
 
