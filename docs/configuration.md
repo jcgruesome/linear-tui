@@ -316,6 +316,12 @@ for a folder with no entry. So from `~/dev/app/docs/x`, with entries for
 `~/dev/app` (a team) and `~/dev/app/docs` (no team), `~/dev/app/docs` applies
 and there is no team; give `~/dev/app/docs` its own `team` to keep one.
 
+A git worktree kept outside the main checkout (`~/dev/app-feature`, made with
+`git worktree add ../app-feature`) belongs to the main checkout's repository,
+so its folders are not inside that repository's root. There, only two entries
+are looked at: the folder's own, then the main checkout's (`~/dev/app`). An
+entry for the worktree's top folder does not apply in its subfolders.
+
 | Key | |
 | --- | --- |
 | `team` | Always open on this team, by name or key. |

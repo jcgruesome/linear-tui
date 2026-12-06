@@ -209,8 +209,10 @@ pub struct DirectoryEntry<'a> {
 /// the default as for a folder with no entry. So from `~/dev/app/docs/x`,
 /// with entries for `~/dev/app` (a team) and `~/dev/app/docs` (no team),
 /// `~/dev/app/docs` applies and there is no team. A folder outside the
-/// repository it is said to belong to looks
-/// at its own entry, then the repository's. With no entry that applies, the
+/// repository it is said to belong to (a subfolder of a git worktree kept
+/// outside the main checkout) looks at its own entry, then the
+/// repository's: an entry for the worktree's top folder does not apply in
+/// its subfolders. With no entry that applies, the
 /// answer is none, and a setting changed there is filed under a new entry
 /// for the repository's root. The Settings screen, `linear-tui config`, and
 /// the directory's commands all resolve a folder this way, so a subfolder
