@@ -869,11 +869,9 @@ impl Host {
                 // Once the agent died on the hang-up, the stop ends when
                 // its group is empty or at the kill, whichever comes first.
                 let exited = self.exit.exited_at.is_some();
-                if exited && !self.group_may_have_members()? {
-                    // A member forked while the group was looked over could
-                    // be missed (see `others_in_group`). The leader is still
-                    // unreaped, so the group is still the agent's own.
-                    self.signal(Signal::KILL)?;
+                if exited
+                    && stop_is_over(self.group_may_have_members(), || self.signal(Signal::KILL))?
+                {
                     return Ok(Flow::End);
                 }
                 if now >= kill_at {
@@ -1032,6 +1030,25 @@ impl Host {
             cols: self.cols,
             rows: self.rows,
         }
+    }
+}
+
+/// Whether a stop whose agent died on the hang-up is over, given whether
+/// its group may still have members (`checked`). An empty group is killed
+/// all the same, for a member forked while it was looked over (see
+/// `others_in_group`), and so is a group that could not be looked over,
+/// before the error ends the host: nothing it started outlives the stop.
+/// The leader is still unreaped, so the group is still the agent's own.
+fn stop_is_over(checked: Result<bool>, kill: impl FnOnce() -> Result<()>) -> Result<bool> {
+    match checked {
+        Ok(true) => Ok(false),
+        Ok(false) => kill().map(|()| true),
+        Err(error) => match kill() {
+            Ok(()) => Err(error.context("so the agent's group was killed")),
+            Err(killing) => {
+                Err(error.context(format!("and killing the agent's group failed: {killing:#}")))
+            }
+        },
     }
 }
 

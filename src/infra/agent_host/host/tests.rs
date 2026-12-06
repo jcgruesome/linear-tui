@@ -582,6 +582,49 @@ fn a_process_named_in_bytes_that_are_not_utf8_is_read() {
     assert!(others_in_group(&proc, group).unwrap());
 }
 
+/// A process whose `stat` may not be read (another user's, with `/proc`
+/// mounted `hidepid`) is skipped: the host could not signal it anyway.
+#[test]
+fn a_process_whose_stat_may_not_be_read_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let proc = scratch("proc-hidden");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    // Of another group, so that it reads the same where it can be read
+    // after all (a test run as root).
+    fake_stat(&proc, 702, 'S', 900);
+    let stat = proc.join("702/stat");
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let looked = others_in_group(&proc, group);
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!looked.unwrap());
+}
+
+/// A stop whose group is empty kills it all the same and is over; one
+/// whose group still has members waits; and one whose group could not be
+/// looked over kills it before it gives up with the error.
+#[test]
+fn a_stop_kills_the_group_before_it_ends_however_it_ends() {
+    use std::cell::Cell;
+    let kills = Cell::new(0);
+    let kill = || {
+        kills.set(kills.get() + 1);
+        Ok(())
+    };
+    assert!(!stop_is_over(Ok(true), kill).unwrap());
+    assert_eq!(kills.get(), 0);
+    assert!(stop_is_over(Ok(false), kill).unwrap());
+    assert_eq!(kills.get(), 1);
+    let error = stop_is_over(Err(anyhow!("no /proc")), kill).unwrap_err();
+    assert_eq!(kills.get(), 2);
+    assert!(format!("{error:#}").contains("no /proc"), "{error:#}");
+    let error = stop_is_over(Err(anyhow!("no /proc")), || Err(anyhow!("EPERM"))).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("no /proc") && error.contains("EPERM"),
+        "{error}"
+    );
+}
+
 /// A `stat` that does not read as one is an error, not an empty group.
 #[test]
 fn an_unreadable_stat_is_an_error() {

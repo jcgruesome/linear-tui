@@ -176,6 +176,9 @@ pub(super) fn others_in_group(proc: &Path, group: Pid) -> std::io::Result<bool> 
             {
                 continue;
             }
+            // Another user's, with `/proc` mounted `hidepid`: the host could
+            // not signal it anyway, so it is nothing a stop waits for.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(error),
         };
         let (state, member_of) = state_and_group(&stat).ok_or_else(|| {
