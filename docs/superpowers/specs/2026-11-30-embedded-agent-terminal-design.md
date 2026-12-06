@@ -181,13 +181,18 @@ hand-off that cannot start an agent changes nothing in Linear.
   seconds to send its whole hello, and an asker, once answered, 5 seconds
   to send its stop or leave; past that the host drops it. An attached
   client may stay idle for as long as it likes.
-- **Input waiting for the agent is bounded.** At most 1 MiB of input
-  waits in the host for the agent to read it. A client whose input would
-  go beyond that is held back: the host reads nothing more from it until
-  the agent has read enough, so it waits on its socket, and no input is
-  dropped. The host's own answers to the agent's terminal queries are
-  dropped past the bound, with a warning in the log: an agent that has
-  left 1 MiB of input unread would not read them either.
+- **Input waiting for the agent is bounded.** A client's input comes in
+  frames of up to 16 MiB, each read whole before anything is done with
+  it. One frame at a time is on its way to the agent; a connection whose
+  next frame finds one on its way holds that frame and reads nothing more
+  until its turn, so its client waits on its socket and no input is
+  dropped. So the host holds at most the frame on its way plus one frame
+  per attached connection, and each frame reaches the agent whole, never
+  mixed with another's. The host's own answers to the agent's terminal
+  queries have a budget of their own, 64 KiB, and queue behind the frame
+  on its way; past the budget they are dropped, with a warning in the
+  log: an agent that has left that much unread would not read them
+  either.
 - **Exit.** When the agent exits the host keeps the last screen for 10
   minutes, then removes its socket and lock and exits. (My call.) An
   exited agent does not count as working on the issue: it does not stop

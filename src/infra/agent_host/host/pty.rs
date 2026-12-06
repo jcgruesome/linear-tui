@@ -51,7 +51,10 @@ pub(super) struct Pty {
 /// and the host's own terminal. A client's frame waits for its turn, which
 /// comes once the frame before it has been written whole: so one frame at
 /// a time is on its way to the agent, and each reaches it whole, never
-/// mixed with another's. The terminal's answers to the agent's queries
+/// mixed with another's. A connection reads a frame whole (up to
+/// `MAX_FRAME`, 16 MiB) before it waits, so the host holds at most the
+/// frame on its way plus one frame per connection waiting for its turn,
+/// plus the answers. The terminal's answers to the agent's queries
 /// have a budget of their own, so a large paste a reading agent works
 /// through never crowds them out; they queue behind the frame on its way.
 #[derive(Clone)]
