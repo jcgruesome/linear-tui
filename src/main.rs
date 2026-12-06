@@ -597,14 +597,11 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
     // a terminal on stdin, which is where crossterm reads keys from too.
     #[cfg(all(unix, feature = "agent-terminal"))]
     if io::IsTerminal::is_terminal(&io::stdin()) {
-        runtime.set_outer_colours(
-            infra::terminal::ask_outer_colours(
-                io::stdin(),
-                &mut io::stdout(),
-                Duration::from_secs(1),
-            )
-            .context("asking the terminal for its colours")?,
-        );
+        runtime.set_outer_colours(infra::terminal::ask_outer_colours(
+            io::stdin(),
+            &mut io::stdout(),
+            Duration::from_secs(1),
+        ));
     }
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.hide_cursor()?;
