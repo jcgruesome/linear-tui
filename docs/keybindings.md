@@ -204,7 +204,9 @@ field, line breaks inside the text become one space; in a multi-line field they
 stay line breaks. Tabs and other control characters are dropped. In the
 palette or a picker, a paste goes into the filter and never picks. With an
 error or the help in front, a paste does nothing, and they stay open. While an
-agent's pane has the keys, a paste goes to the agent instead.
+agent's pane has the keys, a paste goes to the agent instead. A paste also
+ends a key sequence begun before it (such as `g`), so the key typed next starts
+afresh.
 
 ## Differences from Linear
 

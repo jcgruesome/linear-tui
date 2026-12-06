@@ -392,8 +392,11 @@ impl App {
     ///   nothing, as the board never runs a paste as bindings.
     ///
     /// Everywhere a tab and every other control character are dropped, so
-    /// a paste never moves the focus between the fields of a form.
+    /// a paste never moves the focus between the fields of a form. A chord
+    /// begun on the board (`g`) ends with any paste, wherever it goes: the
+    /// key typed after it starts afresh.
     pub fn paste(&mut self, text: String) {
+        self.end_chord();
         let guarded = self.pane_guard.is_some_and(|until| Instant::now() < until);
         if guarded {
             return;
@@ -1216,6 +1219,19 @@ mod tests {
             app.view.status_message.as_deref(),
             Some("ENG-42's agent is gone: g w closes its pane")
         );
+    }
+
+    /// A paste ends a chord begun on the board: the key typed after it
+    /// starts afresh, so `g`, a paste, then `w` opens no pane.
+    #[test]
+    fn a_paste_ends_a_pending_chord() {
+        let mut app = app();
+        press(&mut app, plain('g'));
+        assert!(app.view.pending_chord.is_some());
+        app.paste("x".into());
+        assert_eq!(app.view.pending_chord, None);
+        press(&mut app, plain('w'));
+        assert!(app.outbox.requests.is_empty());
     }
 
     /// A paste while the pane has the keys goes to the agent whole, as one
