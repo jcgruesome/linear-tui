@@ -592,6 +592,13 @@ fn draw_whole_frames(
 /// The TUI in this terminal, until the user quits.
 async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Result<()> {
     let guard = TerminalGuard::enter()?;
+    // Asked once, in raw mode and before anything reads the terminal's input:
+    // an agent's pane answers the agent's colour queries with them.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    runtime.set_outer_colours(
+        infra::terminal::ask_outer_colours(Duration::from_secs(1))
+            .context("asking the terminal for its colours")?,
+    );
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.hide_cursor()?;
 

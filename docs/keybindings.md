@@ -168,6 +168,13 @@ every key goes to the agent.
   you act on this pane: a key or a paste sent to it, or the pane taking the
   keys, gives the agent this pane's size again first. Neither linear-tui
   resizes the agent back on its own, so the two never take turns.
+- An agent that asks for the terminal's colours (OSC 10 and 11, as agents do to
+  tell a light theme from a dark one) hears your terminal's foreground and
+  background, which linear-tui asks your terminal for once at launch. A
+  terminal that does not answer within a second leaves the agent hearing light
+  text on a dark ground. Palette queries (OSC 4) are answered with the
+  emulator's standard palette, not yours: linear-tui does not pass the palette
+  to the agent's host.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
   sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
   also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a
