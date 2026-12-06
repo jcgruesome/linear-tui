@@ -1683,6 +1683,74 @@ mod tests {
             assert!(!runtime.app.control_refused);
         }
 
+        /// With a pane open, a command the runtime turns down before it acts
+        /// (a palette title that is not there, an issue key that is not one)
+        /// and a quit each leave the keyboard with the hands, no refusal over,
+        /// and the pane as it was.
+        #[tokio::test]
+        async fn the_hands_are_the_keyboards_again_after_quit_and_turned_down_commands() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            opened(&mut runtime, &mut terminal);
+            board_takes_the_keys(&mut runtime);
+            let unknown = Command::Run {
+                title: "No such command".into(),
+            };
+            let bad = Command::Open {
+                issue: "not a key".into(),
+            };
+            for command in [unknown, bad] {
+                let reply = asked(&mut runtime, &tx, &mut terminal, command.clone());
+                assert!(reply.error.is_some(), "{command:?}: {reply:?}");
+                assert!(!refused(&reply), "{command:?}: {reply:?}");
+                assert_eq!(runtime.app.hands, Hands::Keyboard, "{command:?}");
+                assert!(!runtime.app.control_refused, "{command:?}");
+                assert_eq!(keys(&runtime), Side::Board, "{command:?}");
+                assert!(runtime.app.outbox.pane.is_empty(), "{command:?}");
+                assert!(runtime.app.outbox.requests.is_empty(), "{command:?}");
+            }
+            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Quit);
+            assert_eq!(reply.error, None, "{reply:?}");
+            assert!(runtime.app.should_quit);
+            assert_eq!(runtime.app.hands, Hands::Keyboard);
+            assert!(!runtime.app.control_refused);
+            assert_eq!(keys(&runtime), Side::Board);
+            assert!(runtime.app.outbox.pane.is_empty());
+        }
+
+        /// While the pane covers the board, as on a terminal under 120
+        /// columns, the screen an agent reads is the one line in the pane's
+        /// place, and nothing the agent drew.
+        #[tokio::test]
+        async fn a_pane_that_covers_the_board_is_hidden_from_the_screen() {
+            let (mut runtime, tx, _) = controlled();
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            runtime.draw(&mut terminal).unwrap();
+            opened(&mut runtime, &mut terminal);
+            assert!(runtime.app.pane_covers_board());
+            assert!(
+                text_of(terminal.backend().buffer(), None)
+                    .join("\n")
+                    .contains("secret")
+            );
+            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Screen);
+            let lines = lines(&reply);
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| !l.contains("secret") && !l.contains("Claude Code")),
+                "{lines:#?}"
+            );
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|l| l.contains("ENG-42: an agent's terminal"))
+                    .count(),
+                1,
+                "{lines:#?}"
+            );
+            assert_eq!(reply.screen.as_ref().unwrap()["pane"], "ENG-42");
+        }
+
         /// The screen an agent reads names the issue in the pane's place and
         /// shows nothing the agent drew, not even its title; the board is
         /// read as ever.
@@ -1882,6 +1950,13 @@ mod tests {
             PaneHasKeys,
             /// Opening, with the keys.
             Opening,
+            /// Open beside the board showing an issue's detail, which has the
+            /// keys.
+            DetailBeside,
+            /// Open, with the keys, under the help.
+            HelpOverPane,
+            /// Open, with the keys, under a picker.
+            PickerOverPane,
         }
 
         /// An app with ENG-42 hosted and its pane in `state`, nothing
@@ -1905,10 +1980,22 @@ mod tests {
             if !matches!(state, State::Opening) {
                 app.pane_event(PaneEvent::Opened { cols: 86, rows: 38 }, Instant::now());
             }
-            if matches!(state, State::BoardBeside) {
+            if matches!(state, State::BoardBeside | State::DetailBeside) {
                 let leave = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
                 event::handle(&mut app, Event::Key(leave));
                 assert_eq!(app.pane.as_ref().unwrap().keys, Side::Board);
+            }
+            match state {
+                State::DetailBeside => {
+                    app.open_issue_detail();
+                    assert_eq!(
+                        crate::interface::tui::keys::context(&app),
+                        crate::interface::tui::keys::Ctx::IssueDetail
+                    );
+                }
+                State::HelpOverPane => app.open_help(),
+                State::PickerOverPane => app.open_group_by(),
+                State::BoardBeside | State::PaneHasKeys | State::Opening => {}
             }
             app.outbox.pane.clear();
             app.outbox.requests.clear();
@@ -1990,7 +2077,14 @@ mod tests {
             let mut runtime = runtime_on(app_with_issues());
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
-            for state in [State::BoardBeside, State::PaneHasKeys, State::Opening] {
+            for state in [
+                State::BoardBeside,
+                State::PaneHasKeys,
+                State::Opening,
+                State::DetailBeside,
+                State::HelpOverPane,
+                State::PickerOverPane,
+            ] {
                 let titles = offered_titles(state);
                 let commands = titles
                     .iter()
