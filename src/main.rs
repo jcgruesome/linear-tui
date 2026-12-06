@@ -461,6 +461,10 @@ struct TerminalGuard<M: Modes = Crossterm> {
     /// The modes this terminal takes, in the order they are turned on: the
     /// kitty keyboard protocol only where the terminal has it.
     taken: Vec<TerminalMode>,
+    /// Those on now, in the order they were turned on: all of `taken` but
+    /// after a suspend, or a resume that failed partway. Only these are
+    /// ever turned off.
+    on: std::cell::RefCell<Vec<TerminalMode>>,
 }
 
 impl TerminalGuard {
@@ -487,7 +491,8 @@ impl<M: Modes> TerminalGuard<M> {
         if modes.supports_enhanced_keys() {
             turn_on(&modes, &mut taken, TerminalMode::EnhancedKeys)?;
         }
-        Ok(Self { modes, taken })
+        let on = std::cell::RefCell::new(taken.clone());
+        Ok(Self { modes, taken, on })
     }
 
     /// Hand the terminal back as it was, for a program of the user's, or
@@ -495,16 +500,17 @@ impl<M: Modes> TerminalGuard<M> {
     /// panic). Bracketed paste is turned off with the mouse: a terminal left
     /// in it wraps everything pasted into the shell in its markers.
     fn suspend(&self) {
-        for mode in self.taken.iter().rev() {
+        for mode in self.on.take().iter().rev() {
             self.modes.turn_off(*mode);
         }
     }
 
-    /// Take the terminal again after [`Self::suspend`]. A failure here is
-    /// undone by the drop, which turns every mode off.
+    /// Take the terminal again after [`Self::suspend`]. A failure here
+    /// leaves on what was turned on again, which the drop turns off.
     fn resume(&self) -> Result<()> {
         for mode in &self.taken {
             self.modes.turn_on(*mode)?;
+            self.on.borrow_mut().push(*mode);
         }
         Ok(())
     }
@@ -743,7 +749,7 @@ mod tests {
     /// A terminal that records what was turned on and off, and fails to
     /// turn on `fails` when it is asked to.
     struct Recorded {
-        fails: Option<TerminalMode>,
+        fails: std::cell::Cell<Option<TerminalMode>>,
         enhanced: bool,
         log: std::cell::RefCell<Vec<(bool, TerminalMode)>>,
     }
@@ -751,7 +757,7 @@ mod tests {
     impl Recorded {
         fn new(fails: Option<TerminalMode>, enhanced: bool) -> Self {
             Self {
-                fails,
+                fails: std::cell::Cell::new(fails),
                 enhanced,
                 log: std::cell::RefCell::default(),
             }
@@ -764,7 +770,7 @@ mod tests {
 
     impl Modes for &Recorded {
         fn turn_on(&self, mode: TerminalMode) -> io::Result<()> {
-            if self.fails == Some(mode) {
+            if self.fails.get() == Some(mode) {
                 return Err(io::Error::other("refused"));
             }
             self.log.borrow_mut().push((true, mode));
@@ -799,6 +805,29 @@ mod tests {
             .chain(on.iter().rev().map(|mode| (false, *mode)))
             .collect();
         assert_eq!(terminal.log(), expected);
+    }
+
+    /// A resume that fails partway leaves only what it turned on again to
+    /// be turned off: no mode it did not get back to is turned off twice,
+    /// so no unmatched pop of the keyboard flags reaches the terminal.
+    #[test]
+    fn a_resume_that_fails_partway_turns_off_only_what_it_turned_on() {
+        let terminal = Recorded::new(None, true);
+        let guard = TerminalGuard::enter_with(&terminal).unwrap();
+        guard.suspend();
+        let before = terminal.log().len();
+        terminal.fails.set(Some(TerminalMode::MouseCapture));
+        assert!(guard.resume().is_err());
+        drop(guard);
+        assert_eq!(
+            terminal.log()[before..],
+            [
+                (true, TerminalMode::Raw),
+                (true, TerminalMode::AlternateScreen),
+                (false, TerminalMode::AlternateScreen),
+                (false, TerminalMode::Raw),
+            ]
+        );
     }
 
     /// An enter that fails partway turns off what it had turned on, in the
