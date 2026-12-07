@@ -61,6 +61,19 @@ pub fn open_append(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Open `path` to hold an advisory lock on it, creating it owner-only and
+/// leaving what it holds alone. Opened for reading and writing, not for
+/// appending: Windows' `LockFileEx` refuses a handle without read or write
+/// access ("Access is denied"), and a handle opened to append has neither.
+pub fn open_for_lock(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    restrict(&mut options);
+    let file = options.open(path)?;
+    tighten(&file)?;
+    Ok(file)
+}
+
 fn create_private(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(true);
@@ -137,6 +150,13 @@ mod tests {
         fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
         open_append(&log).unwrap();
         let mode = fs::metadata(&log).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let lock = path.with_file_name("config.toml.lock");
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+        open_for_lock(&lock).unwrap();
+        let mode = fs::metadata(&lock).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 

@@ -56,7 +56,8 @@ wires the two outer layers together, and what every outer layer is handed.
   `cli::Host` they run against, and `linear-tui auth …` in full (signing in
   sets up the infra itself); `src/config.rs` — config file + theme
   (`~/.config/linear-tui/config.toml`), and the writer that changes one key
-  of it at a time, every comment kept (`edit`, `edit_file`);
+  of it at a time, every comment kept (`edit`, `edit_file`), each write
+  taking `while_writing`'s lock so two processes take turns;
   `src/logging.rs`;
   `src/private_file.rs` — files only the user may read
 - `src/core/` — no terminal, no network, no files:

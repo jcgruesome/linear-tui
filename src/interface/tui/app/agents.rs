@@ -109,7 +109,7 @@ impl App {
             &usecase::agent::Chosen {
                 harness: self.harness.as_deref(),
                 command: self.harness_command.as_deref(),
-                profile: self.harness_profile.as_deref(),
+                profile: self.harness_profile.as_ref(),
             },
         );
         let launch = match outcome {
@@ -309,6 +309,35 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("ENG-42: handed off (assigned to me, Todo → In Progress)")
+        );
+    }
+
+    /// The status line names the agent linear-tui started and the profile
+    /// folder it ran under.
+    #[test]
+    fn a_hand_off_names_its_agent_and_profile_folder_in_the_status_line() {
+        let mut app = app_with_todo_issue(true);
+        let launch = crate::core::entity::Launch {
+            agent: Some(crate::core::entity::AgentStart {
+                name: "Claude Code".into(),
+                command: vec!["claude".into()],
+                profile: Some((
+                    "CLAUDE_CONFIG_DIR",
+                    crate::core::entity::ProfileFolder {
+                        path: "/home/me/.claude-acme".into(),
+                        shown: "~/.claude-acme".into(),
+                    },
+                )),
+            }),
+            ..launch()
+        };
+        app.handle_message(Message::HandedOff(Box::new(launch)));
+        assert_eq!(
+            app.view.status_message.as_deref(),
+            Some(
+                "ENG-42: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+                 Todo → In Progress)"
+            )
         );
     }
 

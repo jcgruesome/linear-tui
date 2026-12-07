@@ -821,9 +821,100 @@ fn the_settings_screen_fits_a_narrow_terminal() {
         revision: 1,
     };
     app.next_settings_section(2);
+    // Off the row, the value is cut short with an ellipsis.
+    app.move_setting(2);
     let lines = render(&mut app, 60, 16);
     let text = screen_text(&lines);
     assert!(text.contains("Hand-off command"), "{text}");
     assert!(text.contains('\u{2026}'), "no ellipsis in\n{text}");
     assert!(!text.contains("--flags"), "{text}");
+}
+
+/// The settings screen in Agents, its hand-off command set to `value`, the
+/// cursor on that row.
+fn on_handoff(value: &str) -> App {
+    let mut app = settings_app();
+    app.settings = crate::core::entity::Settings {
+        values: [(
+            crate::core::entity::Key::parse("agent.handoff").unwrap(),
+            crate::core::entity::Value::Text(value.into()),
+        )]
+        .into(),
+        revision: 1,
+    };
+    app.next_settings_section(2);
+    app.move_setting(1);
+    assert_eq!(
+        app.setting_under_cursor().unwrap().key.to_string(),
+        "agent.handoff"
+    );
+    app
+}
+
+/// A value too long for its column is shown in full below the rows while
+/// its row is selected.
+#[test]
+fn a_long_value_shows_in_full_when_its_row_is_selected() {
+    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
+    let mut app = on_handoff(long);
+    let text = screen_text(&render(&mut app, 60, 16));
+    assert!(
+        text.contains('\u{2026}'),
+        "the row is still cut short\n{text}"
+    );
+    let joined: String = text.split_whitespace().collect();
+    let wanted: String = long.split_whitespace().collect();
+    assert!(
+        joined.contains(&wanted),
+        "the value is not shown whole\n{text}"
+    );
+}
+
+/// Editing a value longer than its column scrolls the field, so the end of
+/// the value and the cursor after it stay in view.
+#[test]
+fn editing_a_long_value_keeps_the_cursor_in_view() {
+    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
+    let mut app = on_handoff(long);
+    app.change_setting_under_cursor();
+    let lines = render(&mut app, 60, 16);
+    let row = lines
+        .iter()
+        .find(|line| line.contains("Hand-off command"))
+        .unwrap();
+    assert!(row.contains("--flags"), "the end is out of view: {row:?}");
+    assert!(
+        row.contains('\u{2026}'),
+        "nothing marks the start as cut: {row:?}"
+    );
+
+    // Back at the start, the start shows and the end is cut.
+    app.view.setting.cursor = 0;
+    let lines = render(&mut app, 60, 16);
+    let row = lines
+        .iter()
+        .find(|line| line.contains("Hand-off command"))
+        .unwrap();
+    assert!(row.contains("path/to"), "{row:?}");
+    assert!(!row.contains("--flags"), "{row:?}");
+}
+
+/// A section taller than the screen scrolls to keep the row under the
+/// cursor in view.
+#[test]
+fn a_tall_section_scrolls_to_keep_the_selected_row_in_view() {
+    let mut app = settings_app();
+    app.next_settings_section(2);
+    let rows = app.settings_rows().len();
+    app.move_setting(rows as isize);
+    // A label as wide as half the rows' column may be cut short.
+    let start = |label: &str| label.chars().take(20).collect::<String>();
+    let last = start(app.setting_under_cursor().unwrap().definition.label);
+    let text = screen_text(&render(&mut app, 80, 10));
+    assert!(text.contains(&last), "{last:?} is out of view\n{text}");
+    app.move_setting(-(rows as isize));
+    let first = start(app.setting_under_cursor().unwrap().definition.label);
+    let text = screen_text(&render(&mut app, 80, 10));
+    assert!(text.contains(&first), "{first:?} is out of view\n{text}");
+    assert!(!text.contains(&last), "{last:?} still shows\n{text}");
 }
