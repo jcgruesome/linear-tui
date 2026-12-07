@@ -23,6 +23,7 @@
 //! - `agent::covering_pane_takes_the_keys`, `agent::drive`: need an agent's pane
 //!   open in the TUI, which only a person at the keyboard opens
 //! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
+//! - `agent::dock`: needs cmux on a desktop
 //! - `agent::scroll`: no Linear involved, and a pane of the TUI; the pane's engine and `src/runtime.rs` test it
 //! - `notes::salvage` — needs herdr to refuse a hand-off
 //! - `notes::not_taken`: needs an agent's pane, which the headless TUI does not show

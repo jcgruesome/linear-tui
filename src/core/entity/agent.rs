@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Embedded, IssueId};
+use super::{CmuxLaunch, Embedded, IssueId};
 
 /// Where an agent was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -18,6 +18,42 @@ pub enum AgentSource {
     Command,
     /// A host process of linear-tui's own.
     Host,
+    /// A cmux terminal, listed by linear-tui (`terminal = "cmux"`); which
+    /// process is an agent is [`agent_named`]'s rule.
+    Cmux,
+}
+
+/// The agent a process is, from its arguments as `ps -o args=` prints them,
+/// or `None`. The rule `examples/handoff/cmux-agents.sh` ships, written once.
+///
+/// The arguments are split on spaces, tabs and newlines. `first` is the
+/// first word (with none, the process is no agent); `target` is `first`
+/// after its last `/`, or, when that is `node`, `bun` or `deno`, the second
+/// word after its last `/` (empty when there is none). For each name in
+/// `names`, in order, taken after its last `/` and skipped when empty, the
+/// process is that agent when `first` after its last `/` equals it or
+/// `target` does; the first such name is returned. Nothing else in the
+/// arguments is looked at, since the prompt is there: a wrapper such as
+/// `env claude` and a file named like an agent, as in `vim pi`, are no
+/// agent.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "agents in cmux are listed only on Unix")
+)]
+pub fn agent_named(args: &str, names: &[String]) -> Option<String> {
+    let mut words = args.split([' ', '\t', '\n']).filter(|w| !w.is_empty());
+    let first = words.next()?;
+    let base = |word: &str| -> String { word.rsplit('/').next().unwrap_or("").to_string() };
+    let first_base = base(first);
+    let target = match first_base.as_str() {
+        "node" | "bun" | "deno" => words.next().map(base).unwrap_or_default(),
+        _ => first_base.clone(),
+    };
+    names
+        .iter()
+        .map(|name| base(name))
+        .filter(|name| !name.is_empty())
+        .find(|name| *name == first_base || *name == target)
 }
 
 /// An agent, and the issue it works on.
@@ -39,6 +75,10 @@ pub struct AgentLink {
     /// Where the agent was found.
     #[serde(default)]
     pub source: AgentSource,
+    /// The cmux window its terminal is in, for an agent in cmux whose
+    /// window cmux named; `None` for any other.
+    #[serde(default)]
+    pub window: Option<String>,
 }
 
 /// An agent in a host process of linear-tui's own.
@@ -109,6 +149,7 @@ impl Hosted {
             cwd: Some(self.cwd.clone()),
             issue: Some(self.identifier.clone()),
             source: AgentSource::Host,
+            window: None,
         }
     }
 }
@@ -208,6 +249,8 @@ pub enum Starter {
     /// linear-tui's own terminal: a hosted agent running linear-tui's
     /// launcher, which makes the worktree and becomes the agent.
     Embedded(Box<Embedded>),
+    /// A cmux workspace running linear-tui's launcher (`terminal = "cmux"`).
+    Cmux(Box<CmuxLaunch>),
 }
 
 /// What starting a coding agent on an issue takes: how it starts, and what
@@ -361,6 +404,104 @@ mod tests {
         assert_eq!(host.link().agent, "claude");
         let bare = host_running(&["/x/linear-tui", "agent", "launch", "/s/f.json", "--"]);
         assert_eq!(bare.agent_words().len(), 5);
+    }
+
+    /// The agent commands linear-tui always looks for, as `tests/recipes.rs`
+    /// gives `cmux-agents.sh` them.
+    fn all() -> Vec<String> {
+        "claude codex gemini pi opencode copilot goose qwen droid mytool"
+            .split(' ')
+            .map(String::from)
+            .collect()
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// A process whose program is an agent's is that agent.
+    #[test]
+    fn a_native_agent_is_named() {
+        assert_eq!(
+            agent_named("claude Work on ENG-1", &all()).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            agent_named("mytool --chat x", &all()).as_deref(),
+            Some("mytool")
+        );
+    }
+
+    /// An agent run by node, bun or deno is named by the script they run.
+    #[test]
+    fn an_agent_run_by_node_bun_or_deno_is_named_by_its_script() {
+        assert_eq!(
+            agent_named("node /opt/lib/node_modules/x/bin/gemini -i Work", &all()).as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(
+            agent_named("/usr/bin/bun /x/pi -p y", &all()).as_deref(),
+            Some("pi")
+        );
+        assert_eq!(agent_named("deno run x", &all()), None);
+    }
+
+    /// The prompt is never read: an agent's name in it names nothing.
+    #[test]
+    fn a_prompt_that_names_an_agent_names_nothing() {
+        assert_eq!(agent_named("vim notes.md codex pi claude", &all()), None);
+        assert_eq!(
+            agent_named("claude try codex", &all()).as_deref(),
+            Some("claude")
+        );
+    }
+
+    /// A file named like an agent, or an agent behind a wrapper, is no
+    /// agent.
+    #[test]
+    fn a_file_named_like_an_agent_or_a_wrapper_names_nothing() {
+        for args in [
+            "vim pi",
+            "less claude",
+            "env claude x",
+            "env FOO=1 claude x",
+            "node FOO=1 claude x",
+            "python3 -m pi x",
+            "claudex x",
+        ] {
+            assert_eq!(agent_named(args, &all()), None, "{args}");
+        }
+    }
+
+    /// A name given as a path matches, and is reported, by its base name.
+    #[test]
+    fn a_name_given_as_a_path_matches_by_its_base_name() {
+        let given = names(&["claude", "/opt/bin/mytool"]);
+        assert_eq!(
+            agent_named("/opt/bin/mytool --chat x", &given).as_deref(),
+            Some("mytool")
+        );
+        assert_eq!(agent_named("mytool x", &given).as_deref(), Some("mytool"));
+        assert_eq!(
+            agent_named("/usr/local/bin/codex x", &all()).as_deref(),
+            Some("codex")
+        );
+    }
+
+    /// Odd names are compared as plain text and break nothing.
+    #[test]
+    fn odd_names_break_nothing() {
+        assert_eq!(
+            agent_named("claude x", &names(&["-x", "claude"])).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(agent_named("claude x", &names(&["*"])), None);
+        assert_eq!(agent_named("node *", &all()), None);
+        assert_eq!(
+            agent_named("pi x", &names(&["", "pi"])).as_deref(),
+            Some("pi")
+        );
+        assert_eq!(agent_named("", &all()), None);
     }
 
     /// A hand-off says what it did once herdr took it.

@@ -93,7 +93,7 @@ fn collect(
 fn from_toml(key: &Key, kind: Kind, item: &toml::Value) -> Result<Value> {
     match (kind, item) {
         (
-            Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress,
+            Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress | Kind::Program,
             toml::Value::String(text),
         ) => Ok(Value::Text(text.clone())),
         (Kind::Number { .. }, toml::Value::Integer(number)) => Ok(Value::Number(*number)),
@@ -115,9 +115,10 @@ fn from_toml(key: &Key, kind: Kind, item: &toml::Value) -> Result<Value> {
 /// an array of strings.
 fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
     match (kind, value) {
-        (Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress, Value::Text(text)) => {
-            Ok(text.as_str().into())
-        }
+        (
+            Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress | Kind::Program,
+            Value::Text(text),
+        ) => Ok(text.as_str().into()),
         (Kind::Number { .. }, Value::Number(number)) => Ok((*number).into()),
         (Kind::Switch, Value::Switch(on)) => Ok((*on).into()),
         (Kind::Paths, Value::List(items)) => Ok(toml_edit::Value::Array(
@@ -129,7 +130,7 @@ fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
 
 fn expected(kind: Kind) -> &'static str {
     match kind {
-        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => "a string",
+        Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress | Kind::Program => "a string",
         Kind::Number { .. } => "a whole number",
         Kind::Switch => "true or false",
         Kind::Paths => "a list of paths",
@@ -407,6 +408,7 @@ mod tests {
                 Kind::Switch => Value::Switch(false),
                 Kind::Choice(choices) => Value::Text(choices[1].into()),
                 Kind::KeyPress => Value::Text("ctrl+]".into()),
+                Kind::Program => Value::Text("~/bin/cmux".into()),
             };
             let settings = write(
                 &path,

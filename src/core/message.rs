@@ -106,6 +106,9 @@ pub enum Message {
     /// The show command ran: an agent was brought beside linear-tui, or
     /// sent back.
     AgentShown,
+    /// A dock in cmux was carried out: what linear-tui has docked beside
+    /// itself now (the agent, or nothing once it was sent back).
+    CmuxDocked(Option<crate::core::entity::Docked>),
     /// A setting is written: the settings as config.toml now holds them.
     SettingsChanged(Settings),
     /// The settings as config.toml holds them now, read again on request.
@@ -180,6 +183,7 @@ pub fn failure(request: &Request) -> &'static str {
         Request::Agent(agent::Request::StopHost { .. }) => "Failed to stop the agent",
         Request::Agent(agent::Request::OpenPane { .. }) => "Failed to open the agent's pane",
         Request::Agent(agent::Request::ClosePane) => "Failed to close the agent's pane",
+        Request::Agent(agent::Request::Dock(_)) => "Failed to dock the agent",
         Request::Settings(settings::Request::Read) => "Failed to read the settings",
         Request::Settings(settings::Request::Write(_)) => "Failed to save the setting",
     }

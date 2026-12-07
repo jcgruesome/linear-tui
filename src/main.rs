@@ -69,7 +69,13 @@ fn main() -> Result<()> {
     {
         let failure = infra::launch::launcher::launch_from_args(&args[3..]);
         eprintln!("{failure}");
-        std::process::exit(1);
+        // A cmux workspace's launcher keeps its terminal open on a shell.
+        let status = if failure.keep_open {
+            infra::launch::launcher::keep_open(&failure)
+        } else {
+            1
+        };
+        std::process::exit(status);
     }
 
     // The log goes to a file, so a host (whose stdout carries its one ready

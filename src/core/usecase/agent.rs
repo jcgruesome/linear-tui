@@ -3,7 +3,8 @@
 //!
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
-//! opens a hosted agent's pane inside linear-tui, for a person only. [`hand_off`] starts a new agent on an issue, and
+//! opens a hosted agent's pane inside linear-tui, or [`dock`]s a cmux agent
+//! beside it, for a person only. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
 //! [`scroll`] says where a scroll in a hosted agent's pane goes.
@@ -14,12 +15,13 @@
 use std::path::Path;
 
 use super::{Refusal, issue};
+use crate::core::entity::cmux::Place as TreePlace;
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
-    HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, PaneModes,
-    ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind,
-    WorktreePlan, harness, is_branch_name, is_identifier, is_issue_worktree, plain_words, slug,
-    worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Cmux, CmuxLaunch, CmuxStep,
+    CmuxTree, Dock, Docked, Embedded, GitCheck, HandoffSettings, HostStart, Hosted, Inspect, Issue,
+    IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal,
+    WorkflowState, WorktreeKind, WorktreePlan, commands, harness, is_branch_name, is_identifier,
+    is_issue_worktree, is_surface, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
 
@@ -45,6 +47,8 @@ pub enum Request {
     OpenPane { identifier: String },
     /// Close the pane that shows an agent's terminal.
     ClosePane,
+    /// Dock a cmux agent beside linear-tui, or send it back ([`dock`]).
+    Dock(Dock),
 }
 
 /// The hosted agents of one organisation, as [`hosted_rows`] splits them.
@@ -109,6 +113,10 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
         .min_by_key(|a| (!is_running_hosted(a), a.status.rank()))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each says where an agent can be reached"
+)]
 /// **Jump to the agent working on an issue** (`g w`).
 ///
 /// When the pane already shows this issue (`shown`, in any case), `g w`
@@ -122,20 +130,26 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 /// shown: it runs on, and the user is told to stop it and start it again.
 ///
 /// With no hosted agent on the issue, `g w` goes where it went before.
-/// Without herdr and without a `show` command the user is told every way to
-/// reach an agent. When no agent works on the issue, the user is told so.
-/// Inside herdr, herdr brings that agent's pane to the front. Elsewhere the
-/// user's own `show` command does it, told the issue and the agent's pane:
-/// it brings the agent beside linear-tui, or sends back one already there.
+/// Without herdr, a `show` command or `terminal = "cmux"` (`cmux`), the user
+/// is told every way to reach an agent. When no agent works on the issue,
+/// the user is told so. The issue's agent is the one [`agent_for`] shows.
+/// An agent in cmux, with `terminal = "cmux"`, is docked beside linear-tui
+/// ([`dock`]); the dock is asked with what linear-tui docked last, which the
+/// caller keeps. Otherwise, inside herdr, herdr brings that agent's pane to
+/// the front. Elsewhere the user's own `show` command does it, told the
+/// issue and the agent's pane: it brings the agent beside linear-tui, or
+/// sends back one already there. With `terminal = "cmux"` and no `show`
+/// command, an agent the `agents` command listed cannot be reached, and the
+/// user is told to set `show` for it.
 ///
 /// Only a person shows an agent's terminal. Asked through the control
 /// channel (`control`: `linear-tui tui press` or `run`), `g w` is refused
 /// before anything else, whatever it would have done: it opens, closes or
-/// swaps no pane, asks herdr to focus no pane, and runs no `show` command,
-/// since any of these can put an agent's terminal where the person's next
-/// keys land. It is refused even where it would only have said why it
-/// could not: the control channel is told only that a person does this.
-#[expect(clippy::too_many_arguments, reason = "all g w weighs")]
+/// swaps no pane, asks herdr to focus no pane, docks no cmux agent, and
+/// runs no `show` command, since any of these can put an agent's terminal
+/// where the person's next keys land. It is refused even where it would
+/// only have said why it could not: the control channel is told only that
+/// a person does this.
 pub fn jump(
     agents: &[AgentLink],
     hosted: &[Hosted],
@@ -144,6 +158,7 @@ pub fn jump(
     identifier: &str,
     herdr: bool,
     show: Option<&str>,
+    cmux: Option<&Cmux>,
     control: bool,
 ) -> Result<Request, Refusal> {
     if control {
@@ -166,21 +181,147 @@ pub fn jump(
             identifier: host.identifier.clone(),
         });
     }
-    if !herdr && show.is_none() {
+    if !herdr && show.is_none() && cmux.is_none() {
         return Err(Refusal::NoShowCommand);
     }
     let agent =
         agent_for(agents, identifier).ok_or_else(|| Refusal::NoAgentOn(identifier.into()))?;
-    if let (false, Some(command)) = (herdr, show) {
-        return Ok(Request::Show(Show {
+    if let (AgentSource::Cmux, Some(cmux)) = (agent.source, cmux) {
+        return Ok(Request::Dock(Dock {
+            cmux: cmux.clone(),
+            identifier: identifier.to_string(),
+            surface: agent.pane.clone(),
+            window: agent.window.clone(),
+            docked: None,
+        }));
+    }
+    if herdr {
+        return Ok(Request::Focus {
+            pane: agent.pane.clone(),
+        });
+    }
+    match (show, cmux) {
+        (Some(command), _) => Ok(Request::Show(Show {
             command: command.to_string(),
             identifier: identifier.to_string(),
             pane: agent.pane.clone(),
-        }));
+        })),
+        (None, Some(_)) => Err(Refusal::NotACmuxAgent(identifier.to_string())),
+        (None, None) => Err(Refusal::NoShowCommand),
     }
-    Ok(Request::Focus {
-        pane: agent.pane.clone(),
-    })
+}
+
+/// **Dock an agent beside linear-tui in cmux** (`g w`, and a person's
+/// hand-off).
+///
+/// `tree` is cmux's tree as just read, `tty` linear-tui's own terminal, and
+/// `docked` the agent linear-tui itself docked last in this run, if any.
+/// The agent's terminal must be a cmux surface (`surface:7`) and the issue
+/// an identifier, else it is refused. linear-tui's place is the terminal on
+/// its tty: without one, or when cmux gives its pane no reference,
+/// linear-tui is not running in a cmux terminal and nothing moves. A ref
+/// names a workspace, pane or surface within a window (cmux takes
+/// `--window` as their context), so a dock is made within linear-tui's
+/// window alone, every move naming it: when cmux gives that window no ref
+/// nothing moves, and an agent in another window (`agent_window`, as it was
+/// listed) is refused. A dock
+/// of linear-tui's own terminal (an agent sharing its tty, such as one
+/// suspended in the shell linear-tui runs in) is refused. The agent's
+/// workspace is the one its terminal is in now: in none, its terminal is
+/// gone. When that is linear-tui's own workspace, the agent is already
+/// beside it and goes back: it is broken out to a workspace of its own,
+/// which is named after its issue once it shows. Otherwise the agent
+/// linear-tui docked last goes back first, named after its issue, but only
+/// when the tree still shows it in linear-tui's workspace and it is not
+/// this agent nor linear-tui's own terminal; nothing else in linear-tui's
+/// workspace is ever moved (a split the user placed there by hand stays),
+/// and after a restart nothing is sent back until linear-tui docks
+/// something. Then the agent joins linear-tui's pane and is split off to
+/// the right of it with the keys left on linear-tui. The workspace it left
+/// is closed only when a tree read after the move shows it still there and
+/// holding no surface of any kind: a workspace where anything else is (the
+/// user's editor, another agent, a browser) is left as it is, and a tree
+/// that cannot be read then closes nothing. linear-tui never closes a
+/// workspace on an assumption of what cmux would refuse.
+pub fn dock(
+    tree: &CmuxTree,
+    tty: &str,
+    surface: &str,
+    identifier: &str,
+    agent_window: Option<&str>,
+    docked: Option<&Docked>,
+) -> Result<Vec<CmuxStep>, Refusal> {
+    if !is_surface(surface) {
+        return Err(Refusal::NotASurface(surface.to_string()));
+    }
+    if !is_identifier(identifier) {
+        return Err(Refusal::NotAnIdentifier(identifier.to_string()));
+    }
+    let Some(TreePlace {
+        surface: own,
+        pane: Some(pane),
+        workspace: here,
+        window,
+    }) = tree.place_of_tty(tty)
+    else {
+        return Err(Refusal::NotInCmux);
+    };
+    let Some(window) = window else {
+        return Err(Refusal::NoWindowRef);
+    };
+    if agent_window != Some(window) {
+        return Err(Refusal::OtherWindow(surface.to_string()));
+    }
+    if surface == own {
+        return Err(Refusal::OwnTerminal(surface.to_string()));
+    }
+    let agent_workspace = tree
+        .workspace_of(window, surface)
+        .ok_or_else(|| Refusal::AgentGone(surface.to_string()))?;
+    let send_back = |surface: &str, title: &str| {
+        [
+            CmuxStep::BreakPane {
+                surface: surface.to_string(),
+                workspace: here.to_string(),
+                window: window.to_string(),
+            },
+            CmuxStep::RenameWhenMoved {
+                surface: surface.to_string(),
+                from: here.to_string(),
+                title: title.to_string(),
+                window: window.to_string(),
+            },
+        ]
+    };
+    if agent_workspace == here {
+        return Ok(send_back(surface, identifier).to_vec());
+    }
+    let mut steps: Vec<CmuxStep> = docked
+        .filter(|d| {
+            d.surface != surface
+                && d.surface != own
+                && tree.workspace_of(window, &d.surface) == Some(here)
+        })
+        .map(|d| send_back(&d.surface, &d.identifier).to_vec())
+        .unwrap_or_default();
+    steps.extend([
+        CmuxStep::JoinPane {
+            target_pane: pane.to_string(),
+            surface: surface.to_string(),
+            workspace: agent_workspace.to_string(),
+            window: window.to_string(),
+        },
+        CmuxStep::SplitOff {
+            surface: surface.to_string(),
+            workspace: here.to_string(),
+            window: window.to_string(),
+        },
+        CmuxStep::CloseIfEmpty {
+            workspace: agent_workspace.to_string(),
+            window: window.to_string(),
+        },
+    ]);
+    Ok(steps)
 }
 
 /// Whether the agent tracks the mouse in a mode that reports the wheel (not
@@ -439,6 +580,21 @@ pub const WORKTREE_LINE: &str =
 /// none), `setup`, and the organisation on screen, which the hosted agent is
 /// listed under. When a worktree is made, the prompt ends by saying it is
 /// the issue's checkout.
+///
+/// With `terminal = "cmux"`, linear-tui opens a cmux workspace named after
+/// the issue, running its launcher, which makes the checkout as the
+/// embedded terminal's does: every rule of `embedded` above applies, with
+/// these differences. No embedded terminal is needed. The identifier must
+/// read as one (`ENG-42`), since it names the workspace; one that does not
+/// is refused, after the refusal of an agent already on the issue and
+/// before any look. The look asks for the cmux program (`agent.cmux`) too,
+/// and what was found for another cmux program is not trusted: the
+/// hand-off asks to look again. With what was found, after the agent's
+/// program, a cmux program that was not found is refused, naming
+/// `agent.cmux`. The launch names the cmux program and the agent commands
+/// its agents are listed by (every known agent's, and a custom agent's
+/// first word); the checkout is listed under no organisation, as no host
+/// of linear-tui's runs it.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -473,8 +629,34 @@ pub fn hand_off(
                 agent,
             }))
         }
-        Terminal::Embedded => embedded(store, agents, notes, issue_id, settings, panes, looked),
+        Terminal::Embedded => own_launcher(
+            Place::Embedded { panes },
+            store,
+            agents,
+            notes,
+            issue_id,
+            settings,
+            looked,
+        ),
+        Terminal::Cmux => own_launcher(
+            Place::Cmux,
+            store,
+            agents,
+            notes,
+            issue_id,
+            settings,
+            looked,
+        ),
     }
+}
+
+/// Where a hand-off that runs linear-tui's own launcher starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// linear-tui's own terminal; `panes` is whether this build has it.
+    Embedded { panes: bool },
+    /// A cmux workspace.
+    Cmux,
 }
 
 /// The issue to hand off, once the user is known, the issue held, and no
@@ -520,21 +702,26 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     (prompt, about.len())
 }
 
-/// The embedded half of [`hand_off`].
-fn embedded(
+/// The half of [`hand_off`] that runs linear-tui's own launcher, in its own
+/// terminal or in cmux.
+fn own_launcher(
+    place: Place,
     store: &Store,
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
     settings: &HandoffSettings,
-    panes: bool,
     looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
-    if !panes {
+    if place == (Place::Embedded { panes: false }) {
         return Err(Refusal::NoEmbeddedTerminal);
     }
     let issue = issue_to_hand_off(store, agents, issue_id)?;
     let identifier = &issue.identifier;
+    if place == Place::Cmux && !is_identifier(identifier) {
+        return Err(Refusal::NotAnIdentifier(identifier.clone()));
+    }
+    let cmux = (place == Place::Cmux).then(|| settings.cmux.clone());
     let team = identifier
         .rsplit_once('-')
         .map_or(identifier.as_str(), |(key, _)| key);
@@ -577,6 +764,7 @@ fn embedded(
             && c.repository == repository
             && c.branch == branch
             && c.program == program
+            && c.cmux == cmux
     });
     let Some(checkout) = checkout else {
         return Ok(Request::Inspect(Inspect {
@@ -584,6 +772,7 @@ fn embedded(
             repository,
             branch,
             program,
+            cmux,
         }));
     };
     let shown = repository.display().to_string();
@@ -606,6 +795,11 @@ fn embedded(
     }
     if !checkout.program_found {
         return Err(Refusal::NotOnPath(program));
+    }
+    if let Some(cmux) = &cmux
+        && !checkout.cmux_found
+    {
+        return Err(Refusal::CmuxNotFound(cmux.clone()));
     }
     if let Some(found) = checkout
         .worktrees
@@ -659,13 +853,32 @@ fn embedded(
         prompt.push_str("\n\n");
         prompt.push_str(WORKTREE_LINE);
     }
-    Ok(Request::Launch(Launch {
-        starter: Starter::Embedded(Box::new(Embedded {
+    let starter = match cmux {
+        None => Starter::Embedded(Box::new(Embedded {
             repository,
             worktree,
             setup: resolved.setup.clone(),
             organization: store.organization.as_ref().map(|o| o.id.to_string()),
         })),
+        Some(program) => Starter::Cmux(Box::new(CmuxLaunch {
+            cmux: Cmux {
+                program,
+                names: commands(settings.harness_command.as_deref())
+                    .split(' ')
+                    .map(String::from)
+                    .collect(),
+            },
+            checkout: Embedded {
+                repository,
+                worktree,
+                setup: resolved.setup.clone(),
+                organization: None,
+            },
+            opened: None,
+        })),
+    };
+    Ok(Request::Launch(Launch {
+        starter,
         issue_id: issue_id.clone(),
         identifier: identifier.clone(),
         title: issue.title.clone(),
@@ -808,6 +1021,12 @@ pub struct PickedUp {
     /// The identifier of the agent's pane, for an agent started in
     /// linear-tui's own terminal; `None` for the user's hand-off command.
     pub pane: Option<String>,
+    /// The dock that would bring a cmux agent's new workspace beside
+    /// linear-tui, when its terminal was found; `None` for any other.
+    pub dock: Option<Dock>,
+    /// Why a cmux hand-off's new workspace cannot be docked, when it
+    /// cannot; `None` for any other.
+    pub undocked: Option<String>,
 }
 
 impl PickedUp {
@@ -864,7 +1083,12 @@ impl PickedUp {
 ///
 /// An agent started in linear-tui's own terminal has a pane, named by the
 /// issue's identifier, for the caller to open; one the user's command
-/// started has none.
+/// started, or one in a cmux workspace, has none. A cmux workspace whose
+/// terminal was found once it opened (linear-tui runs in cmux) can be
+/// docked beside linear-tui: the caller is given that dock, for the cmux
+/// program, the issue and that terminal. One that cannot be docked says why
+/// (linear-tui is not in a cmux terminal, cmux did not show the workspace,
+/// and so on), for the caller to say. Any other hand-off has neither.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -928,6 +1152,25 @@ pub fn handed_off(
             .and_then(|a| a.profile.as_ref())
             .map(|(_, folder)| folder.shown.clone()),
         pane: matches!(launch.starter, Starter::Embedded(_)).then(|| launch.identifier.clone()),
+        dock: match &launch.starter {
+            Starter::Cmux(cmux) => {
+                cmux.opened
+                    .as_ref()
+                    .and_then(|o| o.as_ref().ok())
+                    .map(|opened| Dock {
+                        cmux: cmux.cmux.clone(),
+                        identifier: launch.identifier.clone(),
+                        surface: opened.surface.clone(),
+                        window: Some(opened.window.clone()),
+                        docked: None,
+                    })
+            }
+            _ => None,
+        },
+        undocked: match &launch.starter {
+            Starter::Cmux(cmux) => cmux.opened.clone().and_then(Result::err),
+            _ => None,
+        },
     })
 }
 
@@ -1048,7 +1291,17 @@ mod tests {
     #[test]
     fn jumping_focuses_that_agents_pane() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None, false),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                true,
+                None,
+                None,
+                false
+            ),
             Ok(Request::Focus {
                 pane: "w2:p1".into()
             })
@@ -1059,7 +1312,7 @@ mod tests {
     #[test]
     fn jumping_to_an_issue_nobody_works_on_says_so() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-7", true, None, false),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, None, false),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -1069,7 +1322,17 @@ mod tests {
     #[test]
     fn jumping_needs_herdr_or_a_show_command() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", false, None, false),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Err(Refusal::NoShowCommand)
         );
     }
@@ -1087,6 +1350,7 @@ mod tests {
                 "ENG-42",
                 false,
                 Some("dock"),
+                None,
                 false
             ),
             Ok(Request::Show(Show {
@@ -1109,6 +1373,7 @@ mod tests {
                 "ENG-42",
                 true,
                 Some("dock"),
+                None,
                 false
             ),
             Ok(Request::Focus { .. })
@@ -1127,6 +1392,7 @@ mod tests {
                 "ENG-7",
                 false,
                 Some("dock"),
+                None,
                 false
             ),
             Err(Refusal::NoAgentOn("ENG-7".into()))
@@ -1144,6 +1410,7 @@ mod tests {
             here_harness: chosen.harness.map(String::from),
             here_profile: chosen.profile.cloned(),
             harness_command: chosen.command.map(String::from),
+            cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: Default::default(),
             general: Default::default(),
@@ -1961,6 +2228,7 @@ mod tests {
             here_harness: None,
             here_profile: None,
             harness_command: None,
+            cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: [("ENG".to_string(), vec![PathBuf::from("/r/acme-app")])]
                 .into_iter()
@@ -1992,6 +2260,8 @@ mod tests {
             }],
             branch_exists: false,
             program_found: true,
+            cmux: None,
+            cmux_found: false,
         }
     }
 
@@ -2067,6 +2337,7 @@ mod tests {
                 repository: PathBuf::from("/r/acme-app"),
                 branch: "me/eng-42-checkout".into(),
                 program: "goose".into(),
+                cmux: None,
             }))
         );
     }
@@ -2578,6 +2849,763 @@ mod tests {
         assert_eq!(picked_up(&mut store, &mut Notes::default()).pane, None);
     }
 
+    // ------------------------------------------------------- dock in cmux
+
+    /// linear-tui on `ttys001` in `pane:1` of `workspace:1`; the agent on
+    /// ENG-7 (`surface:7`) alone in `workspace:3`, and the one on ENG-5
+    /// (`surface:5`) in `workspace:1`, beside linear-tui.
+    fn dock_tree() -> CmuxTree {
+        CmuxTree::parse(&dock_tree_json()).unwrap()
+    }
+
+    /// [`dock_tree`] as cmux prints it.
+    fn dock_tree_json() -> String {
+        r#"{"windows":[{"ref":"window:1","workspaces":[
+                {"ref":"workspace:1","title":"linear","panes":[
+                    {"ref":"pane:1","surfaces":[{"ref":"surface:1","type":"terminal","tty":"ttys001"}]},
+                    {"ref":"pane:2","surfaces":[{"ref":"surface:5","type":"terminal","tty":"ttys005"}]}]},
+                {"ref":"workspace:3","title":"ENG-7","panes":[
+                    {"ref":"pane:3","surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
+            ]}]}"#.to_string()
+    }
+
+    /// The three moves that dock `surface:7` from `workspace:3`.
+    fn docks_7() -> Vec<CmuxStep> {
+        vec![
+            CmuxStep::JoinPane {
+                target_pane: "pane:1".into(),
+                surface: "surface:7".into(),
+                workspace: "workspace:3".into(),
+                window: "window:1".into(),
+            },
+            CmuxStep::SplitOff {
+                surface: "surface:7".into(),
+                workspace: "workspace:1".into(),
+                window: "window:1".into(),
+            },
+            CmuxStep::CloseIfEmpty {
+                workspace: "workspace:3".into(),
+                window: "window:1".into(),
+            },
+        ]
+    }
+
+    /// The two moves that send `surface:5` back, named ENG-5.
+    fn sends_5_back() -> Vec<CmuxStep> {
+        vec![
+            CmuxStep::BreakPane {
+                surface: "surface:5".into(),
+                workspace: "workspace:1".into(),
+                window: "window:1".into(),
+            },
+            CmuxStep::RenameWhenMoved {
+                surface: "surface:5".into(),
+                from: "workspace:1".into(),
+                title: "ENG-5".into(),
+                window: "window:1".into(),
+            },
+        ]
+    }
+
+    /// Docking joins the agent to linear-tui's pane, splits it off to the
+    /// right, and closes the workspace it left.
+    #[test]
+    fn docking_moves_the_agent_beside_linear_tui() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Ok(docks_7())
+        );
+    }
+
+    /// The workspace the agent left is closed only when a fresh tree shows
+    /// it holding nothing: the lone agent's workspace is closed.
+    #[test]
+    fn the_lone_agents_workspace_is_closed() {
+        let after = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:3","panes":[]}]}]}"#,
+        )
+        .unwrap();
+        let steps = dock(
+            &dock_tree(),
+            "ttys001",
+            "surface:7",
+            "ENG-7",
+            Some("window:1"),
+            None,
+        )
+        .unwrap();
+        let Some(CmuxStep::CloseIfEmpty { workspace, window }) = steps.last() else {
+            panic!("{steps:?}");
+        };
+        assert!(after.is_empty_workspace(window, workspace));
+    }
+
+    /// A workspace with any other surface, of any kind, is left as it is.
+    #[test]
+    fn a_workspace_with_any_other_surface_is_left() {
+        let after = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[{"ref":"workspace:3","panes":[
+                {"ref":"pane:4","surfaces":[{"ref":"surface:8","type":"terminal","tty":"ttys008"}]}]}]}]}"#,
+        )
+        .unwrap();
+        assert!(!after.is_empty_workspace("window:1", "workspace:3"));
+        let gone = CmuxTree::parse(r#"{"windows":[]}"#).unwrap();
+        assert!(!gone.is_empty_workspace("window:1", "workspace:3"));
+    }
+
+    /// What linear-tui docked last, `surface:5` on ENG-5.
+    fn docked_5() -> Docked {
+        Docked {
+            surface: "surface:5".into(),
+            identifier: "ENG-5".into(),
+        }
+    }
+
+    /// The agent linear-tui docked last goes back first, named after its
+    /// issue.
+    #[test]
+    fn the_agent_docked_before_is_sent_back_first() {
+        let mut wanted = sends_5_back();
+        wanted.extend(docks_7());
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "/dev/ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&docked_5()),
+            ),
+            Ok(wanted)
+        );
+    }
+
+    /// An agent beside linear-tui that linear-tui did not dock (a split the
+    /// user placed there, or one from before a restart) is never moved.
+    #[test]
+    fn an_agent_linear_tui_did_not_dock_is_never_sent_back() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Ok(docks_7())
+        );
+    }
+
+    /// What linear-tui docked but is now elsewhere, or is the one docking,
+    /// is left alone.
+    #[test]
+    fn an_agent_listed_as_docked_but_now_elsewhere_is_left_alone() {
+        let this = Docked {
+            surface: "surface:7".into(),
+            identifier: "ENG-7".into(),
+        };
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&this)
+            ),
+            Ok(docks_7())
+        );
+        let elsewhere = Docked {
+            surface: "surface:9".into(),
+            identifier: "ENG-9".into(),
+        };
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&elsewhere),
+            ),
+            Ok(docks_7())
+        );
+    }
+
+    /// When cmux names no window for linear-tui, nothing moves: no move
+    /// could say which window its refs are in.
+    #[test]
+    fn without_linear_tuis_window_nothing_docks() {
+        let tree = CmuxTree::parse(
+            &dock_tree_json().replace(r#"{"ref":"window:1","workspaces""#, r#"{"workspaces""#),
+        )
+        .unwrap();
+        assert_eq!(
+            dock(&tree, "ttys001", "surface:7", "ENG-7", None, None),
+            Err(Refusal::NoWindowRef)
+        );
+    }
+
+    /// An agent listed in another window than linear-tui's is refused, and
+    /// so is one whose window cmux did not name.
+    #[test]
+    fn an_agent_in_another_window_is_refused() {
+        for window in [Some("window:2"), None] {
+            assert_eq!(
+                dock(&dock_tree(), "ttys001", "surface:7", "ENG-7", window, None),
+                Err(Refusal::OtherWindow("surface:7".into())),
+                "{window:?}"
+            );
+        }
+    }
+
+    /// Every move names linear-tui's window.
+    #[test]
+    fn every_move_names_linear_tuis_window() {
+        let docked = Docked {
+            surface: "surface:5".into(),
+            identifier: "ENG-5".into(),
+        };
+        let steps = dock(
+            &dock_tree(),
+            "ttys001",
+            "surface:7",
+            "ENG-7",
+            Some("window:1"),
+            Some(&docked),
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 5);
+        for step in steps {
+            let args = step.args(Some("workspace:9"));
+            let at = args.iter().position(|a| a == "--window").expect("a window");
+            assert_eq!(args[at + 1], "window:1", "{args:?}");
+        }
+    }
+
+    /// linear-tui's own terminal is never docked, nor sent back as the one
+    /// docked before.
+    #[test]
+    fn linear_tuis_own_terminal_is_never_docked_or_sent_back() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:1",
+                "ENG-1",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::OwnTerminal("surface:1".into()))
+        );
+        let own = Docked {
+            surface: "surface:1".into(),
+            identifier: "ENG-1".into(),
+        };
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                Some(&own)
+            ),
+            Ok(docks_7())
+        );
+    }
+
+    /// An agent already beside linear-tui is sent back to a workspace named
+    /// after its issue.
+    #[test]
+    fn an_agent_already_beside_linear_tui_is_sent_back() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:5",
+                "ENG-5",
+                Some("window:1"),
+                None
+            ),
+            Ok(sends_5_back())
+        );
+    }
+
+    /// Outside a cmux terminal nothing docks.
+    #[test]
+    fn outside_a_cmux_terminal_nothing_docks() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys009",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::NotInCmux)
+        );
+    }
+
+    /// A pane cmux gives no reference cannot be docked into.
+    #[test]
+    fn a_pane_with_no_ref_cannot_be_docked_into() {
+        let tree = CmuxTree::parse(
+            r#"{"windows":[{"ref":"window:1","workspaces":[
+                {"ref":"workspace:1","panes":[{"surfaces":[{"ref":"surface:1","type":"terminal","tty":"ttys001"}]}]},
+                {"ref":"workspace:3","panes":[{"surfaces":[{"ref":"surface:7","type":"terminal","tty":"ttys007"}]}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            dock(
+                &tree,
+                "ttys001",
+                "surface:7",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::NotInCmux)
+        );
+    }
+
+    /// An agent whose terminal is in no workspace any more is refused.
+    #[test]
+    fn an_agent_whose_terminal_is_gone_is_refused() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:99",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::AgentGone("surface:99".into()))
+        );
+    }
+
+    /// What is not a cmux surface is refused.
+    #[test]
+    fn a_pane_that_is_not_a_surface_is_refused() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "w1:p1",
+                "ENG-7",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::NotASurface("w1:p1".into()))
+        );
+    }
+
+    /// An issue that is not an identifier is refused.
+    #[test]
+    fn an_identifier_that_is_not_one_is_refused() {
+        assert_eq!(
+            dock(
+                &dock_tree(),
+                "ttys001",
+                "surface:7",
+                "ENG-7; x",
+                Some("window:1"),
+                None
+            ),
+            Err(Refusal::NotAnIdentifier("ENG-7; x".into()))
+        );
+    }
+
+    /// The cmux of `terminal = "cmux"`.
+    fn a_cmux() -> Cmux {
+        Cmux {
+            program: "cmux".into(),
+            names: vec!["claude".into()],
+        }
+    }
+
+    /// An agent on `issue` in `pane`, found `source`.
+    fn found_on(issue: &str, pane: &str, source: AgentSource) -> AgentLink {
+        AgentLink {
+            pane: pane.into(),
+            workspace: None,
+            workspace_label: None,
+            agent: "claude".into(),
+            status: AgentStatus::Unknown,
+            cwd: None,
+            issue: Some(issue.into()),
+            source,
+            window: Some("window:1".into()),
+        }
+    }
+
+    /// `g w` on a cmux agent, with `terminal = "cmux"`, docks it.
+    #[test]
+    fn g_w_on_a_cmux_agent_docks_it() {
+        let agents = [found_on("ENG-7", "surface:7", AgentSource::Cmux)];
+        assert_eq!(
+            jump(
+                &agents,
+                &[],
+                None,
+                true,
+                "ENG-7",
+                false,
+                None,
+                Some(&a_cmux()),
+                false
+            ),
+            Ok(Request::Dock(Dock {
+                cmux: a_cmux(),
+                identifier: "ENG-7".into(),
+                surface: "surface:7".into(),
+                window: Some("window:1".into()),
+                docked: None,
+            }))
+        );
+    }
+
+    /// With `terminal = "cmux"`, a command's agent still goes to the show
+    /// command.
+    #[test]
+    fn with_terminal_cmux_a_commands_agent_still_goes_to_the_show_command() {
+        let agents = [found_on("ENG-7", "w1:p1", AgentSource::Command)];
+        assert!(matches!(
+            jump(
+                &agents,
+                &[],
+                None,
+                true,
+                "ENG-7",
+                false,
+                Some("dock"),
+                Some(&a_cmux()),
+                false
+            ),
+            Ok(Request::Show(_))
+        ));
+    }
+
+    /// With `terminal = "cmux"` and no show command, a command's agent
+    /// cannot be reached, and the user is told why in words that fit: not
+    /// to set the terminal they have set.
+    #[test]
+    fn with_terminal_cmux_and_no_show_command_a_commands_agent_is_refused() {
+        let agents = [found_on("ENG-7", "w1:p1", AgentSource::Command)];
+        let refusal = jump(
+            &agents,
+            &[],
+            None,
+            true,
+            "ENG-7",
+            false,
+            None,
+            Some(&a_cmux()),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::NotACmuxAgent("ENG-7".into()));
+        let words = refusal.to_string();
+        assert!(!words.contains("terminal = \"cmux\""), "{words}");
+        assert!(words.contains("`show`"), "{words}");
+    }
+
+    /// A hosted agent still opens its pane with `terminal = "cmux"`.
+    #[test]
+    fn a_hosted_agent_still_opens_its_pane_with_terminal_cmux() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        assert_eq!(
+            jump(
+                &[],
+                &[h],
+                None,
+                true,
+                "ENG-42",
+                false,
+                None,
+                Some(&a_cmux()),
+                false
+            ),
+            Ok(Request::OpenPane {
+                identifier: "ENG-42".into()
+            })
+        );
+    }
+
+    /// Without herdr, a show command or cmux, every way to reach an agent is
+    /// named, cmux last.
+    #[test]
+    fn without_herdr_show_or_cmux_every_way_is_named() {
+        let refusal = jump(
+            &agents(),
+            &[],
+            None,
+            true,
+            "ENG-42",
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::NoShowCommand);
+        assert!(
+            refusal.to_string().ends_with(", or terminal = \"cmux\""),
+            "{refusal}"
+        );
+    }
+
+    // ------------------------------------------------- hand off, in cmux
+
+    /// Settings for a cmux hand-off: as [`settings`] (Goose, the team ENG in
+    /// `/r/acme-app`), with `terminal = "cmux"` and the cmux program `cmux`.
+    fn cmux_settings(worktree: WorktreeKind) -> HandoffSettings {
+        HandoffSettings {
+            terminal: Terminal::Cmux,
+            ..settings(worktree)
+        }
+    }
+
+    /// What looking for a cmux hand-off found: [`checkout`], with the cmux
+    /// program `cmux` found.
+    fn cmux_checkout() -> Checkout {
+        Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..checkout()
+        }
+    }
+
+    /// A cmux hand-off of ENG-42, from a build with no embedded terminal.
+    fn cmux_with(
+        settings: &HandoffSettings,
+        looked: Option<&Checkout>,
+    ) -> Result<Request, Refusal> {
+        hand_off(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            settings,
+            false,
+            looked,
+        )
+    }
+
+    /// A cmux hand-off first asks to look at the repository, and for the
+    /// cmux program too.
+    #[test]
+    fn a_cmux_hand_off_first_asks_to_look_for_cmux_too() {
+        assert_eq!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), None),
+            Ok(Request::Inspect(Inspect {
+                issue_id: eng_42(),
+                repository: PathBuf::from("/r/acme-app"),
+                branch: "me/eng-42-checkout".into(),
+                program: "goose".into(),
+                cmux: Some("cmux".into()),
+            }))
+        );
+    }
+
+    /// A cmux hand-off needs no embedded terminal: without one it still
+    /// asks to look.
+    #[test]
+    fn a_cmux_hand_off_needs_no_embedded_terminal() {
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), None),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// An embedded hand-off looks for no cmux program.
+    #[test]
+    fn an_embedded_hand_off_looks_for_no_cmux() {
+        match embedded_with(&settings(WorktreeKind::Git), None) {
+            Ok(Request::Inspect(inspect)) => assert_eq!(inspect.cmux, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What was found for another cmux program (the setting changed in
+    /// between) is not trusted: the hand-off asks to look again.
+    #[test]
+    fn a_look_for_another_cmux_program_asks_again() {
+        let mut settings = cmux_settings(WorktreeKind::Git);
+        settings.cmux = "/opt/cmux".into();
+        match cmux_with(&settings, Some(&cmux_checkout())) {
+            Ok(Request::Inspect(inspect)) => {
+                assert_eq!(inspect.cmux.as_deref(), Some("/opt/cmux"))
+            }
+            other => panic!("{other:?}"),
+        }
+        let embedded_look = checkout();
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), Some(&embedded_look)),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// A cmux program that was not found is refused, naming its setting,
+    /// whether it was a name or a path.
+    #[test]
+    fn cmux_not_found_is_refused_naming_its_setting() {
+        for program in ["cmux", "/opt/cmux"] {
+            let mut settings = cmux_settings(WorktreeKind::Git);
+            settings.cmux = program.into();
+            let looked = Checkout {
+                cmux: Some(program.into()),
+                cmux_found: false,
+                ..checkout()
+            };
+            let refusal = cmux_with(&settings, Some(&looked)).unwrap_err();
+            assert_eq!(refusal, Refusal::CmuxNotFound(program.into()));
+            assert!(refusal.to_string().contains("agent.cmux"), "{refusal}");
+        }
+    }
+
+    /// An identifier that cannot name a workspace is refused, before any
+    /// look.
+    #[test]
+    fn an_identifier_that_cannot_name_a_workspace_is_refused() {
+        let mut store = store_in_acme();
+        store.issues[IssueSource::Team].items[0].identifier = "ENG-42; x".into();
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                &cmux_settings(WorktreeKind::Git),
+                false,
+                None,
+            ),
+            Err(Refusal::NotAnIdentifier("ENG-42; x".into()))
+        );
+    }
+
+    /// A folder that is not git is refused in cmux too.
+    #[test]
+    fn a_folder_that_is_not_git_is_refused_in_cmux_too() {
+        let looked = Checkout {
+            git: GitCheck::NotARepository,
+            ..cmux_checkout()
+        };
+        assert!(matches!(
+            cmux_with(&cmux_settings(WorktreeKind::Git), Some(&looked)),
+            Err(Refusal::NotARepository { .. })
+        ));
+    }
+
+    /// A cmux launch names the checkout to make, listed under no
+    /// organisation, the cmux program, and the agent commands its agents
+    /// are listed by; the prompt says the worktree is the checkout.
+    #[test]
+    fn a_cmux_launch_names_its_checkout_and_agent() {
+        let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        let Starter::Cmux(cmux) = &launch.starter else {
+            panic!("{launch:?}");
+        };
+        assert_eq!(cmux.cmux.program, "cmux");
+        assert!(cmux.cmux.names.contains(&"claude".to_string()));
+        assert!(cmux.cmux.names.contains(&"goose".to_string()));
+        assert_eq!(cmux.checkout.repository, PathBuf::from("/r/acme-app"));
+        assert!(matches!(cmux.checkout.worktree, WorktreePlan::Git { .. }));
+        assert_eq!(cmux.checkout.setup, None);
+        assert_eq!(cmux.checkout.organization, None);
+        assert!(launch.prompt.ends_with(WORKTREE_LINE), "{}", launch.prompt);
+    }
+
+    /// A cmux hand-off has no pane of linear-tui's once started.
+    #[test]
+    fn a_cmux_hand_off_has_no_pane_once_started() {
+        let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        let mut store = store_in_acme();
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.pane, None);
+    }
+
+    /// A cmux launch of ENG-42 whose new terminal is `opened`.
+    fn cmux_launch_opened(opened: Option<&str>) -> Launch {
+        let mut launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout()))
+        {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("{other:?}"),
+        };
+        if let Starter::Cmux(cmux) = &mut launch.starter {
+            cmux.opened = Some(match opened {
+                Some(surface) => Ok(crate::core::entity::Opened {
+                    surface: surface.to_string(),
+                    window: "window:1".into(),
+                }),
+                None => Err("linear-tui is not running in a cmux terminal".into()),
+            });
+        }
+        launch
+    }
+
+    /// A cmux hand-off whose new terminal was found can be docked: the
+    /// dock names the cmux program, the issue and that terminal.
+    #[test]
+    fn a_cmux_hand_off_whose_terminal_was_found_can_be_docked() {
+        let mut store = store_in_acme();
+        let launch = cmux_launch_opened(Some("surface:9"));
+        let Starter::Cmux(cmux) = &launch.starter else {
+            panic!("{launch:?}");
+        };
+        let wanted = Dock {
+            cmux: cmux.cmux.clone(),
+            identifier: "ENG-42".into(),
+            surface: "surface:9".into(),
+            window: Some("window:1".into()),
+            docked: None,
+        };
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, Some(wanted));
+    }
+
+    /// One whose new terminal was not found has nothing to dock, and says
+    /// why.
+    #[test]
+    fn one_whose_terminal_was_not_found_has_nothing_to_dock() {
+        let mut store = store_in_acme();
+        let launch = cmux_launch_opened(None);
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, None);
+        assert_eq!(
+            done.undocked.as_deref(),
+            Some("linear-tui is not running in a cmux terminal")
+        );
+    }
+
+    /// An embedded or a command hand-off has nothing to dock.
+    #[test]
+    fn an_embedded_or_command_hand_off_has_nothing_to_dock() {
+        let mut store = store_in_acme();
+        let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.dock, None);
+        let mut store = store_with_eng_42();
+        assert_eq!(picked_up(&mut store, &mut Notes::default()).dock, None);
+    }
+
     // ----------------------------------------------------- hosted agents
 
     use crate::core::entity::{AgentSource, AgentStatus, HostStart, Hosted};
@@ -2802,7 +3830,7 @@ mod tests {
     fn g_w_on_a_running_hosted_agent_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], None, true, "eng-42", false, None, false),
+            jump(&[], &[h], None, true, "eng-42", false, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -2814,7 +3842,7 @@ mod tests {
     fn g_w_on_an_exited_hosted_agent_still_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Done);
         assert_eq!(
-            jump(&[], &[h], None, true, "ENG-42", false, None, false),
+            jump(&[], &[h], None, true, "ENG-42", false, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -2834,6 +3862,7 @@ mod tests {
                 "eng-42",
                 false,
                 None,
+                None,
                 false
             ),
             Ok(Request::ClosePane)
@@ -2844,7 +3873,17 @@ mod tests {
     #[test]
     fn g_w_closes_a_pane_whose_host_has_gone() {
         assert_eq!(
-            jump(&[], &[], Some("ENG-42"), true, "ENG-42", false, None, false),
+            jump(
+                &[],
+                &[],
+                Some("ENG-42"),
+                true,
+                "ENG-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Ok(Request::ClosePane)
         );
     }
@@ -2862,6 +3901,7 @@ mod tests {
                 "ENG-42",
                 false,
                 None,
+                None,
                 false
             ),
             Ok(Request::OpenPane {
@@ -2875,7 +3915,7 @@ mod tests {
     fn a_hosted_agent_of_another_version_is_refused_and_runs_on() {
         let mut h = hosted("ENG-42", AgentStatus::Working);
         h.showable = false;
-        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None, false).unwrap_err();
+        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
@@ -2888,7 +3928,7 @@ mod tests {
     #[test]
     fn a_build_without_the_embedded_terminal_says_so() {
         let h = hosted("ENG-42", AgentStatus::Working);
-        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None, false).unwrap_err();
+        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
         assert_eq!(
             refusal.to_string(),
@@ -2904,7 +3944,7 @@ mod tests {
         let mut links = agents();
         links.push(h.link());
         assert_eq!(
-            jump(&links, &[h], None, true, "ENG-42", true, None, false),
+            jump(&links, &[h], None, true, "ENG-42", true, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -2915,7 +3955,17 @@ mod tests {
     #[test]
     fn with_no_hosted_agent_g_w_goes_where_it_went() {
         assert!(matches!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None, false),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                true,
+                None,
+                None,
+                false
+            ),
             Ok(Request::Focus { .. })
         ));
         assert!(matches!(
@@ -2927,6 +3977,7 @@ mod tests {
                 "ENG-42",
                 false,
                 Some("dock"),
+                None,
                 false
             ),
             Ok(Request::Show(_))
@@ -2936,7 +3987,18 @@ mod tests {
     /// Without herdr, a show command or a hosted agent, the user is told every way to reach one.
     #[test]
     fn the_refusal_names_both_ways_to_reach_an_agent() {
-        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None, false).unwrap_err();
+        let refusal = jump(
+            &agents(),
+            &[],
+            None,
+            true,
+            "ENG-42",
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(refusal, Refusal::NoShowCommand);
         let words = refusal.to_string();
         assert!(words.contains("linear-tui agent start"), "{words}");
@@ -3060,58 +4122,6 @@ mod tests {
         }
     }
 
-    // ------------------------------------------- g w from the control channel
-
-    /// From the control channel, `g w` asks herdr to focus no agent's pane.
-    #[test]
-    fn g_w_from_the_control_channel_asks_herdr_to_focus_nothing() {
-        assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None, true),
-            Err(Refusal::KeyboardOnly)
-        );
-    }
-
-    /// From the control channel, `g w` runs no `show` command.
-    #[test]
-    fn g_w_from_the_control_channel_runs_no_show_command() {
-        assert_eq!(
-            jump(
-                &agents(),
-                &[],
-                None,
-                true,
-                "ENG-42",
-                false,
-                Some("dock"),
-                true
-            ),
-            Err(Refusal::KeyboardOnly)
-        );
-    }
-
-    /// From the control channel, `g w` opens no hosted agent's pane, and
-    /// swaps none for it.
-    #[test]
-    fn g_w_from_the_control_channel_opens_no_pane() {
-        let h = hosted("ENG-42", AgentStatus::Working);
-        for shown in [None, Some("ENG-51")] {
-            assert_eq!(
-                jump(
-                    &[],
-                    std::slice::from_ref(&h),
-                    shown,
-                    true,
-                    "ENG-42",
-                    false,
-                    None,
-                    true
-                ),
-                Err(Refusal::KeyboardOnly),
-                "{shown:?}"
-            );
-        }
-    }
-
     /// A page key does nothing on the alternate screen.
     #[test]
     fn a_page_key_does_nothing_on_the_alternate_screen() {
@@ -3142,6 +4152,60 @@ mod tests {
         );
     }
 
+    // ------------------------------------------- g w from the control channel
+
+    /// From the control channel, `g w` asks herdr to focus no agent's pane.
+    #[test]
+    fn g_w_from_the_control_channel_asks_herdr_to_focus_nothing() {
+        assert_eq!(
+            jump(&agents(), &[], None, true, "ENG-42", true, None, None, true),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` runs no `show` command.
+    #[test]
+    fn g_w_from_the_control_channel_runs_no_show_command() {
+        assert_eq!(
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                Some("dock"),
+                None,
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` opens no hosted agent's pane, and
+    /// swaps none for it.
+    #[test]
+    fn g_w_from_the_control_channel_opens_no_pane() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        for shown in [None, Some("ENG-51")] {
+            assert_eq!(
+                jump(
+                    &[],
+                    std::slice::from_ref(&h),
+                    shown,
+                    true,
+                    "ENG-42",
+                    false,
+                    None,
+                    None,
+                    true
+                ),
+                Err(Refusal::KeyboardOnly),
+                "{shown:?}"
+            );
+        }
+    }
+
     /// From the control channel, `g w` closes no pane.
     #[test]
     fn g_w_from_the_control_channel_closes_no_pane() {
@@ -3154,6 +4218,7 @@ mod tests {
                 "ENG-42",
                 true,
                 Some("dock"),
+                None,
                 true
             ),
             Err(Refusal::KeyboardOnly)
@@ -3168,10 +4233,20 @@ mod tests {
         stale.showable = false;
         let fresh = hosted("ENG-42", AgentStatus::Working);
         let cases = [
-            jump(&[], &[], None, true, "ENG-42", false, None, true),
-            jump(&agents(), &[], None, true, "ENG-7", true, None, true),
-            jump(&[], &[fresh], None, false, "ENG-42", false, None, true),
-            jump(&[], &[stale], None, true, "ENG-42", false, None, true),
+            jump(&[], &[], None, true, "ENG-42", false, None, None, true),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, None, true),
+            jump(
+                &[],
+                &[fresh],
+                None,
+                false,
+                "ENG-42",
+                false,
+                None,
+                None,
+                true,
+            ),
+            jump(&[], &[stale], None, true, "ENG-42", false, None, None, true),
         ];
         for (n, outcome) in cases.into_iter().enumerate() {
             assert_eq!(outcome, Err(Refusal::KeyboardOnly), "case {n}");
@@ -3186,6 +4261,26 @@ mod tests {
             Refusal::KeyboardOnly.to_string(),
             "A person does this at the keyboard: the control channel does not show or reach an \
              agent's terminal"
+        );
+    }
+
+    /// From the control channel, `g w` docks no cmux agent beside linear-tui.
+    #[test]
+    fn g_w_from_the_control_channel_docks_no_cmux_agent() {
+        let agents = [found_on("ENG-7", "surface:7", AgentSource::Cmux)];
+        assert_eq!(
+            jump(
+                &agents,
+                &[],
+                None,
+                true,
+                "ENG-7",
+                false,
+                None,
+                Some(&a_cmux()),
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
         );
     }
 }

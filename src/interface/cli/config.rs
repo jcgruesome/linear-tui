@@ -203,6 +203,7 @@ fn row_json(row: &Row) -> Json {
         Kind::Choice(choices) => ("choice", Some(choices)),
         Kind::KeyPress => ("key", None),
         Kind::Paths => ("paths", None),
+        Kind::Program => ("program", None),
     };
     json!({
         "key": row.key.to_string(),
@@ -616,6 +617,22 @@ mod tests {
         assert_eq!(row["kind"], "paths");
         let out = run(&args(&["get", "teams.ENG.repositories"]), &host).unwrap();
         assert_eq!(out, "~/dev/acme-app, ~/dev/acme-infra");
+    }
+
+    /// `config list` shows the cmux program, its default `cmux`, as a
+    /// program, in Markdown and in JSON.
+    #[test]
+    fn config_list_shows_the_cmux_program() {
+        let host = FakeHost::with(&[]);
+        let out = run(&args(&["list"]), &host).unwrap();
+        assert!(out.contains("| agent.cmux | cmux | default |\n"), "{out}");
+        let out = run(&args(&["list", "--json"]), &host).unwrap();
+        let json: Json = serde_json::from_str(&out).unwrap();
+        let rows = json["settings"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["key"] == "agent.cmux").unwrap();
+        assert_eq!(row["value"], "cmux");
+        assert_eq!(row["kind"], "program");
+        assert_eq!(row["origin"], "default");
     }
 
     #[test]

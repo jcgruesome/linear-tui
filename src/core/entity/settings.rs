@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::pane::DEFAULT_LEAVE_KEY;
-use super::{HARNESS_CHOICES, TERMINALS, WORKTREES};
+use super::{HARNESS_CHOICES, TERMINALS, WORKTREES, plain_words};
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,6 +87,8 @@ pub enum Kind {
     KeyPress,
     /// A list of full paths (or paths from `~/`), typed separated by commas.
     Paths,
+    /// A program: a name found on `PATH`, or a full path ([`is_program`]).
+    Program,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +247,15 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded.",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
+    },
+    Definition {
+        path: &["agent", "cmux"],
+        kind: Kind::Program,
+        default: Some("cmux"),
+        section: Section::Agents,
+        label: "cmux program",
+        help: "The cmux program, for terminal = cmux: a name found on PATH, or a full path, such as /Applications/cmux.app/Contents/Resources/bin/cmux, for an app started outside a shell.",
     },
     Definition {
         path: &["agent", "worktree"],
@@ -341,7 +351,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "worktree"],
@@ -390,6 +400,29 @@ pub const DEFINITIONS: &[Definition] = &[
 /// where linear-tui happens to run.
 pub fn is_full_path(path: &str) -> bool {
     path.starts_with("~/") || path.starts_with('/') || std::path::Path::new(path).is_absolute()
+}
+
+/// Why `text` is not a program setting: a name with no `/` (one plain
+/// word, not starting with `-`), or a full path (`/…` or `~/…`) with no
+/// control character. A path with a `/` that is neither is refused, since
+/// it would depend on where linear-tui happens to run.
+pub fn is_program(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Err("is empty: unset it instead");
+    }
+    if !text.contains('/') {
+        return match plain_words(text) {
+            Ok(words) if words.len() == 1 => Ok(()),
+            _ => Err("a program is a name found on PATH, or a full path"),
+        };
+    }
+    if !is_full_path(text) {
+        return Err("a path must be a full path or start with ~/");
+    }
+    if text.chars().any(char::is_control) {
+        return Err("a program's path may not hold a control character");
+    }
+    Ok(())
 }
 
 /// Whether `key` is spelled as Linear spells a team's key: upper-case
@@ -481,6 +514,9 @@ mod tests {
             let name = definition.path.join(".");
             match definition.kind {
                 Kind::Text | Kind::Words | Kind::Paths => {}
+                Kind::Program => {
+                    is_program(default).unwrap_or_else(|reason| panic!("{name}: {reason}"))
+                }
                 Kind::Number { min, max } => {
                     let number: i64 = default.parse().unwrap_or_else(|_| panic!("{name}"));
                     assert!((min..=max).contains(&number), "{name}");

@@ -67,7 +67,9 @@ wires the two outer layers together, and what every outer layer is handed.
     `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
     `snapshot.rs`, and an agent's pane in `pane.rs`: `PaneScreen`, `PaneKey`
     with the leave key's spelling, `PaneCommand`, `PaneEvent`), one file per
-    aggregate, `ids.rs` the typed ids. They
+    aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as linear-tui reads
+    and drives it (the shape of `cmux tree`, the workspace's command text,
+    the moves of a dock). They
     keep serde derives with Linear's field names, so the API decodes
     straight into them (see `docs/api-type-guide.md`)
   - `store/` — `Store`: everything Linear has told us (teams, team
@@ -164,6 +166,12 @@ wires the two outer layers together, and what every outer layer is handed.
     first message to a private file under the state dir and runs the user's
     `handoff` command with `sh -c`, the issue in `LINEAR_TUI_*` variables,
     within a time limit
+  - `cmux/`: `terminal = "cmux"`. `mod.rs` runs cmux as a program (never
+    through a shell) and opens a workspace running the launcher; `agents.rs`
+    lists the agents in cmux terminals (`ps`, `lsof`, `git`, no `jq`) in the
+    background for the main loop (`CmuxWatch`); `dock.rs` docks an agent
+    beside linear-tui and sends one back; `support.rs` the stub `cmux`, `ps`
+    and `lsof` its tests run against
   - `launch/`: linear-tui's own hand-off (`terminal = "embedded"`).
     `inspect.rs` looks at a repository before anything changes (git, its
     worktrees and remotes, the branch, the agent on `PATH`; never fetches);

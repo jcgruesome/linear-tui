@@ -2,13 +2,33 @@
 //! The rules are `usecase::agent`; this resolves which issue is meant.
 
 use super::*;
-use crate::core::entity::{AgentLink, AgentStatus, Hosted};
+use crate::core::entity::{AgentLink, AgentStatus, Cmux, Hosted, Terminal, commands};
 
 impl App {
     /// Take the latest list of agents from herdr or the `agents` command.
     pub fn set_agents(&mut self, agents: Vec<AgentLink>) {
         self.watched = agents;
         self.compose_agents();
+    }
+
+    /// Take the latest list of the agents in cmux terminals.
+    pub fn set_cmux_agents(&mut self, agents: Vec<AgentLink>) {
+        self.cmux_agents = agents;
+        self.compose_agents();
+    }
+
+    /// `Some` while the terminal of the directory linear-tui runs in is
+    /// cmux: the cmux program, and the agent commands its agents are
+    /// listed by (every known agent's, and a custom agent's first word).
+    pub fn cmux_place(&self) -> Option<Cmux> {
+        let settings = self.handoff_settings.as_ref()?;
+        (settings.terminal == Terminal::Cmux).then(|| Cmux {
+            program: settings.cmux.clone(),
+            names: commands(settings.harness_command.as_deref())
+                .split(' ')
+                .map(String::from)
+                .collect(),
+        })
     }
 
     /// Take the watcher's latest list of hosted agents.
@@ -47,6 +67,9 @@ impl App {
         let organization = self.store.organization.as_ref().map(|o| o.id.as_str());
         let rows = usecase::agent::hosted_rows(&self.hosted, organization);
         self.agents = rows.links;
+        // Before the command's, so an `agents` recipe left set beside
+        // `terminal = "cmux"` does not take `g w` from the built-in dock.
+        self.agents.extend(self.cmux_agents.iter().cloned());
         self.agents.extend(self.watched.iter().cloned());
         self.hosted_here = rows.hosted;
     }
@@ -64,11 +87,12 @@ impl App {
     }
 
     /// Whether `g w` can reach an agent here: inside herdr, wherever a show
-    /// command is configured, where a hosted agent works on the focused
-    /// issue, or where a pane shows the focused issue.
+    /// command is configured or the terminal is cmux, where a hosted agent
+    /// works on the focused issue, or where a pane shows the focused issue.
     pub fn reaches_agents(&self) -> bool {
         self.herdr
             || self.show.is_some()
+            || self.cmux_place().is_some()
             || self.focused_issue().is_some_and(|issue| {
                 self.hosted_on(&issue.identifier).is_some()
                     || self
@@ -79,9 +103,10 @@ impl App {
     }
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
-    /// pane to the front; elsewhere the show command brings it beside
-    /// linear-tui, or sends it back. From the control channel it is refused
-    /// before anything changes: only a person shows an agent's terminal.
+    /// pane to the front; in cmux it is docked beside linear-tui, or sent
+    /// back; elsewhere the show command does that. From the control channel
+    /// it is refused before anything changes: only a person shows an agent's
+    /// terminal, so it neither opens nor closes a pane, nor docks one.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
@@ -94,6 +119,7 @@ impl App {
             &identifier,
             self.herdr,
             self.show.as_deref(),
+            self.cmux_place().as_ref(),
             self.hands == Hands::Control,
         );
         if outcome == Err(usecase::Refusal::KeyboardOnly) {
@@ -102,6 +128,16 @@ impl App {
         }
         // The agent may have moved, or the hosts changed since the last look.
         self.outbox.agents_changed = true;
+        // A dock sends back only what this linear-tui docked last.
+        let outcome = outcome.map(|request| match request {
+            usecase::agent::Request::Dock(dock) => {
+                usecase::agent::Request::Dock(crate::core::entity::Dock {
+                    docked: self.cmux_docked.clone(),
+                    ..dock
+                })
+            }
+            other => other,
+        });
         self.run(outcome);
     }
 
@@ -118,6 +154,13 @@ impl App {
     /// with an error saying what could not be looked at and that Linear was
     /// not changed, as a launch that failed does. A `--headless` instance
     /// holds an embedded launch, as it holds a command's.
+    ///
+    /// Once a cmux hand-off has started, its workspace is docked beside
+    /// linear-tui when a person asked for the hand-off with a key and its
+    /// terminal was found. When the control channel asked, or the terminal
+    /// was not found (linear-tui not in a cmux terminal), nothing is docked,
+    /// and the status line adds that `g w` docks it. A dock that then fails
+    /// says so as any failed request does; the hand-off stands.
     pub fn hand_off(&mut self) {
         let Some(issue) = self.focused_issue() else {
             return;
@@ -215,6 +258,7 @@ mod tests {
             here_harness: None,
             here_profile: None,
             harness_command: None,
+            cmux: "cmux".into(),
             here: "/r/here".into(),
             teams: Default::default(),
             general: Default::default(),
@@ -280,7 +324,7 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+                "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
             )
         );
 
@@ -830,6 +874,8 @@ mod tests {
             remotes: Vec::new(),
             branch_exists: false,
             program_found: true,
+            cmux: None,
+            cmux_found: false,
         }
     }
 
@@ -883,6 +929,45 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("Handing ENG-42 off…")
+        );
+    }
+
+    /// With `terminal = "cmux"`, `g h` looks at the repository and for cmux,
+    /// then hands the issue off in a cmux workspace, in a build with no
+    /// embedded terminal too.
+    #[test]
+    fn g_h_in_cmux_looks_then_hands_off() {
+        let mut app = app_embedded();
+        app.panes = false;
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..embedded_settings()
+        });
+        press(&mut app, "gh");
+        let inspect = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Inspect(i)) => Some(i.clone()),
+            _ => None,
+        });
+        let inspect = inspect.expect("g h asks to look first");
+        assert_eq!(inspect.cmux.as_deref(), Some("cmux"));
+        app.outbox.requests.clear();
+        let found = crate::core::entity::Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..found("i1", true)
+        };
+        app.handle_message(Message::Inspected(Box::new(found)));
+        let launch = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                launch.map(|l| &l.starter),
+                Some(crate::core::entity::Starter::Cmux(_))
+            ),
+            "{:?}",
+            app.outbox.requests
         );
     }
 
@@ -1037,5 +1122,269 @@ mod tests {
             app.view.error_popup.as_deref(),
             Some("Could not look at /r/acme-app: git could not be run\n\nLinear was not changed.")
         );
+    }
+
+    /// An agent found `source`, on `issue`, in the pane `pane`.
+    fn found_agent(pane: &str, issue: &str, source: crate::core::entity::AgentSource) -> AgentLink {
+        AgentLink {
+            pane: pane.into(),
+            workspace: None,
+            workspace_label: None,
+            agent: "claude".into(),
+            status: crate::core::entity::AgentStatus::Unknown,
+            cwd: None,
+            issue: Some(issue.into()),
+            source,
+            window: Some("window:1".into()),
+        }
+    }
+
+    /// The agents in cmux mark their issues' rows.
+    #[test]
+    fn cmux_agents_mark_their_issue_rows() {
+        let mut app = app();
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        assert_eq!(app.agent_for("eng-42").unwrap().pane, "surface:7");
+    }
+
+    /// The `agents` command answering keeps the agents in cmux.
+    #[test]
+    fn the_other_sources_answering_keeps_the_cmux_agents() {
+        let mut app = app();
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        app.set_agents(Vec::new());
+        app.set_hosted(Vec::new());
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "surface:7");
+    }
+
+    /// The agents in cmux answering keeps the command's.
+    #[test]
+    fn the_cmux_agents_answering_keeps_the_other_sources() {
+        let mut app = app();
+        app.set_agents(vec![found_agent(
+            "p1",
+            "ENG-42",
+            crate::core::entity::AgentSource::Command,
+        )]);
+        app.set_cmux_agents(Vec::new());
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "p1");
+    }
+
+    /// Of a cmux agent and a command's agent on one issue, the cmux agent is
+    /// the issue's, so `g w` docks it.
+    #[test]
+    fn a_cmux_agent_comes_before_a_commands_agent_on_the_same_issue() {
+        let mut app = app();
+        app.set_agents(vec![found_agent(
+            "p1",
+            "ENG-42",
+            crate::core::entity::AgentSource::Command,
+        )]);
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        assert_eq!(app.agent_for("ENG-42").unwrap().pane, "surface:7");
+    }
+
+    /// linear-tui looks for agents in cmux only while the terminal is cmux,
+    /// by every known agent's command and a custom agent's.
+    #[test]
+    fn cmux_place_is_set_only_for_terminal_cmux() {
+        let mut app = app();
+        assert_eq!(app.cmux_place(), None);
+        app.handoff_settings = Some(command_settings(Some("run")));
+        assert_eq!(app.cmux_place(), None);
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            harness_command: Some("mytool --chat".into()),
+            ..command_settings(None)
+        });
+        let place = app.cmux_place().unwrap();
+        assert_eq!(place.program, "cmux");
+        assert_eq!(place.names.last().map(String::as_str), Some("mytool"));
+        assert!(place.names.contains(&"claude".to_string()));
+    }
+
+    /// An app with `terminal = "cmux"` and a cmux agent on ENG-42.
+    fn app_in_cmux() -> App {
+        let mut app = app();
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..command_settings(None)
+        });
+        app.set_cmux_agents(vec![found_agent(
+            "surface:7",
+            "ENG-42",
+            crate::core::entity::AgentSource::Cmux,
+        )]);
+        app
+    }
+
+    /// `g w` on a cmux agent asks to dock it beside linear-tui.
+    #[test]
+    fn g_w_on_a_cmux_agent_asks_to_dock_it() {
+        let mut app = app_in_cmux();
+        press(&mut app, "gw");
+        let requests: Vec<Request> = app.outbox.requests.iter().cloned().collect();
+        assert!(
+            matches!(
+                requests.as_slice(),
+                [Request::Agent(crate::core::usecase::agent::Request::Dock(dock))]
+                    if dock.surface == "surface:7" && dock.identifier == "ENG-42"
+            ),
+            "{:?}",
+            app.outbox.requests
+        );
+    }
+
+    /// `g w` through the control channel never docks: it is refused, and
+    /// nothing is asked.
+    #[test]
+    fn g_w_through_the_control_channel_never_docks() {
+        let mut app = app_in_cmux();
+        app.hands = Hands::Control;
+        press(&mut app, "gw");
+        assert!(app.control_refused);
+        assert!(
+            !app.outbox.requests.iter().any(|r| matches!(
+                r,
+                Request::Agent(crate::core::usecase::agent::Request::Dock(_))
+            )),
+            "{:?}",
+            app.outbox.requests
+        );
+    }
+
+    /// With `terminal = "cmux"`, `g w` reaches agents.
+    #[test]
+    fn g_w_reaches_agents_with_terminal_cmux() {
+        let mut app = app();
+        assert!(!app.reaches_agents());
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..command_settings(None)
+        });
+        assert!(app.reaches_agents());
+    }
+
+    /// A cmux hand-off of ENG-42 asked for by `hands`, carried out with the
+    /// new workspace's terminal `opened`: the app once it has started.
+    fn cmux_handed_off(hands: Hands, opened: Option<&str>) -> App {
+        let mut app = app_embedded();
+        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+            terminal: crate::core::entity::Terminal::Cmux,
+            ..embedded_settings()
+        });
+        app.hands = hands;
+        press(&mut app, "gh");
+        app.hands = Hands::Keyboard;
+        app.outbox.requests.clear();
+        let looked = crate::core::entity::Checkout {
+            cmux: Some("cmux".into()),
+            cmux_found: true,
+            ..found("i1", true)
+        };
+        app.handle_message(Message::Inspected(Box::new(looked)));
+        let mut launch = app
+            .outbox
+            .requests
+            .iter()
+            .find_map(|r| match r {
+                Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .expect("a launch");
+        app.outbox.requests.clear();
+        if let crate::core::entity::Starter::Cmux(cmux) = &mut launch.starter {
+            cmux.opened = Some(match opened {
+                Some(surface) => Ok(crate::core::entity::Opened {
+                    surface: surface.to_string(),
+                    window: "window:1".into(),
+                }),
+                None => Err("linear-tui is not running in a cmux terminal".into()),
+            });
+        }
+        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app
+    }
+
+    fn docks(app: &App) -> bool {
+        app.outbox.requests.iter().any(|r| {
+            matches!(
+                r,
+                Request::Agent(crate::core::usecase::agent::Request::Dock(_))
+            )
+        })
+    }
+
+    /// A person's cmux hand-off docks its workspace beside linear-tui at
+    /// once.
+    #[test]
+    fn a_persons_cmux_hand_off_docks_at_once() {
+        let app = cmux_handed_off(Hands::Keyboard, Some("surface:9"));
+        assert!(docks(&app), "{:?}", app.outbox.requests);
+    }
+
+    /// A cmux hand-off asked through the control channel docks nothing, and
+    /// says `g w` docks it.
+    #[test]
+    fn a_control_channel_cmux_hand_off_docks_nothing() {
+        let app = cmux_handed_off(Hands::Control, Some("surface:9"));
+        assert!(!docks(&app), "{:?}", app.outbox.requests);
+        let status = app.view.status_message.clone().unwrap_or_default();
+        assert!(status.ends_with("; g w docks it"), "{status}");
+    }
+
+    /// A cmux hand-off whose terminal was not found docks nothing, and says
+    /// `g w` docks it.
+    #[test]
+    fn a_cmux_hand_off_with_nothing_to_dock_says_g_w_docks_it() {
+        let app = cmux_handed_off(Hands::Keyboard, None);
+        assert!(!docks(&app));
+        let status = app.view.status_message.clone().unwrap_or_default();
+        assert!(
+            status.ends_with(
+                "; not docked: linear-tui is not running in a cmux terminal; g w docks it"
+            ),
+            "{status}"
+        );
+    }
+
+    /// `g w` asks the dock with what this linear-tui docked last, and the
+    /// answer becomes what it has docked now.
+    #[test]
+    fn g_w_sends_back_only_what_linear_tui_docked() {
+        let mut app = app_in_cmux();
+        press(&mut app, "gw");
+        let first = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(first.expect("a dock").docked, None);
+        let docked = crate::core::entity::Docked {
+            surface: "surface:7".into(),
+            identifier: "ENG-42".into(),
+        };
+        app.handle_message(Message::CmuxDocked(Some(docked.clone())));
+        assert_eq!(app.cmux_docked, Some(docked.clone()));
+        app.outbox.requests.clear();
+        press(&mut app, "gw");
+        let second = app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Dock(d)) => Some(d.clone()),
+            _ => None,
+        });
+        assert_eq!(second.expect("a dock").docked, Some(docked));
+        app.handle_message(Message::CmuxDocked(None));
+        assert_eq!(app.cmux_docked, None);
     }
 }

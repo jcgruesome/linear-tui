@@ -1,9 +1,11 @@
 # Lineup: built-in hand-off and a settings screen
 
 Status: approved 2026-12-02; amended 2026-12-05 for the agent setting
-that shipped since (see "Amended 2026-12-05" at the end).
+that shipped since (see "Amended 2026-12-05" at the end), and again
+for cmux (see "Amended 2026-12-05 (cmux)").
 Issue: [UPR-169](https://linear.app/uprys/issue/UPR-169/lineup-built-in-hand-off-and-a-settings-screen).
 Plan (a) is UPR-187: [the built-in hand-off](../plans/2026-12-05-builtin-handoff.md).
+Plan (b) is UPR-188: [cmux as a built-in place for agents](../plans/2026-12-05-builtin-cmux.md).
 Related: the embedded agent terminal ([UPR-168](https://linear.app/uprys/issue/UPR-168/linear-tui-embedded-agent-terminal-powered-by-libghostty-vt)).
 
 Lines marked **(my call)** were decided by the author, not by the user. They
@@ -457,3 +459,89 @@ change, and why:
     sees first. `config list` shows which rule gave `terminal` its value.
 12. **The Repositories section** edits each team's list; a repository's own
     rows stay in "This directory" and `config set` (my call).
+
+## Amended 2026-12-05 (cmux)
+
+Written for plan (b), UPR-188: [cmux as a built-in place for
+agents](../plans/2026-12-05-builtin-cmux.md), against the code as built by
+plan (a) and the cmux CLI 0.65.2 (`cmux --help` and each subcommand's
+`--help`). The rule of the first amendment holds: build on what shipped,
+never a second way to say the same thing. Each change, and why:
+
+1. **The workspace's command is shell text, kept free of any Linear value
+   (my call).** `cmux new-workspace` takes the new terminal's command only
+   as text (`--command <text>`, "Run this as the new terminal's initial
+   command"; `cmux.sh` hands it quoted shell text). No flag takes an
+   argument vector, so "no value is spliced into shell text" cannot hold
+   for that one argument. What it holds is fixed: linear-tui's own program,
+   `agent launch --keep-open`, the launch file's path, `--`, and the
+   agent's words (from the harness table, or the plain words of
+   `harness_command`). Each is single-quoted by one pure function of the
+   core, which refuses a word holding `'`, `\` or a control character, so
+   the text reads back as the same words in `sh`, `bash`, `zsh` and `fish`.
+   The issue's title, branch and prompt travel in the launch file only. The
+   identifier reaches cmux as the argument of `--name`, and only once it
+   reads as an identifier (`ENG-42`). cmux itself is always run with an
+   argument vector, never through a shell.
+2. **A failed launcher in cmux keeps its terminal open (my call on how).**
+   The launcher takes `--keep-open` (`agent launch --keep-open <file> --
+   <agent words>`). On a failure it prints the step and the reason as
+   before, then replaces itself with the user's `$SHELL` in the worktree
+   it left (else the repository), so the message stays on screen and the
+   worktree can be looked at. With no `$SHELL` it says so and waits for
+   Enter. The embedded terminal never passes the flag: its host keeps the
+   last screen already.
+3. **"cmux is not on PATH" becomes "`agent.cmux` names no program linear-tui
+   can run" (amended).** `agent.cmux` is either a name found on linear-tui's
+   own `PATH` or a full path (`/` or `~/`). It is looked for in the same
+   round trip that looks for the agent's program, before anything changes,
+   and the refusal names `agent.cmux`. `agent.cmux` is set in `[agent]`
+   only **(my call)**: the cmux program belongs to the machine, not to a
+   repository.
+4. **Docking at once is for a person, and only in cmux (my call).** The new
+   workspace is docked beside linear-tui when a person pressed `g h` in the
+   TUI and linear-tui runs in a cmux terminal (its terminal is found in
+   `cmux tree` by its tty, as `cmux-show.sh` finds it). A hand-off asked
+   through the control channel, or from the command line, opens the
+   workspace and docks nothing: the control channel never docks, focuses,
+   or sends keys to an agent's terminal. Once `new-workspace` has
+   succeeded the hand-off has started; a dock that then cannot be done does
+   not fail it, and the status line says why the workspace stayed where it
+   opened.
+5. **`g w` docks through the same rules as the hand-off.** It docks the
+   issue's cmux agent beside linear-tui and sends back the one docked
+   before; on an agent already beside linear-tui it sends it back to a
+   workspace named after its issue. The calls are `cmux-show.sh`'s
+   (`join-pane`, `split-off`, `break-pane`, `rename-workspace`,
+   `close-workspace`). The agent docked before is the cmux agent found in
+   linear-tui's own workspace, read from the tree at that moment, not a
+   state file as `cmux-show.sh` keeps **(my call)**. `g w` asked through
+   the control channel is refused, as it is for the embedded pane.
+   **(Amended 2026-12-06, after review.)** Reading "the agent docked
+   before" from the tree moved terminals linear-tui never docked: a split
+   the user placed beside linear-tui by hand, and linear-tui's own surface
+   when an agent shared its tty. linear-tui now sends back only what it
+   docked itself in this run, kept in the app's state as plain data (no
+   file), and only while a fresh tree still shows it in linear-tui's
+   workspace; after a restart nothing is sent back until linear-tui docks
+   something. The terminal on linear-tui's own tty is never listed and a
+   dock of it is refused. The workspace an agent left is closed only when a
+   fresh tree shows it empty, never on an assumption of what cmux refuses.
+6. **Which agents are listed (my call).** The cmux agents are listed while
+   the `terminal` of the directory linear-tui runs in is `cmux`, every 10
+   seconds and after a hand-off or a `g w`, as an `agents` command is. They
+   join the hosted, herdr and command agents in one list, before the
+   command's, so an `agents` recipe left set beside `terminal = "cmux"`
+   does not take `g w` from the built-in dock. A process is an agent by
+   the rule `cmux-agents.sh` ships, written once in the core; an agent is
+   on the issue its checkout's branch names, as there.
+7. **Windows.** The settings load and save everywhere; a cmux hand-off,
+   listing, or dock on a system without Unix processes is refused, saying
+   so. cmux support needs neither the embedded terminal nor its feature.
+
+Calls added to the list above: 16. The workspace's command text holds only
+linear-tui's own words. 17. `agent launch --keep-open`. 18. `agent.cmux`
+in `[agent]` only. 19. Docking at once only for a person in a cmux
+terminal; a failed dock never fails the hand-off. 20. The agent docked
+before is read from the tree, not a state file. 21. The built-in cmux
+agents come before a command's in the list.

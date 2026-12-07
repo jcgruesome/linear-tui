@@ -829,10 +829,14 @@ async fn handoff(
             launch => break launch,
         }
     };
-    let embedded = matches!(
-        &request,
-        usecase::agent::Request::Launch(launch) if matches!(launch.starter, Starter::Embedded(_))
-    );
+    let terminal = match &request {
+        usecase::agent::Request::Launch(launch) => match launch.starter {
+            Starter::Embedded(_) => "embedded",
+            Starter::Cmux(_) => "cmux",
+            Starter::Command(_) => "command",
+        },
+        _ => "command",
+    };
     let answer = linear
         .run(request)
         .await
@@ -867,9 +871,19 @@ async fn handoff(
         );
     }
     let mut said = done.summary();
-    if embedded {
-        said.push('\n');
-        said.push_str(EMBEDDED_LINE);
+    match terminal {
+        "embedded" => {
+            said.push('\n');
+            said.push_str(EMBEDDED_LINE);
+        }
+        "cmux" => {
+            said.push('\n');
+            said.push_str(&format!(
+                "The agent runs in the cmux workspace {}.",
+                done.identifier
+            ));
+        }
+        _ => {}
     }
     Ok(output(
         &args,
@@ -881,7 +895,7 @@ async fn handoff(
             "to": done.to,
             "agent": done.agent,
             "profile": done.profile,
-            "terminal": if embedded { "embedded" } else { "command" },
+            "terminal": terminal,
         }),
     ))
 }
@@ -1179,6 +1193,10 @@ mod tests {
         assign_fails: bool,
         /// Whether a repository looked at is found not to be git.
         not_git: bool,
+        /// Whether the cmux program looked for is found missing.
+        no_cmux: bool,
+        /// Whether a cmux hand-off answers that it found the new terminal.
+        opened: bool,
     }
 
     impl Linear for FakeLinear {
@@ -1265,9 +1283,19 @@ mod tests {
                         }],
                         branch_exists: false,
                         program_found: true,
+                        cmux_found: inspect.cmux.is_some() && !self.no_cmux,
+                        cmux: inspect.cmux,
                     }))
                 }
-                Request::Agent(usecase::agent::Request::Launch(launch)) if !self.launch_fails => {
+                Request::Agent(usecase::agent::Request::Launch(mut launch))
+                    if !self.launch_fails =>
+                {
+                    if let (true, Starter::Cmux(cmux)) = (self.opened, &mut launch.starter) {
+                        cmux.opened = Some(Ok(crate::core::entity::Opened {
+                            surface: "surface:9".into(),
+                            window: "window:1".into(),
+                        }));
+                    }
                     Message::HandedOff(Box::new(launch))
                 }
                 Request::Agent(usecase::agent::Request::Launch(launch)) => Message::Failed {
@@ -1516,6 +1544,7 @@ mod tests {
                 here_harness: harness,
                 here_profile: profile,
                 harness_command,
+                cmux: "cmux".into(),
                 here: std::path::PathBuf::from("/r/here"),
                 teams: Default::default(),
                 general: Default::default(),
@@ -1616,6 +1645,91 @@ mod tests {
             usecase::Refusal::NoEmbeddedTerminal.to_string()
         );
         assert!(linear.sent.borrow().is_empty());
+    }
+
+    /// How a hand-off in cmux starts: Claude Code in `/r/here`, with no
+    /// worktree, in a workspace of `cmux`.
+    fn cmux_way() -> HandoffWay {
+        let mut way = embedded_way(false);
+        way.settings.terminal = Terminal::Cmux;
+        way
+    }
+
+    /// In cmux, the hand-off looks at the repository and for cmux, opens
+    /// the workspace, picks the issue up, and says where the agent runs.
+    #[tokio::test]
+    async fn handoff_in_cmux_says_where_the_agent_runs() {
+        let linear = FakeLinear::default();
+        let out = handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+            .await
+            .unwrap();
+        assert!(
+            out.ends_with("\nThe agent runs in the cmux workspace WEB-7."),
+            "{out}"
+        );
+        let acts = acts(&linear);
+        assert!(
+            matches!(&acts[0], Request::Agent(usecase::agent::Request::Inspect(i)) if i.cmux.as_deref() == Some("cmux")),
+            "{acts:?}"
+        );
+        let launch = launched(&linear).unwrap();
+        assert!(matches!(launch.starter, Starter::Cmux(_)), "{launch:?}");
+        let json: Value = serde_json::from_str(
+            &handoff(
+                &FakeLinear::default(),
+                &args(&["web-7", "--json"]),
+                cmux_way(),
+                Vec::new(),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["terminal"], "cmux");
+    }
+
+    /// A cmux hand-off refused once cmux was not found starts nothing and
+    /// changes nothing in Linear.
+    #[tokio::test]
+    async fn handoff_in_cmux_refused_after_the_look_sends_nothing_to_linear() {
+        let linear = FakeLinear {
+            no_cmux: true,
+            ..FakeLinear::default()
+        };
+        let err = handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("agent.cmux"), "{err}");
+        let acts = acts(&linear);
+        assert!(
+            matches!(
+                acts[..],
+                [Request::Agent(usecase::agent::Request::Inspect(_))]
+            ),
+            "{acts:?}"
+        );
+    }
+
+    /// The command line never docks a cmux hand-off, though its terminal
+    /// was found.
+    #[tokio::test]
+    async fn handoff_in_cmux_never_docks() {
+        let linear = FakeLinear {
+            opened: true,
+            ..FakeLinear::default()
+        };
+        handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+            .await
+            .unwrap();
+        assert!(
+            !linear
+                .sent
+                .borrow()
+                .iter()
+                .any(|r| matches!(r, Request::Agent(usecase::agent::Request::Dock(_)))),
+            "{:?}",
+            linear.sent.borrow()
+        );
     }
 
     /// The hand-off command, if one was asked for.

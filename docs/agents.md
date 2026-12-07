@@ -171,11 +171,26 @@ if it asks one, is answered there. One an agent asks for through
 `linear-tui issue handoff` opens none either: `g` `w` opens it, and
 `linear-tui agent list` shows it.
 
+**In cmux.** `terminal = "cmux"` is the third place an agent can start: the
+same hand-off, run in a new cmux workspace named after the issue, docked
+beside linear-tui at once when you press `g` `h` in a cmux terminal. The
+cmux agents mark their rows and `g` `w` docks them, with no script and no
+`jq`; set `agent.cmux` to cmux's full path when linear-tui starts outside a
+shell. A failed step leaves your shell open in the workspace. The details are
+in [configuration.md](configuration.md#in-cmux).
+
+```toml
+[agent]
+harness = "claude"
+terminal = "cmux"
+```
+
 **Your own command instead.** `terminal = "command"` (or a `handoff` command
 set and `terminal` left unset) runs a command of yours that opens a terminal
 pane and starts the agent there, in its own checkout, exactly as before the
-built-in hand-off. It is the way to do what the settings cannot, such as a
-cmux workspace per agent:
+built-in hand-off. It is the way to do what the settings cannot, in a
+terminal linear-tui does not know; `examples/handoff/cmux.sh` is a worked
+one for cmux:
 
 ```toml
 [agent]
@@ -229,8 +244,10 @@ notification, and ignore it if they do not know it.
 
 ## 7. Agents beside linear-tui, outside herdr
 
-Two more commands of your own let linear-tui see and reach the agents your
-terminal runs, without knowing the terminal:
+With `terminal = "command"`, two more commands of your own let linear-tui see
+and reach the agents your terminal runs, without knowing the terminal. With
+`terminal = "cmux"` neither is needed: linear-tui lists and docks the cmux
+agents itself ([section 6](#6-you-hand-an-issue-to-an-agent)).
 
 ```toml
 [agent]

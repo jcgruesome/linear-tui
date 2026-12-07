@@ -1,5 +1,7 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
-use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, is_full_path, is_team_key, plain_words};
+use crate::core::entity::{
+    HARNESS_CHOICES, ProfileFolder, is_full_path, is_program, is_team_key, plain_words,
+};
 use crate::core::entity::{
     HandoffSettings, RepoSettings, TERMINALS, Terminal, WORKTREES, WorktreeKind,
 };
@@ -48,6 +50,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "harness_command",
             "harness_profile",
             "terminal",
+            "cmux",
             "worktree",
             "worktree_dir",
             "worktree_command",
@@ -176,6 +179,11 @@ pub struct AgentConfig {
     /// the file is loaded.
     #[serde(default)]
     pub terminal: Option<String>,
+    /// The cmux program, for `terminal = "cmux"`: a name found on `PATH` or
+    /// a full path (`entity::is_program`). Checked when the file is loaded;
+    /// `[agent]` only.
+    #[serde(default)]
+    pub cmux: Option<String>,
     /// How the agent's checkout is made: one of `WORKTREES`. Checked when
     /// the file is loaded.
     #[serde(default)]
@@ -211,6 +219,7 @@ impl Default for AgentConfig {
             harness_command: None,
             harness_profile: None,
             terminal: None,
+            cmux: None,
             worktree: None,
             worktree_dir: None,
             worktree_command: None,
@@ -494,6 +503,7 @@ impl Config {
         config.validate();
         config.check_harness()?;
         config.check_choices()?;
+        config.check_cmux()?;
         config.check_teams(&table)?;
         for warning in &config.warnings {
             tracing::warn!(%warning, "config.toml");
@@ -579,6 +589,17 @@ impl Config {
                     );
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse a cmux program that is neither a name nor a full path, naming
+    /// the key, as the Settings screen refuses it.
+    fn check_cmux(&self) -> Result<()> {
+        if let Some(program) = set(&self.agent.cmux)
+            && let Err(reason) = is_program(program)
+        {
+            anyhow::bail!("agent.cmux = \"{program}\" in config.toml: {reason}");
         }
         Ok(())
     }
@@ -702,6 +723,7 @@ impl Config {
             here_harness: self.harness(workspace, cwd).map(String::from),
             here_profile: self.harness_profile(workspace, cwd),
             harness_command: self.harness_command().map(String::from),
+            cmux: self.cmux_program(),
             here: resolve(workspace.to_path_buf()),
             teams: self
                 .teams
@@ -767,6 +789,24 @@ impl Config {
     /// set per directory. A blank one counts as none.
     pub fn harness_command(&self) -> Option<&str> {
         set(&self.agent.harness_command)
+    }
+
+    /// The cmux program (`agent.cmux`, `[agent]` only), `cmux` unless set,
+    /// with a leading `~/` taken as the home directory.
+    pub fn cmux_program(&self) -> String {
+        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+        self.cmux_program_with(home.as_deref())
+    }
+
+    /// [`Config::cmux_program`], with `home` as the home directory. A home
+    /// that is not UTF-8 is not used: the program stays as written, and a
+    /// hand-off then refuses it naming `agent.cmux`.
+    fn cmux_program_with(&self, home: Option<&Path>) -> String {
+        let program = set(&self.agent.cmux).unwrap_or("cmux");
+        match (program.strip_prefix("~/"), home.and_then(Path::to_str)) {
+            (Some(rest), Some(home)) => format!("{}/{rest}", home.trim_end_matches('/')),
+            _ => program.to_string(),
+        }
     }
 
     /// The agent's profile folder for `workspace` (or `cwd`), chosen as the
@@ -1702,13 +1742,24 @@ mod tests {
         assert_eq!(config.terminal(other, other), Terminal::Command);
     }
 
+    /// cmux is a terminal the file may set, under `[agent]` or for a
+    /// directory.
+    #[test]
+    fn cmux_is_a_terminal_the_file_may_set() {
+        let config = Config::parse("[agent]\nterminal = \"cmux\"\n").unwrap();
+        let r = Path::new("/r");
+        assert_eq!(config.terminal(r, r), Terminal::Cmux);
+        let here = Config::parse("[workspaces.\"/r\"]\nterminal = \"cmux\"\n").unwrap();
+        assert_eq!(here.terminal(r, r), Terminal::Cmux);
+    }
+
     /// A terminal off the list fails the load, naming the key and value.
     #[test]
     fn an_unknown_terminal_fails_the_load() {
-        let error = Config::parse("[agent]\nterminal = \"cmux\"\n").unwrap_err();
+        let error = Config::parse("[agent]\nterminal = \"kitty\"\n").unwrap_err();
         let text = format!("{error:#}");
         assert!(
-            text.contains("agent.terminal") && text.contains("cmux"),
+            text.contains("agent.terminal") && text.contains("kitty"),
             "{text}"
         );
         let error = Config::parse("[workspaces.\"/r\"]\nterminal = \"tmux\"\n").unwrap_err();
@@ -1951,6 +2002,7 @@ mod tests {
         config.agent.harness_profile = Some("~/profiles/agent".into());
         config.agent.leave_key = "alt+x".into();
         config.agent.terminal = Some("embedded".into());
+        config.agent.cmux = Some("/opt/cmux".into());
         config.agent.worktree = Some("git".into());
         config.agent.worktree_dir = Some("../w".into());
         config.agent.worktree_command = Some("make-lane".into());
@@ -2484,6 +2536,60 @@ mod tests {
         assert_eq!(error.to_string(), "`ui` in config.toml is not a table");
     }
 
+    /// The cmux program is `cmux`, found on `PATH`, unless set.
+    #[test]
+    fn the_cmux_program_defaults_to_cmux() {
+        assert_eq!(Config::default().cmux_program(), "cmux");
+        let blank = Config::parse("[agent]\ncmux = \" \"\n").unwrap();
+        assert_eq!(blank.cmux_program(), "cmux");
+        let named = Config::parse("[agent]\ncmux = \"mycmux\"\n").unwrap();
+        assert_eq!(named.cmux_program(), "mycmux");
+    }
+
+    /// A cmux program from `~/` has the home directory expanded; a full
+    /// path is kept as written.
+    #[test]
+    fn a_full_cmux_path_has_its_home_expanded() {
+        let home = std::env::temp_dir().join("cmux-home");
+        let config = Config::parse("[agent]\ncmux = \"~/bin/cmux\"\n").unwrap();
+        assert_eq!(
+            config.cmux_program_with(Some(&home)),
+            format!("{}/bin/cmux", home.display())
+        );
+        assert_eq!(config.cmux_program_with(None), "~/bin/cmux");
+        let full = Config::parse("[agent]\ncmux = \"/opt/my apps/cmux\"\n").unwrap();
+        assert_eq!(full.cmux_program_with(Some(&home)), "/opt/my apps/cmux");
+    }
+
+    /// A relative cmux program fails the load, naming `agent.cmux`.
+    #[test]
+    fn a_relative_cmux_program_fails_the_load() {
+        let error = Config::parse("[agent]\ncmux = \"bin/cmux\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent.cmux"), "{text}");
+        assert!(text.contains("full path"), "{text}");
+    }
+
+    /// `cmux` is not a directory's setting: the load warns of it as of any
+    /// unknown key.
+    #[test]
+    fn a_directorys_cmux_is_an_unknown_key() {
+        let config = Config::parse("[workspaces.\"/r\"]\ncmux = \"/opt/cmux\"\n").unwrap();
+        assert_eq!(
+            config.warnings,
+            ["unknown key `workspaces.\"/r\".cmux` is ignored"]
+        );
+    }
+
+    /// The hand-off settings carry the cmux program.
+    #[test]
+    fn handoff_settings_carry_the_cmux_program() {
+        let config = Config::parse("[agent]\ncmux = \"/opt/cmux\"\n").unwrap();
+        let r = Path::new("/r");
+        assert_eq!(config.handoff_settings(r, r).cmux, "/opt/cmux");
+        assert_eq!(Config::default().handoff_settings(r, r).cmux, "cmux");
+    }
+
     /// A leave key that does not read as a key stops the load. No default
     /// stands in for it and no warning is raised.
     #[test]
@@ -2531,6 +2637,7 @@ mod tests {
                 Kind::Switch => false.into(),
                 Kind::Choice(choices) => choices[choices.len() - 1].into(),
                 Kind::KeyPress => "alt+x".into(),
+                Kind::Program => "~/bin/cmux".into(),
             };
             let written = edit("", &path, Some(value)).unwrap();
             let config = Config::parse(&written)

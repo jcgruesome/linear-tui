@@ -1,5 +1,6 @@
-//! `linear-tui agent launch <launch file> -- <agent words…>`: run inside
-//! the agent's terminal, so everything slow or failing is seen there.
+//! `linear-tui agent launch [--keep-open] <launch file> -- <agent words…>`:
+//! run inside the agent's terminal, so everything slow or failing is seen
+//! there.
 //!
 //! In order: take the launch file (deleted before anything else runs);
 //! make the worktree (or use the repository, for none); run `setup` in it
@@ -16,6 +17,12 @@
 //! linear-tui wrote ([`file::check`]); one that is not is refused untouched.
 //! Replacing the process needs a Unix system; elsewhere the launch is
 //! refused before the file is read.
+//!
+//! With `--keep-open` (a cmux workspace's launcher, whose terminal would
+//! close with it), a failure is followed by the user's `$SHELL`, started in
+//! the worktree left behind (else the repository), so the message stays on
+//! screen ([`keep_open`]). The embedded terminal never passes it: its host
+//! keeps the last screen already.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -54,6 +61,11 @@ pub struct Failure {
     pub reason: String,
     /// A worktree made before the step failed, left in place.
     pub left: Option<PathBuf>,
+    /// `--keep-open` was given.
+    pub keep_open: bool,
+    /// Where a kept-open shell starts: the worktree left, else the
+    /// repository, when the file was read.
+    pub shell_in: Option<PathBuf>,
 }
 
 impl fmt::Display for Failure {
@@ -71,12 +83,20 @@ impl fmt::Display for Failure {
     }
 }
 
-const USAGE: &str = "usage: linear-tui agent launch <launch file> -- <agent words>";
+const USAGE: &str = "usage: linear-tui agent launch [--keep-open] <launch file> -- <agent words>";
 
-/// `agent launch <launch file> -- <agent words…>`, `args` being what
-/// follows `agent launch`. Returns only on failure: on success the process
-/// has become the agent.
+/// `agent launch [--keep-open] <launch file> -- <agent words…>`, `args`
+/// being what follows `agent launch`; the flag is only ever first. Returns
+/// only on failure: on success the process has become the agent.
 pub fn launch_from_args(args: &[String]) -> Failure {
+    let (keep_open, args) = match args {
+        [flag, rest @ ..] if flag == "--keep-open" => (true, rest),
+        _ => (false, args),
+    };
+    let reading = |reason: String| Failure {
+        keep_open,
+        ..reading(reason)
+    };
     let [file, dashes, words @ ..] = args else {
         return reading(USAGE.to_string());
     };
@@ -93,6 +113,13 @@ pub fn launch_from_args(args: &[String]) -> Failure {
         Err(error) => return reading(format!("{error:#}")),
     };
     let mut failure = run(&launch, words);
+    failure.keep_open = keep_open;
+    failure.shell_in = Some(
+        failure
+            .left
+            .clone()
+            .unwrap_or_else(|| launch.repository.clone()),
+    );
     // The person may not be watching the pane: `agent list` and the issue's
     // row read this record, so a failed launch is told apart from an agent
     // that finished.
@@ -131,7 +158,63 @@ fn reading(reason: String) -> Failure {
         step: Step::Reading,
         reason,
         left: None,
+        keep_open: false,
+        shell_in: None,
     }
+}
+
+/// After a failure with `keep_open`: replace this process with `$SHELL` in
+/// `shell_in` (else the current directory); with no `$SHELL`, or one that
+/// cannot start, say so and wait for a line on stdin. Returns the exit
+/// status for `main` only in that last case (1).
+#[cfg(unix)]
+pub fn keep_open(failure: &Failure) -> i32 {
+    use std::os::unix::process::CommandExt;
+
+    let dir = match &failure.shell_in {
+        Some(dir) => dir.clone(),
+        None => match std::env::current_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                return wait_for_enter(&format!(
+                    "linear-tui could not tell where it runs ({error})"
+                ));
+            }
+        },
+    };
+    let shell = match std::env::var_os("SHELL") {
+        Some(shell) if !shell.is_empty() => shell,
+        _ => return wait_for_enter("$SHELL is not set"),
+    };
+    eprintln!(
+        "Starting your shell in {}; exit it to close this terminal.",
+        dir.display()
+    );
+    let error = std::process::Command::new(&shell).current_dir(&dir).exec();
+    wait_for_enter(&format!(
+        "could not start {} in {}: {error}",
+        Path::new(&shell).display(),
+        dir.display()
+    ))
+}
+
+/// Say why no shell starts, and wait for a line (or the end of input)
+/// before the terminal closes.
+#[cfg(unix)]
+fn wait_for_enter(why: &str) -> i32 {
+    eprintln!("{why}: press Enter to close this terminal.");
+    let mut line = String::new();
+    if let Err(error) = std::io::stdin().read_line(&mut line) {
+        eprintln!("linear-tui: reading a line failed: {error}");
+    }
+    1
+}
+
+/// Without a Unix system there is no shell to keep open: the failure's text,
+/// already printed, is all there is.
+#[cfg(not(unix))]
+pub fn keep_open(_failure: &Failure) -> i32 {
+    1
 }
 
 /// Never reached without a Unix system: [`checked`] refuses first.
@@ -184,6 +267,8 @@ mod unix {
                     step: Step::Setup,
                     reason,
                     left,
+                    keep_open: false,
+                    shell_in: None,
                 };
             }
         }
@@ -192,6 +277,8 @@ mod unix {
             step: Step::Agent,
             reason,
             left,
+            keep_open: false,
+            shell_in: None,
         }
     }
 
@@ -206,6 +293,8 @@ mod unix {
             step: Step::Worktree,
             reason,
             left,
+            keep_open: false,
+            shell_in: None,
         };
         match plan {
             WorktreePlan::None => Ok((repository.to_path_buf(), false)),
@@ -366,17 +455,15 @@ mod tests {
             step: Step::Setup,
             reason: "setup ended with exit status 3".into(),
             left: Some(PathBuf::from("/w/eng-42")),
+            keep_open: false,
+            shell_in: None,
         };
         assert_eq!(
             failure.to_string(),
             "linear-tui: running setup failed: setup ended with exit status 3\n\
              The worktree /w/eng-42 was left in place."
         );
-        let reading = Failure {
-            step: Step::Reading,
-            reason: "x".into(),
-            left: None,
-        };
+        let reading = super::reading("x".into());
         assert_eq!(
             reading.to_string(),
             "linear-tui: reading the launch file failed: x"

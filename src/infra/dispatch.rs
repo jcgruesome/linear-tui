@@ -97,16 +97,22 @@ async fn run_request(
             Ok(Message::Mutated(handoff.done()))
         }
         Request::Agent(agent::Request::Launch(launch)) => {
-            match &launch.starter {
+            let mut launched = launch.clone();
+            match &mut launched.starter {
                 Starter::Command(_) => crate::infra::handoff::launch(launch).await?,
                 Starter::Embedded(_) => crate::infra::launch::start(launch).await?,
+                // The new workspace's terminal, for a dock once handed off.
+                Starter::Cmux(cmux) => cmux.opened = Some(crate::infra::cmux::start(launch).await?),
             }
-            Ok(Message::HandedOff(Box::new(launch.clone())))
+            Ok(Message::HandedOff(Box::new(launched)))
         }
         Request::Agent(agent::Request::Inspect(inspect)) => {
             let checkout = crate::infra::launch::inspect::inspect(inspect).await?;
             Ok(Message::Inspected(Box::new(checkout)))
         }
+        Request::Agent(agent::Request::Dock(dock)) => Ok(Message::CmuxDocked(
+            crate::infra::cmux::dock::dock(dock).await?,
+        )),
         Request::Agent(agent::Request::Show(show)) => {
             crate::infra::handoff::show(show).await?;
             Ok(Message::AgentShown)

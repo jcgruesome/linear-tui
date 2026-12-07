@@ -12,11 +12,11 @@ pub mod file;
 pub mod inspect;
 pub mod launcher;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::core::entity::{HostStart, Launch, Starter};
+use crate::core::entity::{Embedded, HostStart, Launch, Starter};
 use crate::infra::agent_host::{self, NO_TERMINAL, PANES};
 use file::{LaunchFile, WorktreePlanFile};
 
@@ -38,28 +38,7 @@ async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
     if !PANES {
         return Err(anyhow!(NO_TERMINAL));
     }
-    let agent = launch
-        .agent
-        .as_ref()
-        .expect("an embedded launch always names its agent");
-    crate::infra::handoff::check_profile(agent)?;
-    let dir = file::handoff_dir(state_dir)?;
-    let written = LaunchFile {
-        version: file::VERSION,
-        identifier: launch.identifier.clone(),
-        title: launch.title.clone(),
-        branch: launch.branch.clone(),
-        repository: embedded.repository.clone(),
-        worktree: WorktreePlanFile::from(&embedded.worktree),
-        setup: embedded.setup.clone(),
-        profile: agent
-            .profile
-            .as_ref()
-            .map(|(var, folder)| (var.to_string(), folder.path.clone())),
-        prompt: launch.prompt.clone(),
-    };
-    let path = file::write(&dir, &written)?;
-    crate::infra::handoff::clear_old(&dir);
+    let path = write_file(launch, embedded, state_dir)?;
     let started = match std::env::current_exe().context("could not find linear-tui's own program") {
         Ok(exe) => agent_host::start(&host_start(launch, &exe, &path)).await,
         Err(error) => Err(error),
@@ -69,6 +48,39 @@ async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&path);
     }
     started
+}
+
+/// Check the profile and write the launch file for `launch`'s checkout
+/// under `<state>/handoff/`, clearing old ones away; where it was written.
+/// An embedded and a cmux launch both hand their launcher one.
+pub(crate) fn write_file(
+    launch: &Launch,
+    checkout: &Embedded,
+    state_dir: &Path,
+) -> Result<PathBuf> {
+    let agent = launch
+        .agent
+        .as_ref()
+        .expect("a launch of linear-tui's own launcher always names its agent");
+    crate::infra::handoff::check_profile(agent)?;
+    let dir = file::handoff_dir(state_dir)?;
+    let written = LaunchFile {
+        version: file::VERSION,
+        identifier: launch.identifier.clone(),
+        title: launch.title.clone(),
+        branch: launch.branch.clone(),
+        repository: checkout.repository.clone(),
+        worktree: WorktreePlanFile::from(&checkout.worktree),
+        setup: checkout.setup.clone(),
+        profile: agent
+            .profile
+            .as_ref()
+            .map(|(var, folder)| (var.to_string(), folder.path.clone())),
+        prompt: launch.prompt.clone(),
+    };
+    let path = file::write(&dir, &written)?;
+    crate::infra::handoff::clear_old(&dir);
+    Ok(path)
 }
 
 /// The host an embedded launch starts: linear-tui's own program `exe`

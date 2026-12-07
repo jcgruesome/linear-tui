@@ -207,9 +207,35 @@ pub enum Refusal {
     /// Nothing can reach an agent: herdr is not running and no `show`
     /// command is configured.
     #[error(
-        "Reaching an agent needs one started with `linear-tui agent start`, herdr, or `show` under `[agent]` in config.toml"
+        "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
     )]
     NoShowCommand,
+    /// A dock in cmux, but linear-tui's own terminal is not one of cmux's.
+    #[error("linear-tui is not running in a cmux terminal")]
+    NotInCmux,
+    /// The agent to dock is in no cmux terminal any more.
+    #[error("The agent's terminal is gone: {0}")]
+    AgentGone(String),
+    /// With `terminal = "cmux"`, the issue's agent came from the `agents`
+    /// command, which linear-tui does not dock, and no `show` command is set.
+    #[error(
+        "The agent on {0} was listed by your `agents` command, which linear-tui does not dock in cmux: set `show` under `[agent]` to reach it"
+    )]
+    NotACmuxAgent(String),
+    /// cmux gave linear-tui's window no ref, so no move can name it.
+    #[error("cmux did not say which window linear-tui is in, so nothing is moved")]
+    NoWindowRef,
+    /// The agent's terminal is in another cmux window than linear-tui's.
+    #[error(
+        "The agent's terminal {0} is in another cmux window: move it to linear-tui's window to dock it"
+    )]
+    OtherWindow(String),
+    /// The terminal to dock is linear-tui's own.
+    #[error("`{0}` is linear-tui's own terminal: it is not docked")]
+    OwnTerminal(String),
+    /// What names the agent's terminal is not a cmux surface.
+    #[error("`{0}` is not a cmux surface")]
+    NotASurface(String),
     /// A hosted agent was started by another version of linear-tui, which
     /// this one cannot show.
     #[error(
@@ -300,6 +326,9 @@ pub enum Refusal {
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),
+    /// The cmux program (`agent.cmux`) names no program linear-tui can run.
+    #[error("{}", cmux_not_found(.0))]
+    CmuxNotFound(String),
     /// A worktree of the issue is already in the repository.
     #[error("A worktree for {identifier} already exists: {path}")]
     WorktreeExists { identifier: String, path: String },
@@ -366,6 +395,18 @@ pub enum Refusal {
     /// A value the setting's kind does not allow.
     #[error("{key}: {reason}")]
     BadValue { key: String, reason: String },
+}
+
+/// Why the cmux program `program` was not found, and what to set: a name
+/// was looked for on `PATH`, a path was looked at as written.
+fn cmux_not_found(program: &str) -> String {
+    if program.contains('/') {
+        format!("{program} is not a program linear-tui can run: check agent.cmux")
+    } else {
+        format!(
+            "{program} is not on PATH: set agent.cmux to its full path, such as /Applications/cmux.app/Contents/Resources/bin/cmux"
+        )
+    }
 }
 
 /// How to give `team` its repositories, after a repository that is not git.

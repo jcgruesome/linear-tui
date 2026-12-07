@@ -1,7 +1,7 @@
-//! Looking at a repository before an embedded hand-off: whether it is git,
-//! its worktrees and remotes, whether the issue's branch is there, and
-//! whether the agent's program can be found. Nothing is changed, and
-//! nothing is fetched.
+//! Looking at a repository before an embedded or cmux hand-off: whether it
+//! is git, its worktrees and remotes, whether the issue's branch is there,
+//! and whether the agent's program (and, for cmux, the cmux program) can be
+//! found. Nothing is changed, and nothing is fetched.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,10 @@ pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
 pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -> Result<Checkout> {
     let git = |repository: &Path, args: &[&str]| git(repository, args, git_env);
     let program_found = on_path(&inspect.program, path);
+    let cmux_found = inspect
+        .cmux
+        .as_deref()
+        .is_some_and(|cmux| on_path(cmux, path));
     let repository = &inspect.repository;
     let mut checkout = Checkout {
         issue_id: inspect.issue_id.clone(),
@@ -42,6 +46,8 @@ pub fn inspect_with(inspect: &Inspect, path: &OsStr, git_env: &[(&str, &str)]) -
         remotes: Vec::new(),
         branch_exists: false,
         program_found,
+        cmux: inspect.cmux.clone(),
+        cmux_found,
     };
     let top = git(repository, &["rev-parse", "--show-toplevel"])?;
     if !top.status.success() {
@@ -241,11 +247,17 @@ mod tests {
         }
 
         fn look(&self, repository: &Path, branch: &str) -> Checkout {
+            self.look_for_cmux(repository, branch, None)
+        }
+
+        /// [`Lab::look`], asking for the cmux program `cmux` too.
+        fn look_for_cmux(&self, repository: &Path, branch: &str, cmux: Option<&str>) -> Checkout {
             let inspect = Inspect {
                 issue_id: IssueId::from("i"),
                 repository: repository.to_path_buf(),
                 branch: branch.to_string(),
                 program: "claude".to_string(),
+                cmux: cmux.map(String::from),
             };
             inspect_with(&inspect, OsStr::new(&self.dir.join("bin")), GIT_ENV).unwrap()
         }
@@ -381,5 +393,32 @@ mod tests {
         fs::copy(&stub, bin.join("claude")).unwrap();
         found = lab.look(&lab.repo(), "");
         assert!(found.program_found);
+    }
+
+    /// The cmux program is looked for when asked, on the same `PATH` as the
+    /// agent's; not asked, it counts as not found.
+    #[test]
+    fn the_cmux_program_is_looked_for_when_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let lab = Lab::new("cmux");
+        let bin = lab.dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("cmux");
+        fs::write(&stub, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let found = lab.look_for_cmux(&lab.repo(), "", Some("cmux"));
+        assert!(found.cmux_found);
+        assert_eq!(found.cmux.as_deref(), Some("cmux"));
+        assert!(
+            lab.look_for_cmux(&lab.repo(), "", Some(stub.to_str().unwrap()))
+                .cmux_found
+        );
+        assert!(
+            !lab.look_for_cmux(&lab.repo(), "", Some("othercmux"))
+                .cmux_found
+        );
+        let none = lab.look(&lab.repo(), "");
+        assert!(!none.cmux_found);
+        assert_eq!(none.cmux, None);
     }
 }

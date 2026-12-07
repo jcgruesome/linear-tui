@@ -138,7 +138,12 @@ impl App {
                     .unwrap_or(0);
                 self.show_popup(Popup::SettingChoice(row.key), index);
             }
-            Kind::Text | Kind::Words | Kind::Number { .. } | Kind::KeyPress | Kind::Paths => {
+            Kind::Text
+            | Kind::Words
+            | Kind::Number { .. }
+            | Kind::KeyPress
+            | Kind::Paths
+            | Kind::Program => {
                 let current = row.value.map(|value| value.to_string());
                 self.view.setting = Input::with(current.as_deref().unwrap_or_default());
                 self.view.setting_key = Some(row.key);

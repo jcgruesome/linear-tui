@@ -9,7 +9,6 @@
 
 #[cfg(unix)]
 use std::path::Path;
-#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -18,8 +17,8 @@ use anyhow::{Result, bail};
 use crate::core::entity::Starter;
 use crate::core::entity::{AgentStart, Launch};
 
-/// How long the command gets to open its pane.
-#[cfg(unix)]
+/// How long the command gets to open its pane. cmux's `new-workspace`
+/// gets the same, on every system.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
 /// The most of the command's stderr line shown to the user, in characters.

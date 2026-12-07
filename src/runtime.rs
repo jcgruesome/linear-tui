@@ -29,6 +29,7 @@ use crate::infra::agent_host::pane::Pane;
 #[cfg(all(unix, feature = "agent-terminal"))]
 use crate::infra::agent_host::protocol::Rgb;
 use crate::infra::agents::CommandWatch;
+use crate::infra::cmux::agents::CmuxWatch;
 use crate::infra::disk::snapshot::{Recorder, timestamp_now};
 use crate::infra::dispatch;
 use crate::infra::herdr::AgentWatch;
@@ -61,6 +62,12 @@ pub struct Runtime {
     agents: Option<AgentWatch>,
     /// What the user's own command says the agents work on; outside herdr.
     listed: Option<CommandWatch>,
+    /// The agents in cmux terminals, listed while the terminal is cmux, and
+    /// the cmux they are listed from.
+    cmux: Option<(crate::core::entity::Cmux, CmuxWatch)>,
+    /// How a watch on cmux is started: [`CmuxWatch::start`], but in tests,
+    /// where it is a stub's and the real cmux can never be reached.
+    start_cmux: StartCmux,
     /// The hosts linear-tui started, listed in the background; only once
     /// `watch_hosts` is called.
     #[cfg(all(unix, feature = "agent-terminal"))]
@@ -115,6 +122,8 @@ impl Runtime {
         // Only the herdr plugin writes the agents file.
         let agents = app.herdr.then(AgentWatch::new).flatten();
         let listed = command_watch(&app, &origin);
+        let start_cmux = default_start_cmux();
+        let cmux = cmux_watch(&app, &start_cmux);
         Self {
             app,
             cache: ui::Cache::default(),
@@ -126,6 +135,8 @@ impl Runtime {
             recorder,
             agents,
             listed,
+            cmux,
+            start_cmux,
             #[cfg(all(unix, feature = "agent-terminal"))]
             hosts: None,
             hosted: Vec::new(),
@@ -168,6 +179,7 @@ impl Runtime {
             self.closing.push(pane);
         }
         self.listed = command_watch(&app, &self.origin);
+        self.cmux = cmux_watch(&app, &self.start_cmux);
         app.set_hosted(self.hosted.clone());
         self.app = app;
         self.client = Arc::new(client);
@@ -341,6 +353,13 @@ impl Runtime {
         {
             self.listed = command_watch(&self.app, &self.origin);
         }
+        let place = self.app.cmux_place();
+        if place.as_ref() != self.cmux.as_ref().map(|(cmux, _)| cmux) {
+            self.cmux = cmux_watch(&self.app, &self.start_cmux);
+            if self.cmux.is_none() {
+                self.app.set_cmux_agents(Vec::new());
+            }
+        }
     }
 
     /// Carry out the commands agents have sent. Returns whether any came.
@@ -458,9 +477,9 @@ impl Runtime {
     /// anything, and a new one must too. This is the second, and fails
     /// closed: should an action that forgot to ask put a key in front of the
     /// agent, ask to open or close a pane, ask herdr to focus an agent's
-    /// pane, run the `show` command, hand the notes to herdr, or give the
-    /// pane the keys, exactly that is undone here and the command is
-    /// refused.
+    /// pane, run the `show` command, dock a cmux agent, hand the notes to
+    /// herdr, or give the pane the keys, exactly that is undone here and the
+    /// command is refused.
     ///
     /// A refused action leaves what the person sees as it was: a key press
     /// ends the status line and cancels a pending restore before the key is
@@ -559,6 +578,20 @@ impl Runtime {
             }
             if let Some(list) = watch.poll() {
                 self.app.set_agents(list);
+                self.dirty = true;
+            }
+        }
+        if let Some((_, watch)) = &mut self.cmux {
+            if agents_changed {
+                watch.ask();
+            }
+            if let Some(answer) = watch.poll() {
+                self.app.set_cmux_agents(answer.agents);
+                // A line in the status bar, once each way: not a popup that
+                // comes back every ten seconds.
+                if let Some(Ok(note) | Err(note)) = answer.note {
+                    self.app.set_status(note);
+                }
                 self.dirty = true;
             }
         }
@@ -745,8 +778,8 @@ struct Reach {
     /// What was queued for the pane's engine.
     sent: Vec<PaneCommand>,
     /// The requests that reach an agent queued (`OpenPane`, `ClosePane`,
-    /// herdr's `Focus`, the `show` command, the notes for herdr), each with
-    /// where it stood in the queue.
+    /// herdr's `Focus`, the `show` command, a cmux `Dock`, the notes for
+    /// herdr), each with where it stood in the queue.
     asked: Vec<(usize, Request)>,
     /// Whether the pane had the keys.
     keys: bool,
@@ -802,7 +835,8 @@ impl Reach {
 
 /// Whether `request` would show an agent's terminal, send one back, or hand
 /// an agent text: open or close a pane, ask herdr to focus an agent's pane,
-/// run the `show` command, or hand the notes to herdr's agent.
+/// run the `show` command, dock a cmux agent beside linear-tui or send it
+/// back, or hand the notes to herdr's agent.
 fn reaches_an_agent(request: &Request) -> bool {
     matches!(
         request,
@@ -811,6 +845,7 @@ fn reaches_an_agent(request: &Request) -> bool {
                 | agent::Request::ClosePane
                 | agent::Request::Focus { .. }
                 | agent::Request::Show(_)
+                | agent::Request::Dock(_)
         ) | Request::Notes(notes::Request::Deliver(_))
     )
 }
@@ -831,6 +866,34 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
             let commands = crate::core::entity::commands(app.harness_command());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
+}
+
+/// How the runtime starts a watch on cmux.
+type StartCmux = Box<dyn Fn(crate::core::entity::Cmux) -> CmuxWatch>;
+
+/// The watch on the agents in cmux, while the terminal of the directory
+/// linear-tui runs in is cmux; none otherwise.
+fn cmux_watch(app: &App, start: &StartCmux) -> Option<(crate::core::entity::Cmux, CmuxWatch)> {
+    app.cmux_place().map(|cmux| (cmux.clone(), start(cmux)))
+}
+
+/// The real watch.
+#[cfg(not(test))]
+fn default_start_cmux() -> StartCmux {
+    Box::new(CmuxWatch::start)
+}
+
+/// Tests never run the real cmux: a runtime of theirs that would watch it
+/// stops the test. Each that wants a watch gives it a stub's
+/// (`Runtime::start_cmux`).
+#[cfg(test)]
+fn default_start_cmux() -> StartCmux {
+    Box::new(|cmux| {
+        panic!(
+            "a test would watch the real cmux ({}): give the runtime a stub watch",
+            cmux.program
+        )
+    })
 }
 
 /// For a request that acts outside linear-tui rather than on Linear: what
@@ -858,8 +921,18 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
                     "would start the agent on {} in linear-tui's own terminal",
                     launch.identifier
                 ),
+                Starter::Cmux(_) => {
+                    format!("would open a cmux workspace for {}", launch.identifier)
+                }
             },
             "Hand-off held: nobody is at the desktop",
+        )),
+        Request::Agent(agent::Request::Dock(dock)) => Some((
+            format!(
+                "would dock the agent on {} beside linear-tui",
+                dock.identifier
+            ),
+            "Agent not moved: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((
             format!("would open the agent on {identifier} in a pane"),
@@ -996,7 +1069,8 @@ mod tests {
     }
 
     /// An action that asked herdr to focus an agent's pane, queued the
-    /// `show` command, or handed the notes to herdr, is caught and undone,
+    /// `show` command, docked a cmux agent, or handed the notes to herdr, is
+    /// caught and undone,
     /// though it forgot to ask `refuse_control`; a board request it added
     /// stays.
     #[test]
@@ -1015,7 +1089,17 @@ mod tests {
                 pane: "w1:p1".into(),
             },
         ));
-        for shown in [focus, show, deliver] {
+        let dock = Request::Agent(agent::Request::Dock(crate::core::entity::Dock {
+            cmux: crate::core::entity::Cmux {
+                program: "cmux".into(),
+                names: vec!["claude".into()],
+            },
+            identifier: "ENG-42".into(),
+            surface: "surface:7".into(),
+            window: None,
+            docked: None,
+        }));
+        for shown in [focus, show, deliver, dock] {
             let mut app = App::new(&Config::default());
             let before = Reach::of(&app);
             app.outbox.requests = [shown.clone(), board.clone()].into();
@@ -1158,6 +1242,51 @@ mod tests {
         );
     }
 
+    /// A headless instance holds a cmux hand-off as it holds an embedded
+    /// one: no workspace opens, and the answer says nobody is at the
+    /// desktop.
+    #[tokio::test]
+    async fn a_headless_instance_holds_a_cmux_hand_off() {
+        let mut app = App::new(&crate::config::Config::default());
+        app.outbox.requests.clear();
+        app.handing_off = Some(("i1".into(), Hands::Keyboard));
+        app.request(Request::Agent(agent::Request::Launch(
+            crate::core::entity::Launch {
+                starter: Starter::Cmux(Box::new(crate::core::entity::CmuxLaunch {
+                    cmux: crate::core::entity::Cmux {
+                        program: "cmux".into(),
+                        names: vec!["claude".into()],
+                    },
+                    checkout: crate::core::entity::Embedded {
+                        repository: "/r/acme-app".into(),
+                        worktree: crate::core::entity::WorktreePlan::None,
+                        setup: None,
+                        organization: None,
+                    },
+                    opened: None,
+                })),
+                issue_id: "i1".into(),
+                identifier: "ENG-42".into(),
+                title: "t".into(),
+                url: String::new(),
+                branch: String::new(),
+                prompt: String::new(),
+                notes: 0,
+                agent: None,
+            },
+        )));
+        let mut runtime = runtime_on(app);
+        runtime.hold_external();
+        runtime.send_queued(Instant::now());
+        assert!(runtime.app.handing_off.is_none());
+        assert_eq!(runtime.held, ["would open a cmux workspace for ENG-42"]);
+        assert!(runtime.receive());
+        assert_eq!(
+            runtime.app.view.status_message.as_deref(),
+            Some("Hand-off held: nobody is at the desktop")
+        );
+    }
+
     /// Once a setting is saved, the main loop reads config.toml back and
     /// the app takes it on: the change shows without a restart.
     #[tokio::test]
@@ -1188,6 +1317,134 @@ mod tests {
         assert_eq!(runtime.app.theme, ocean);
         assert_eq!(runtime.app.view.sidebar.width, 40);
         assert_eq!(runtime.app.view.status_message.as_deref(), Some("Saved"));
+    }
+
+    /// A runtime in a scratch directory whose config.toml says `text`, its
+    /// watch on cmux started by a stub that lists `agents` and counts its
+    /// starts (and which cmux each was for).
+    fn runtime_watching_cmux(
+        name: &str,
+        text: &str,
+        agents: Vec<crate::core::entity::AgentLink>,
+    ) -> (
+        Runtime,
+        PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "linear-tui-runtime-cmux-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut app = App::new(&Config::default());
+        app.outbox.requests.clear();
+        app.directory = Some(crate::interface::tui::app::Directory {
+            workspace: dir.clone(),
+            cwd: dir.clone(),
+        });
+        let origin = Origin {
+            workspace: dir.clone(),
+            cwd: dir.clone(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
+        let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&started);
+        runtime.start_cmux = Box::new(move |cmux| {
+            seen.lock().unwrap().push(cmux.program.clone());
+            let agents = agents.clone();
+            CmuxWatch::from_lister(move || Ok(agents.clone()))
+        });
+        (runtime, path, started)
+    }
+
+    /// The config read back.
+    fn read_back(runtime: &mut Runtime) {
+        runtime
+            .tx
+            .send(Message::SettingsChanged(Default::default()))
+            .unwrap();
+        assert!(runtime.receive());
+    }
+
+    /// Settle until `cond` holds of the app, or fail after a while.
+    fn settle_for(runtime: &mut Runtime, what: &str, cond: impl Fn(&App) -> bool) {
+        let started = Instant::now();
+        while !cond(&runtime.app) {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            runtime.settle(false, Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The watch on cmux starts once the terminal becomes cmux, starts again
+    /// when the cmux program changes, and its answers mark the rows; once
+    /// the terminal leaves cmux, it stops and its agents are cleared.
+    #[tokio::test]
+    async fn the_cmux_watch_follows_the_settings() {
+        let agent = crate::core::entity::AgentLink {
+            pane: "surface:7".into(),
+            workspace: None,
+            workspace_label: None,
+            agent: "claude".into(),
+            status: crate::core::entity::AgentStatus::Unknown,
+            cwd: None,
+            issue: Some("ENG-42".into()),
+            source: crate::core::entity::AgentSource::Cmux,
+            window: Some("window:1".into()),
+        };
+        let (mut runtime, path, started) = runtime_watching_cmux("follows", "", vec![agent]);
+        assert!(runtime.cmux.is_none());
+        std::fs::write(
+            &path,
+            "[agent]\nterminal = \"cmux\"\ncmux = \"/nowhere/cmux\"\n",
+        )
+        .unwrap();
+        read_back(&mut runtime);
+        assert_eq!(*started.lock().unwrap(), ["/nowhere/cmux"]);
+        settle_for(&mut runtime, "the cmux agent marking its row", |app| {
+            app.agent_for("ENG-42").is_some()
+        });
+        std::fs::write(
+            &path,
+            "[agent]\nterminal = \"cmux\"\ncmux = \"/elsewhere/cmux\"\n",
+        )
+        .unwrap();
+        read_back(&mut runtime);
+        assert_eq!(
+            *started.lock().unwrap(),
+            ["/nowhere/cmux", "/elsewhere/cmux"]
+        );
+        read_back(&mut runtime);
+        assert_eq!(
+            started.lock().unwrap().len(),
+            2,
+            "unchanged settings keep the watch"
+        );
+        std::fs::write(&path, "[agent]\nterminal = \"embedded\"\n").unwrap();
+        read_back(&mut runtime);
+        assert!(runtime.cmux.is_none());
+        assert!(runtime.app.agent_for("ENG-42").is_none());
+    }
+
+    /// A listing that starts failing says so once in the status bar.
+    #[tokio::test]
+    async fn a_failing_cmux_listing_shows_once() {
+        let (mut runtime, path, _) = runtime_watching_cmux("failing", "", Vec::new());
+        runtime.start_cmux = Box::new(|_| {
+            CmuxWatch::from_lister(|| anyhow::bail!("cmux did not answer: no socket"))
+        });
+        std::fs::write(&path, "[agent]\nterminal = \"cmux\"\n").unwrap();
+        read_back(&mut runtime);
+        settle_for(&mut runtime, "the failure said", |app| {
+            app.view.status_message.as_deref()
+                == Some("The agents in cmux could not be listed: cmux did not answer: no socket")
+        });
     }
 
     /// A new session lists the agents with its own command.
@@ -1816,7 +2073,10 @@ mod tests {
         }
 
         /// The control channel cannot scroll a pane: the scroll keys are keys
-        /// the pane holds, and the pane is the person's.
+        /// the pane holds, and the pane is the person's. While the pane has
+        /// the keys, the control channel changes nothing on screen
+        /// (`agent::drive`), so the scroll is refused as every acting command
+        /// is.
         #[tokio::test]
         async fn the_control_channel_cannot_scroll_a_pane() {
             let (mut runtime, tx, mut terminal) = controlled();
@@ -2119,6 +2379,53 @@ mod tests {
             let reply = asked(&mut runtime, &tx, &mut terminal, press("j"));
             assert_eq!(reply.error, None);
             assert_eq!(runtime.app.selected_index(), 1);
+        }
+
+        /// `g w` on a cmux agent from the control channel is refused: nothing
+        /// is held, and no dock is sent.
+        #[tokio::test]
+        async fn g_w_on_a_cmux_agent_from_the_control_channel_is_refused() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            runtime.hold_external();
+            runtime.app.set_hosted(Vec::new());
+            runtime.app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+                terminal: crate::core::entity::Terminal::Cmux,
+                handoff: None,
+                here_harness: None,
+                here_profile: None,
+                harness_command: None,
+                cmux: "cmux".into(),
+                here: "/r/here".into(),
+                teams: Default::default(),
+                general: Default::default(),
+                here_entry: Default::default(),
+                repositories: Vec::new(),
+            });
+            runtime
+                .app
+                .set_cmux_agents(vec![crate::core::entity::AgentLink {
+                    pane: "surface:7".into(),
+                    workspace: None,
+                    workspace_label: None,
+                    agent: "claude".into(),
+                    status: AgentStatus::Unknown,
+                    cwd: None,
+                    issue: Some("ENG-42".into()),
+                    source: crate::core::entity::AgentSource::Cmux,
+                    window: Some("window:1".into()),
+                }]);
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
+            assert_eq!(reply.error, Some(keyboard_only()));
+            runtime.send_queued(Instant::now());
+            assert!(runtime.held.is_empty(), "{:?}", runtime.held);
+            assert!(
+                !runtime
+                    .app
+                    .outbox
+                    .requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Agent(agent::Request::Dock(_))))
+            );
         }
 
         /// A headless instance refuses `g w` from the control channel before
@@ -2477,6 +2784,7 @@ mod tests {
                 here_harness: None,
                 here_profile: None,
                 harness_command: None,
+                cmux: "cmux".into(),
                 here: "/r/here".into(),
                 teams: [("ENG".to_string(), vec!["/r/acme-app".into()])]
                     .into_iter()
@@ -2518,6 +2826,8 @@ mod tests {
                 remotes: Vec::new(),
                 branch_exists: false,
                 program_found: true,
+                cmux: inspect.cmux,
+                cmux_found: false,
             };
             runtime
                 .tx
@@ -2795,30 +3105,61 @@ mod tests {
         }
 
         /// How `g w` shows an agent outside linear-tui: herdr's plugin
-        /// focuses its pane, or the `show` command brings its terminal
+        /// focuses its pane, the `show` command brings its terminal beside
+        /// linear-tui, or, with `terminal = "cmux"`, a cmux agent is docked
         /// beside linear-tui.
         #[derive(Debug, Clone, Copy)]
         enum Route {
             Herdr,
             Show,
+            Cmux,
         }
 
-        const ROUTES: [Route; 2] = [Route::Herdr, Route::Show];
+        const ROUTES: [Route; 3] = [Route::Herdr, Route::Show, Route::Cmux];
+
+        /// The settings of `terminal = "cmux"`, the cmux program `cmux`.
+        fn cmux_settings() -> crate::core::entity::HandoffSettings {
+            crate::core::entity::HandoffSettings {
+                terminal: crate::core::entity::Terminal::Cmux,
+                handoff: None,
+                here_harness: None,
+                here_profile: None,
+                harness_command: None,
+                cmux: "cmux".into(),
+                here: std::path::PathBuf::from("/r/here"),
+                teams: Default::default(),
+                general: Default::default(),
+                here_entry: Default::default(),
+                repositories: Vec::new(),
+            }
+        }
 
         /// ENG-42 under the cursor, with an agent on it that `route` shows;
         /// no host and no pane. Nothing is queued.
         fn app_by(route: Route) -> App {
             let mut app = app_with_issues();
+            let agents: Vec<crate::core::entity::AgentLink> = serde_json::from_str(
+                r#"[{"pane":"w1:p1","agent":"claude","status":"working","issue":"ENG-42"}]"#,
+            )
+            .unwrap();
             match route {
                 Route::Herdr => app.herdr = true,
                 Route::Show => app.show = Some("dock".into()),
+                Route::Cmux => app.handoff_settings = Some(cmux_settings()),
             }
-            app.set_agents(
-                serde_json::from_str(
-                    r#"[{"pane":"w1:p1","agent":"claude","status":"working","issue":"ENG-42"}]"#,
-                )
-                .unwrap(),
-            );
+            match route {
+                Route::Herdr | Route::Show => app.set_agents(agents),
+                Route::Cmux => app.set_cmux_agents(
+                    agents
+                        .into_iter()
+                        .map(|agent| crate::core::entity::AgentLink {
+                            pane: "surface:7".into(),
+                            source: crate::core::entity::AgentSource::Cmux,
+                            ..agent
+                        })
+                        .collect(),
+                ),
+            }
             app.outbox.requests.clear();
             app.outbox.agents_changed = false;
             app
@@ -2837,7 +3178,13 @@ mod tests {
         fn shown_by(
             route: Route,
         ) -> (Runtime, mpsc::UnboundedSender<Asked>, Terminal<TestBackend>) {
-            let mut runtime = runtime_on(app_by(route));
+            let mut app = app_by(route);
+            // No watch on cmux: the Cmux route's agent is set on the app, and
+            // a test never runs the real cmux. The settings go back once the
+            // runtime is built, so `g w` docks as with `terminal = "cmux"`.
+            let settings = app.handoff_settings.take();
+            let mut runtime = runtime_on(app);
+            runtime.app.handoff_settings = settings;
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
             let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
@@ -2845,7 +3192,7 @@ mod tests {
             (runtime, tx, terminal)
         }
 
-        /// The herdr focus requests and `show` commands queued.
+        /// The herdr focus requests, `show` commands and cmux docks queued.
         fn shows(app: &App) -> usize {
             app.outbox
                 .requests
@@ -2853,7 +3200,11 @@ mod tests {
                 .filter(|request| {
                     matches!(
                         request,
-                        Request::Agent(agent::Request::Focus { .. } | agent::Request::Show(_))
+                        Request::Agent(
+                            agent::Request::Focus { .. }
+                                | agent::Request::Show(_)
+                                | agent::Request::Dock(_)
+                        )
                     )
                 })
                 .count()
@@ -2971,9 +3322,10 @@ mod tests {
             asked(runtime, tx, terminal, last)
         }
 
-        /// The control channel shows no agent through herdr or a `show`
-        /// command: `g w` and its palette entry are refused, nothing is
-        /// asked of herdr or run, and the agents list is not read again;
+        /// The control channel shows no agent through herdr, a `show`
+        /// command or a cmux dock: `g w` and its palette entry are refused,
+        /// nothing is asked of herdr, run or docked, and the agents list is
+        /// not read again;
         /// the palette's leaves the status line as it was.
         #[tokio::test]
         async fn the_control_channel_cannot_show_an_agent_through_herdr_or_a_show_command() {
@@ -3013,6 +3365,7 @@ mod tests {
             for route in ROUTES {
                 let (mut runtime, tx, mut terminal) = shown_by(route);
                 runtime.app.set_agents(vec![]);
+                runtime.app.set_cmux_agents(vec![]);
                 runtime.app.outbox.agents_changed = false;
                 let reply = asked(&mut runtime, &tx, &mut terminal, press("gw"));
                 assert!(refused(&reply), "{route:?}: {reply:?}");
@@ -3021,8 +3374,8 @@ mod tests {
             }
         }
 
-        /// A headless instance refuses `g w` through herdr or a `show`
-        /// command before anything is held.
+        /// A headless instance refuses `g w` through herdr, a `show`
+        /// command or a cmux dock before anything is held.
         #[tokio::test]
         async fn a_headless_instance_refuses_g_w_through_herdr_or_a_show_command() {
             for route in ROUTES {
@@ -3200,8 +3553,9 @@ mod tests {
             }
         }
 
-        /// The person's own `g w` still shows the agent through herdr or the
-        /// `show` command, after the control channel's was refused.
+        /// The person's own `g w` still shows the agent through herdr, the
+        /// `show` command or a cmux dock, after the control channel's was
+        /// refused.
         #[tokio::test]
         async fn the_persons_g_w_still_shows_the_agent_through_herdr_or_a_show_command() {
             for route in ROUTES {
@@ -3219,6 +3573,13 @@ mod tests {
                         identifier: "ENG-42".into(),
                         pane: "w1:p1".into(),
                     }),
+                    Route::Cmux => agent::Request::Dock(crate::core::entity::Dock {
+                        cmux: runtime.app.cmux_place().unwrap(),
+                        identifier: "ENG-42".into(),
+                        surface: "surface:7".into(),
+                        window: None,
+                        docked: None,
+                    }),
                 };
                 assert_eq!(
                     runtime.app.outbox.requests,
@@ -3231,10 +3592,11 @@ mod tests {
 
         /// No binding (alone and after `g`) and no palette entry from the
         /// control channel asks herdr to focus an agent, runs the `show`
-        /// command, or hands the notes to an agent, even once the frames
-        /// after it are drawn: with a herdr agent on the issue, and with a
-        /// `show` command set, on the list and in the issue's detail, a note
-        /// written.
+        /// command, docks a cmux agent, or hands the notes to an agent, even
+        /// once the frames after it are drawn: with a herdr agent on the
+        /// issue, with a `show` command set, and with a cmux agent and
+        /// `terminal = "cmux"`, on the list and in the issue's detail, a
+        /// note written.
         #[tokio::test]
         async fn no_control_command_reaches_an_agent_through_herdr_or_a_show_command() {
             let presses = bound_presses();

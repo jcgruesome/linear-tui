@@ -148,27 +148,44 @@ impl Lab {
             .unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The user's shell, as `--keep-open` starts it: says where it started.
+        let shell = self.shell();
+        fs::write(
+            &shell,
+            format!("#!/bin/sh\npwd -P > '{o}/shell-pwd'\nenv > '{o}/shell-env'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// The stub `$SHELL`.
+    fn shell(&self) -> PathBuf {
+        self.dir.join("bin").join("shell")
+    }
+
+    /// Each agent resolves to its stub, and `nosuch` to nothing, on the
+    /// lab's `PATH`, by the rule a program is started by (`posix_spawnp`):
+    /// the first folder holding an executable regular file of that name.
+    /// Resolved here rather than by a shell, so no second process can fail
+    /// unseen; a failure says what each folder of `PATH` holds.
     fn assert_stubs_win(&self) {
         for name in AGENTS {
-            let found = self
-                .command("sh")
-                .args(["-c", &format!("command -v {name}")])
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(found.stdout).unwrap().trim(),
-                self.dir.join("bin").join(name).to_str().unwrap(),
-                "{name} must resolve to the stub"
+            let stub = self.dir.join("bin").join(name);
+            let resolved = resolve_on_path(name, &self.path);
+            assert!(
+                resolved.as_deref() == Some(stub.as_path()),
+                "{name} must resolve to the stub {}, but resolves to {:?}; on PATH: {}",
+                stub.display(),
+                resolved,
+                path_report(name, &self.path)
             );
         }
-        let nosuch = self
-            .command("sh")
-            .args(["-c", "command -v nosuch"])
-            .output()
-            .unwrap();
-        assert!(!nosuch.status.success(), "nosuch must not be found");
+        assert_eq!(
+            resolve_on_path("nosuch", &self.path),
+            None,
+            "nosuch must not be found; on PATH: {}",
+            path_report("nosuch", &self.path)
+        );
     }
 
     /// A command with the scratch environment and nothing inherited.
@@ -279,6 +296,56 @@ impl Lab {
         }
     }
 
+    /// `linear-tui agent launch --keep-open <file> -- <words>`, with
+    /// `$SHELL` the stub when `shell` (else unset), `input` on stdin, in
+    /// `cwd`.
+    fn launch_keep_open(
+        &self,
+        file: &Path,
+        words: &[&str],
+        shell: bool,
+        input: &str,
+        cwd: &Path,
+    ) -> Ran {
+        let mut command = self.command(BIN);
+        command
+            .args(["agent", "launch", "--keep-open"])
+            .arg(file)
+            .arg("--")
+            .args(words)
+            .current_dir(cwd);
+        if shell {
+            command.env("SHELL", self.shell());
+        }
+        let mut child = {
+            let _starting = STUBS.read().unwrap();
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let pid = child.id();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            // A launcher that never reads its input may have ended already.
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        Ran {
+            output: child.wait_with_output().unwrap(),
+            pid,
+        }
+    }
+
+    /// Where the stub shell started, or `None` when it never ran.
+    fn shell_pwd(&self) -> Option<PathBuf> {
+        fs::read_to_string(self.out("shell-pwd"))
+            .ok()
+            .map(|p| PathBuf::from(p.trim_end()))
+    }
+
     fn out(&self, file: &str) -> PathBuf {
         self.dir.join("out").join(file)
     }
@@ -319,6 +386,37 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The first file named `name` in a folder of `path` that is a regular
+/// file someone may execute, as `posix_spawnp` finds a program.
+fn resolve_on_path(name: &str, path: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// What each folder of `path` holds for `name`, for a failure to say.
+fn path_report(name: &str, path: &str) -> String {
+    std::env::split_paths(path)
+        .map(|dir| {
+            let file = dir.join(name);
+            match fs::metadata(&file) {
+                Ok(meta) => format!(
+                    "{}: {}, mode {:o}, {} bytes",
+                    file.display(),
+                    if meta.is_file() { "file" } else { "not a file" },
+                    meta.permissions().mode() & 0o777,
+                    meta.len()
+                ),
+                Err(error) => format!("{}: {error}", file.display()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -676,4 +774,146 @@ fn a_missing_launch_file_is_refused() {
         "{stderr}"
     );
     assert!(!lab.agent_ran());
+}
+
+/// With `--keep-open`, a failed setup is followed by the user's shell in the
+/// worktree it left, so the message stays on screen; the agent never runs.
+#[test]
+fn with_keep_open_a_failed_setup_starts_the_shell_in_the_worktree_left() {
+    let lab = Lab::new("keep-setup");
+    let (path, plan) = lab.git_plan(&lab.repo());
+    let file = lab.launch_file(&lab.repo(), plan, Some("exit 3"), None);
+    let ran = lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir);
+    ran.assert_ok();
+    let stderr = ran.stderr();
+    assert!(stderr.contains("running setup failed"), "{stderr}");
+    assert!(stderr.contains("was left in place"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("Starting your shell in {}", path.display())),
+        "{stderr}"
+    );
+    assert_eq!(lab.shell_pwd(), Some(canonical(&path)));
+    assert!(!lab.agent_ran(), "the agent ran after a failed setup");
+}
+
+/// With `--keep-open`, a failure before any worktree was made starts the
+/// shell in the repository.
+#[test]
+fn with_keep_open_a_failure_before_any_worktree_starts_the_shell_in_the_repository() {
+    let lab = Lab::new("keep-none");
+    let file = lab.launch_file(
+        &lab.repo(),
+        json!({"kind": "command", "command": "true"}),
+        None,
+        None,
+    );
+    let ran = lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir);
+    ran.assert_ok();
+    assert!(ran.stderr().contains("added none"), "{}", ran.stderr());
+    assert_eq!(lab.shell_pwd(), Some(canonical(&lab.repo())));
+    assert!(!lab.agent_ran());
+}
+
+/// With `--keep-open`, a launch file that cannot be read starts the shell
+/// where the launcher runs.
+#[test]
+fn with_keep_open_an_unreadable_launch_file_starts_the_shell_where_it_runs() {
+    let lab = Lab::new("keep-missing");
+    let cwd = lab.dir.join("home");
+    let ran = lab.launch_keep_open(
+        &lab.dir.join("state/handoff/ENG-42-1.json"),
+        &["claude"],
+        true,
+        "",
+        &cwd,
+    );
+    ran.assert_ok();
+    assert!(
+        ran.stderr().contains("reading the launch file failed"),
+        "{}",
+        ran.stderr()
+    );
+    assert_eq!(lab.shell_pwd(), Some(canonical(&cwd)));
+}
+
+/// With `--keep-open` and no `$SHELL`, the launcher says so and waits for
+/// Enter before its terminal closes.
+#[test]
+fn with_keep_open_and_no_shell_it_waits_for_enter() {
+    let lab = Lab::new("keep-no-shell");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
+    let ran = lab.launch_keep_open(&file, &["claude"], false, "\n", &lab.dir);
+    ran.assert_failed();
+    let said = format!("{}{}", ran.stdout(), ran.stderr());
+    assert!(said.contains("$SHELL is not set"), "{said}");
+    assert!(said.contains("press Enter"), "{said}");
+    assert_eq!(lab.shell_pwd(), None);
+}
+
+/// With `--keep-open`, a launch that works still becomes the agent.
+#[test]
+fn with_keep_open_a_good_launch_still_becomes_the_agent() {
+    let lab = Lab::new("keep-good");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), None, None);
+    let ran = lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir);
+    ran.assert_ok();
+    assert_eq!(lab.read("pid").trim(), ran.pid.to_string());
+    assert_eq!(lab.argv(), ["claude", PROMPT]);
+    assert_eq!(lab.shell_pwd(), None);
+}
+
+/// `--keep-open` is only ever first: after the file it is a usage error,
+/// and the file is left untouched.
+#[test]
+fn keep_open_after_the_file_is_a_usage_error() {
+    let lab = Lab::new("keep-late");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), None, None);
+    let before = fs::read_to_string(&file).unwrap();
+    let mut command = lab.command(BIN);
+    command
+        .args(["agent", "launch"])
+        .arg(&file)
+        .args(["--keep-open", "--", "claude"])
+        .env("SHELL", lab.shell());
+    let ran = Lab::spawn(&mut command).wait_with_output().unwrap();
+    assert_eq!(ran.status.code(), Some(1));
+    let stderr = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        stderr.contains("reading the launch file failed: usage:"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(lab.shell_pwd(), None);
+    assert!(!lab.agent_ran());
+}
+
+/// A kept-open shell is the user's own: the agent's profile variable,
+/// which reaches the agent alone, is not in it.
+#[test]
+fn with_keep_open_the_shell_does_not_see_the_profile() {
+    let lab = Lab::new("keep-profile");
+    let folder = lab.dir.join("p");
+    let file = lab.launch_file(
+        &lab.repo(),
+        json!({"kind": "none"}),
+        Some("exit 1"),
+        Some(("CLAUDE_CONFIG_DIR", folder)),
+    );
+    lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir)
+        .assert_ok();
+    let env = lab.read("shell-env");
+    assert!(!env.contains("CLAUDE_CONFIG_DIR"), "env was: {env}");
+}
+
+/// With `--keep-open` a failed launch still records its step, for the
+/// issue's row and `agent list`.
+#[test]
+fn with_keep_open_a_failed_launch_still_records_its_step() {
+    let lab = Lab::new("keep-records");
+    let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
+    lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir)
+        .assert_ok();
+    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let recorded: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(recorded["step"], "running setup");
 }

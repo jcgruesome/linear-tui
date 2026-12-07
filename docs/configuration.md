@@ -32,7 +32,8 @@ control = true                          # let agents work a running linear-tui
 # harness = "claude"                    # the coding agent a hand-off starts
 # harness_command = "mytool --chat"     # the command, when harness = "custom"
 # harness_profile = "~/.claude-acme"    # the folder the agent keeps its account in
-# terminal = "embedded"                 # where `g h` starts the agent: "embedded" or "command"
+# terminal = "embedded"                 # where `g h` starts the agent: "embedded", "command" or "cmux"
+# cmux = "cmux"                         # the cmux program, for terminal = "cmux"
 # worktree = "git"                      # the agent's checkout: "git", "command" or "none"
 # worktree_dir = "../{repo}-worktrees"  # where a git worktree is made
 # worktree_command = "path/to/new-worktree.sh"  # makes the worktree, for worktree = "command"
@@ -128,7 +129,8 @@ for each theme.
 | --- | --- | --- |
 | `control` | `true` | Whether a running linear-tui takes commands from agents (`linear-tui tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `linear-tui --headless` needs it on. |
 | `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and linear-tui, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits linear-tui, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops linear-tui at launch with an error naming `agent.leave_key`; `linear-tui config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key linear-tui also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every build. |
-| `terminal` | the rule | Where `g` `h` and `linear-tui issue handoff` start the agent: `"embedded"`, linear-tui's own terminal ([The built-in hand-off](#the-built-in-hand-off)), or `"command"`, the `handoff` command ([below](#the-hand-off-command)). Unset, it is `"command"` when a `handoff` command is set for the directory, else `"embedded"`; `linear-tui config list` says which rule gave it. Shown as "Where agents start". |
+| `terminal` | the rule | Where `g` `h` and `linear-tui issue handoff` start the agent: `"embedded"`, linear-tui's own terminal ([The built-in hand-off](#the-built-in-hand-off)), `"command"`, the `handoff` command ([below](#the-hand-off-command)), or `"cmux"`, a cmux workspace per agent ([In cmux](#in-cmux)). Unset, it is `"command"` when a `handoff` command is set for the directory, else `"embedded"`, never `"cmux"`; `linear-tui config list` says which rule gave it. Shown as "Where agents start". |
+| `cmux` | `"cmux"` | The cmux program, for `terminal = "cmux"`: a name found on the `PATH` linear-tui was started with, or a full path (from `/` or `~/`), such as `/Applications/cmux.app/Contents/Resources/bin/cmux`. Set it to the full path when linear-tui is started outside a shell (from a launcher or the Dock), which often leaves cmux off its `PATH`. Under `[agent]` only: the cmux program belongs to the machine, not to a repository, so `cmux` in a `[workspaces."<path>"]` entry is warned of as an unknown key. A relative path, several words, or a word starting with `-` is refused. Shown as "cmux program". |
 | `worktree` | `"git"` | The checkout a built-in hand-off makes for the agent: `"git"`, a git worktree and branch from the remote's default branch; `"command"`, the one `worktree_command` makes; `"none"`, the repository itself. Shown as "Worktree". |
 | `worktree_dir` | `"../{repo}-worktrees"` | Where a git worktree is made, relative to the repository unless a full path or from `~/`; `{repo}` is the repository's folder name. Shown as "Worktree folder". |
 | `worktree_command` | unset | For `worktree = "command"`: a shell command run in the repository that adds exactly one worktree. Shown as "Worktree command". |
@@ -222,6 +224,8 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | git will not work in the repository, as someone else owns it ("dubious ownership") | git's `safe.directory`, or the folder's owner |
 | The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `agent.harness_command` with a full path, or a name on `PATH` |
 | The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` linear-tui was started with |
+| `terminal = "cmux"` and the cmux program is not found (on `PATH`, or at the path given) | `agent.cmux`, to cmux's full path |
+| `terminal = "cmux"` and the issue's identifier does not read as one (it names the workspace) | Nothing to set: hand it off with another terminal |
 | A worktree of the issue exists (a path holding `-eng-42-`, `/eng-42` and the like, any case; never the repository's own folder) | Remove it, or work in it |
 | `worktree = "git"` and the issue's branch exists | Delete or rename the branch |
 | `worktree = "git"` and the repository has no remote, or several and none is `origin` | Add a remote, or `agent.worktree` to `command` |
@@ -278,13 +282,107 @@ launcher that never ran is deleted with the old prompt files, after a day.
 The launcher is `linear-tui agent launch`, a hidden command for linear-tui's
 own use.
 
+### In cmux
+
+With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
+[examples/handoff](../examples/handoff/README.md) do, with no script and no
+`jq`:
+
+- **The hand-off** is the built-in one above, step for step (the look first,
+  the same refusals, the launcher making the worktree and running `setup`),
+  except where the agent runs: a new cmux workspace named after the issue
+  (`ENG-42`), opened in the repository, runs the launcher; the workspace is
+  told linear-tui's state directory (`LINEAR_TUI_STATE_DIR`, as cmux's
+  `--env`), so the launcher finds its file whatever set it. No embedded
+  terminal is needed, so a `cargo install` build without
+  `--features agent-terminal` hands off in cmux too. The cmux program
+  (`agent.cmux`) is looked for in the same look as the agent's program, and
+  a hand-off is refused, naming `agent.cmux`, when it is not found.
+- **Docked at once, for a person.** When you press `g` `h` in linear-tui
+  running in a cmux terminal, the new workspace is docked to the right of
+  linear-tui, with the keys left on linear-tui. Through the control channel
+  (`linear-tui tui press "g h"`) or from the command line
+  (`linear-tui issue handoff`, which prints `The agent runs in the cmux
+  workspace ENG-42.`), the workspace opens and nothing is docked: the status
+  line adds `g w docks it`. linear-tui run in another terminal opens the
+  workspace without docking it. A hand-off you pressed that is not docked
+  says why (`not docked: linear-tui is not running in a cmux terminal`, `not
+  docked: cmux did not show the new workspace`, and so on). Only a new
+  workspace named after the issue, with one terminal, is docked: one you
+  open meanwhile never is. When `new-workspace` does not answer in time,
+  linear-tui reads the tree again: if the workspace opened, the hand-off
+  stands, undocked; if not, it fails; if the tree cannot be read either,
+  it fails and says to check cmux before handing off again, and the
+  launcher's file is kept (cleared after a day) in case the workspace still
+  opens. A dock that fails says so; the hand-off
+  stands.
+- **A failed step** leaves the workspace open: the launcher prints the step
+  and the reason, names a worktree it left in place, then starts your
+  `$SHELL` there (in the worktree left, else the repository), so you can look
+  at it. With no `$SHELL` it says so and waits for Enter. The issue's row is
+  not marked `✗`: the failure shows in the workspace.
+- **Which agents are listed.** While the terminal is `cmux`, linear-tui reads
+  `cmux tree --all --json` every 10 seconds and after a hand-off or `g` `w`,
+  and marks an issue's row for each cmux terminal running an agent in a
+  checkout whose branch names the issue (`feat/eng-42-fix` is `ENG-42`). A
+  process is an agent when its program, or the script `node`, `bun` or
+  `deno` runs, is one of the known agents' commands (or a custom agent's
+  first word); the rest of its arguments, where the prompt is, are never
+  read, so `vim pi` or `env claude` is not an agent. cmux reports no state,
+  so every cmux agent reads `unknown`. An `agents` command left set beside
+  `terminal = "cmux"` is still run, but a cmux agent comes first on its
+  issue. When the listing fails (cmux not answering, a tree linear-tui
+  cannot read), no cmux agent is marked; the status bar says so once, and
+  once more when the listing works again.
+- **`g` `w`** on an issue with a cmux agent docks it beside linear-tui. The
+  agent this linear-tui docked last goes back first, to a workspace named
+  after its issue, but only when cmux's tree still shows it beside
+  linear-tui: nothing else beside linear-tui is ever moved (a split you
+  placed there yourself stays), and after linear-tui restarts nothing is
+  sent back until it has docked something. On an agent already beside
+  linear-tui, `g` `w` sends it back. linear-tui's own terminal is never
+  listed or docked, even when an agent shares it (one suspended in the
+  shell linear-tui runs in). A dock is made within linear-tui's own cmux
+  window, every move naming it (`--window`): an agent in another window is
+  refused, and so is any dock when cmux's tree does not name linear-tui's
+  window. The agent
+  keeps running throughout. The workspace the agent left is closed only when
+  cmux's tree, read again after the move, shows it empty; one that still
+  holds anything (your editor, another agent, a browser) is left alone. Through the control channel it is refused, as
+  for the embedded pane.
+
+`g` `w` in cmux is refused, saying so, when:
+
+| Refused when | What to change |
+| --- | --- |
+| linear-tui is not running in a cmux terminal | Run linear-tui in a cmux terminal |
+| The agent's terminal is gone | Nothing: the agent's terminal was closed |
+| The agent is in another cmux window | Move it to linear-tui's window |
+| cmux did not say which window linear-tui is in | Nothing linear-tui can set: report it with your cmux version |
+| The terminal is linear-tui's own | Nothing: an agent sharing linear-tui's terminal is not docked |
+
+cmux is run as a program with its arguments, never through a shell. The one
+thing cmux runs as shell text, the workspace's command, holds only
+linear-tui's own program, fixed words, the launcher's file and the agent's
+words, each in single quotes; a path holding a `'`, `\` or a control
+character (a home folder named `o'brien`) is refused before cmux runs. The
+issue's title, branch and first message travel in the launcher's private
+file only. As in linear-tui's own terminal, no flag that skips an agent's
+trust or permission prompts is ever added: a prompt shows in the workspace.
+
+cmux runs on macOS. On Windows the settings load and save, a cmux hand-off
+or dock is refused with "cmux needs a Unix system", and the listing finds no
+agents: the status bar says once that "The agents in cmux could not be
+listed: cmux needs a Unix system", and the log notes each try.
+
 ### The hand-off command
 
 With `terminal = "command"`, or with `handoff` set and `terminal` unset, `g`
 `h` runs your own `handoff` command, exactly as before this setting existed.
 None of the built-in hand-off's settings apply to it, and `[teams]` is not
 consulted: it runs in the directory linear-tui runs in. It is the way to do
-what the settings cannot, such as opening the agent in a cmux workspace.
+what the settings cannot, such as opening the agent in a terminal linear-tui
+does not know.
 
 linear-tui runs the command with `sh -c` in the repository's directory, and
 gives it the issue in these environment variables. Treat all of them as
