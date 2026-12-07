@@ -2,9 +2,19 @@
 //! about, and where the prompt goes. The rules are `usecase::notes`.
 
 use super::*;
-use crate::core::entity::Handoff;
-use crate::core::entity::Subject;
-use crate::core::usecase::notes::{self, Delivery};
+use crate::core::entity::{Handoff, PaneCommand, Subject};
+use crate::core::usecase::Refusal;
+use crate::core::usecase::notes::{self, Delivery, PaneState, PaneTarget};
+
+/// Notes on their way into an agent's pane: kept until it says it took
+/// them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotesPasting {
+    /// The issue whose agent they were pasted into.
+    pub identifier: String,
+    /// The notes the prompt carries.
+    pub sent: Notes,
+}
 
 impl App {
     /// `n`: a note on the issue under the cursor — or on the view, where
@@ -48,18 +58,31 @@ impl App {
     }
 
     /// `Ctrl+S`: send the notes as one prompt. Not from the control channel
-    /// wherever they would reach an agent (`notes::send`).
+    /// wherever they would reach an agent (`notes::send`): inside herdr, or
+    /// while an agent's pane is open.
+    ///
+    /// Into the pane, the prompt is pasted and the pane takes the keys: what
+    /// the person does next is read it and press Enter, which must reach the
+    /// agent.
     pub fn send_notes(&mut self) {
         let view = self.view_label();
         let control = self.hands == Hands::Control;
-        let sent = notes::send(
-            &mut self.notes,
-            view,
-            self.herdr,
-            control,
-            self.pane.is_some(),
-        );
-        if sent == Err(crate::core::usecase::Refusal::KeyboardOnly) {
+        let pasting = self.notes_pasting.is_some();
+        let pane = self.pane.as_ref().map(|pane| PaneTarget {
+            identifier: pane.identifier.clone(),
+            state: match pane.phase {
+                _ if pasting => PaneState::Pasting,
+                // Open with nothing shown yet: its modes are not known.
+                PanePhase::Opening => PaneState::Opening,
+                PanePhase::Open if pane.screen.rows == 0 => PaneState::Opening,
+                PanePhase::Open => PaneState::Open {
+                    bracketed_paste: pane.screen.modes.bracketed_paste,
+                },
+                PanePhase::Exited | PanePhase::Lost(_) => PaneState::Ended,
+            },
+        });
+        let sent = notes::send(&mut self.notes, view, self.herdr, pane.as_ref(), control);
+        if sent == Err(Refusal::KeyboardOnly) {
             self.refuse_control();
             return;
         }
@@ -69,10 +92,23 @@ impl App {
                 self.outbox.clipboard = Some(text);
                 self.set_status("Notes copied — paste them into your agent");
             }
+            Ok(Delivery::Pane { text, sent }) => {
+                // The keys first: taking them takes the agent's size back,
+                // before the prompt is drawn at it.
+                self.give_pane_the_keys();
+                self.outbox.pane.push(PaneCommand::Prompt(text));
+                // Told pasted, or given back, by the pane's events.
+                self.notes_pasting = Some(NotesPasting {
+                    identifier: pane.map(|pane| pane.identifier).unwrap_or_default(),
+                    sent,
+                });
+            }
             // Say how to write one, in the keys of this terminal.
-            Err(refusal) => self.set_status(format!(
-                "{refusal} — n notes the issue under the cursor, N the whole view"
+            Err(Refusal::NoNotes) => self.set_status(format!(
+                "{} — n notes the issue under the cursor, N the whole view",
+                Refusal::NoNotes
             )),
+            Err(refusal) => self.set_status(refusal.to_string()),
         }
     }
 

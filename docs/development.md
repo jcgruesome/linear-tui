@@ -153,6 +153,18 @@ the engine, and hands the engine's `PaneEvent`s to the app. No ghostty-vt
 handle leaves the engine's thread, because every one is `!Send`: only plain
 data crosses.
 
+Scrolling is the mirror's own: the engine moves its terminal's viewport
+(`scroll_viewport`), never the host's, so the agent and any other pane on it
+are untouched. Where a scroll goes (the scrollback, the agent when it tracks
+the mouse, or nowhere) is decided by `usecase::agent::scroll`, which the
+engine applies with the terminal's live modes; it encodes a wheel turn for
+the agent with `infra/agent_host/mouse.rs`. `PaneScreen` carries the modes the
+app needs (bracketed paste, the mouse, the alternate screen) and how far back
+the view is. `usecase::notes::send` decides from those modes whether the
+notes can be pasted into the pane, and the engine checks bracketed paste again
+when it pastes them, handing back (`PaneEvent::PromptNotPasted`) a prompt it
+can no longer paste whole.
+
 ## Tests
 
 `cargo test` runs everything offline:
@@ -165,8 +177,8 @@ data crosses.
 | infra | API decoding against `tests/fixtures/`, requests against a `wiremock` server, snapshot files | `src/infra/` |
 | hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
 | built-in hand-off | the launcher (`agent launch`) making a worktree in a scratch repository with a local bare remote, running `setup`, and becoming a stub agent with the prompt whole; the look at a repository | `tests/launcher.rs`, `src/infra/launch/` |
-| agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane.rs`, `src/interface/tui/ui/render_tests.rs` |
-| agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys, and sending a paste (`--features agent-terminal`) | `src/infra/agent_host/pane.rs`, `keys.rs`, `watch.rs` |
+| agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, where a scroll or the wheel goes, the notes into the pane, the row following the pane's state, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/usecase/notes.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane.rs`, `src/interface/tui/ui/render_tests.rs` |
+| agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys and the wheel, sending a paste and the notes, and scrolling its mirror (`--features agent-terminal`) | `src/infra/agent_host/pane.rs`, `keys.rs`, `mouse.rs`, `watch.rs` |
 | agent's pane, end to end | the runtime against a stub host on a real PTY, and what `tui screen` shows of the pane (`--features agent-terminal`) | `src/runtime.rs` |
 | architecture | the layers depend inwards | `tests/architecture.rs` |
 | specification | the use case layer's shape, that every use case can be done from the command line, and that every use case has an end-to-end scenario | `tests/usecase_spec.rs` |

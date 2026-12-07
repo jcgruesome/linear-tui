@@ -342,6 +342,18 @@ pub enum Refusal {
     /// There are no notes to send.
     #[error("No notes yet")]
     NoNotes,
+    /// The agent in the pane open does not take a paste whole.
+    #[error(
+        "{0}'s agent does not take a paste whole, so the notes were not sent: their lines would be submitted one by one"
+    )]
+    NoBracketedPaste(String),
+    /// The pane open is still opening, so where the notes would go is not
+    /// known yet.
+    #[error("{0}'s terminal is still opening: send the notes once it shows")]
+    PaneOpening(String),
+    /// Notes pasted into the pane's agent are still on their way.
+    #[error("{0}'s agent is still taking the last notes: send these once it has")]
+    NotesOnTheirWay(String),
     /// Switching workspace needs another one signed in.
     #[error("Only one workspace is signed in \u{2014} `linear-tui auth login` adds another")]
     OnlyOneWorkspace,

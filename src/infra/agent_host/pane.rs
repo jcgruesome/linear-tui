@@ -2,11 +2,12 @@
 //! host, mirrors its terminal, and publishes what it shows as plain data.
 //!
 //! The emulator's handles are `!Send`, so the mirror, its reader and its key
-//! encoder are made on the engine's thread and die there. The connection
-//! (`Attached`) never leaves that thread either. Only [`PaneCommand`]s,
-//! [`PaneEvent`]s and [`PaneScreen`]s cross to the UI thread, which never
-//! waits on a host.
+//! and wheel encoders are made on the engine's thread and die there. The
+//! connection (`Attached`) never leaves that thread either. Only
+//! [`PaneCommand`]s, [`PaneEvent`]s and [`PaneScreen`]s cross to the UI
+//! thread, which never waits on a host.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,19 +15,24 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ghostty_vt::render::{CellIteration, CellIterator, RowIterator};
-use ghostty_vt::screen::{CellContentTag, CellWide};
+use ghostty_vt::screen::{CellContentTag, CellWide, Screen};
 use ghostty_vt::style::{StyleColor, Underline};
-use ghostty_vt::terminal::Mode;
+use ghostty_vt::terminal::{Mode, ScrollViewport};
 use ghostty_vt::{RenderState, Terminal, paste, snapshot};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
+use super::SCROLLBACK;
 use super::client::{self, Attached};
 use super::files::Agents;
 use super::host::{MAX_COLS, MAX_ROWS};
 use super::keys::KeyEncoder;
+use super::mouse::WheelEncoder;
 use super::protocol::{Frame, MAX_FRAME, Rgb};
-use crate::core::entity::{PaneCell, PaneColor, PaneCommand, PaneEvent, PaneScreen, PaneWide};
+use crate::core::entity::{
+    PaneCell, PaneColor, PaneCommand, PaneEvent, PaneModes, PaneScreen, PaneWide,
+};
+use crate::core::usecase::agent::{Scrolled, Scrolling, scroll};
 
 /// Given to `client::attach`: over the host's 2 seconds (`ATTACH_WAIT`), so
 /// a host that holds its screen back answers, with its screen or its
@@ -34,6 +40,11 @@ use crate::core::entity::{PaneCell, PaneColor, PaneCommand, PaneEvent, PaneScree
 pub const ATTACH_LIMIT: Duration = Duration::from_secs(3);
 /// How long a frame drawn inside a synchronized-output hold is kept back.
 pub const HOLD_LIMIT: Duration = Duration::from_millis(150);
+/// How long the host is given to take each frame of a paste under way when
+/// the pane closes: a paste is never cut after its start marker while the
+/// host takes it, and a host that takes nothing for this long has the
+/// connection closed instead, so the close still ends the engine.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// The shortest time between two published screens.
 const PUBLISH_EVERY: Duration = Duration::from_millis(4);
 /// The most frames one batch takes before the screen is looked at.
@@ -101,8 +112,44 @@ impl Reader {
             rows,
             cells,
             cursor,
+            modes: modes(term)?,
+            scrolled_back: scrolled_back(term)?,
         })
     }
+}
+
+/// The modes of `term` that route a paste and the wheel.
+fn modes(term: &Terminal) -> Result<PaneModes> {
+    Ok(PaneModes {
+        bracketed_paste: term.mode(Mode::BRACKETED_PASTE)?,
+        mouse_tracking: term.is_mouse_tracking()?,
+        mouse_x10_only: term.mode(Mode::X10_MOUSE)?
+            && !term.mode(Mode::NORMAL_MOUSE)?
+            && !term.mode(Mode::BUTTON_MOUSE)?
+            && !term.mode(Mode::ANY_MOUSE)?,
+        mouse_pixels: term.mode(Mode::SGR_PIXELS_MOUSE)?,
+        alternate_screen: term.active_screen()? == Screen::Alternate,
+    })
+}
+
+/// How many rows `term`'s view is above the bottom of its scrollback: 0
+/// when live. The scrollbar "may be expensive", so it is read only when the
+/// view is not live.
+fn scrolled_back(term: &Terminal) -> Result<usize> {
+    if term.is_viewport_active()? {
+        return Ok(0);
+    }
+    let bar = term.scrollbar()?;
+    let back = bar.total.saturating_sub(bar.offset).saturating_sub(bar.len);
+    Ok(usize::try_from(back)?)
+}
+
+/// A mirror keeps as much scrollback as its host, whatever the snapshot it
+/// was decoded from carried.
+fn keep_the_hosts_scrollback(term: &mut Terminal) -> Result<()> {
+    term.set_scrollback_max_bytes(Some(SCROLLBACK))
+        .map_err(unreadable)?;
+    Ok(())
 }
 
 /// One cell, with its colours as the program set them: never through
@@ -213,9 +260,17 @@ pub struct Pane {
     /// Whether `Exited` or `Lost` was told: after either, an engine that
     /// ends is no news.
     ended: bool,
+    /// The text of every `Prompt` sent and not yet answered, oldest first:
+    /// each is answered once, by the engine (`PromptPasted`,
+    /// `PromptNotPasted`), or by the pane when the engine ends or the pane
+    /// closes first, so notes on their way are never lost.
+    unanswered: VecDeque<String>,
     /// Whether the engine's thread has ended, as `poll` saw it.
     #[cfg(test)]
     engine_gone: bool,
+    /// See `Engine::pastes_begun`.
+    #[cfg(test)]
+    pastes_begun: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Pane {
@@ -229,11 +284,45 @@ impl Pane {
         fg: Option<Rgb>,
         bg: Option<Rgb>,
     ) -> Pane {
-        Self::open_holding(state_dir, identifier, cols, rows, fg, bg, HOLD_LIMIT)
+        Self::open_holding(
+            state_dir,
+            identifier,
+            cols,
+            rows,
+            fg,
+            bg,
+            HOLD_LIMIT,
+            CLOSE_GRACE,
+        )
+    }
+
+    /// [`Pane::open`] with no colours, a hold limit of `hold_limit` and a
+    /// close's grace of `close_grace`.
+    #[cfg(test)]
+    fn open_with(
+        state_dir: &Path,
+        identifier: &str,
+        cols: u16,
+        rows: u16,
+        hold_limit: Duration,
+        close_grace: Duration,
+    ) -> Pane {
+        Self::open_holding(
+            state_dir,
+            identifier,
+            cols,
+            rows,
+            None,
+            None,
+            hold_limit,
+            close_grace,
+        )
     }
 
     /// [`Pane::open`], with a frame inside a hold kept back for up to
-    /// `hold_limit`.
+    /// `hold_limit`, and a paste under way when the pane closes given
+    /// `close_grace` for the host to take each frame.
+    #[allow(clippy::too_many_arguments, reason = "the limits are the tests' own")]
     fn open_holding(
         state_dir: &Path,
         identifier: &str,
@@ -242,6 +331,7 @@ impl Pane {
         fg: Option<Rgb>,
         bg: Option<Rgb>,
         hold_limit: Duration,
+        close_grace: Duration,
     ) -> Pane {
         let (cols, rows) = clamp(cols, rows);
         let (commands, commands_rx) = unbounded_channel();
@@ -256,10 +346,15 @@ impl Pane {
             fg,
             bg,
             hold_limit,
+            close_grace,
         };
+        #[cfg(test)]
+        let pastes_begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let engine = Engine {
             events: events_tx.clone(),
             slot: Arc::clone(&screen),
+            #[cfg(test)]
+            pastes_begun: Arc::clone(&pastes_begun),
         };
         let spawned = std::thread::Builder::new()
             .name(format!("pane {identifier}"))
@@ -277,19 +372,62 @@ impl Pane {
             events,
             screen,
             ended: false,
+            unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
+            #[cfg(test)]
+            pastes_begun,
         }
     }
 
     /// Never waits. `Close` ends the engine whatever it is doing, a send the
-    /// host holds back included.
-    pub fn send(&self, command: PaneCommand) {
-        if command == PaneCommand::Close {
-            self.closed.send_replace(true);
+    /// host holds back included, but for the rest of a paste under way,
+    /// which the host is given `CLOSE_GRACE` per frame to take.
+    pub fn send(&mut self, command: PaneCommand) {
+        match &command {
+            PaneCommand::Close => {
+                self.closed.send_replace(true);
+            }
+            PaneCommand::Prompt(text) => self.unanswered.push_back(text.clone()),
+            _ => {}
         }
-        // An engine that has ended takes no command; `poll` tells why.
+        // An engine that has ended takes no command; `poll` tells why, and
+        // answers a prompt it took none of.
         let _ = self.commands.send(command);
+    }
+
+    /// Close the pane. Never waits: the engine ends on its own, but first
+    /// finishes a paste under way (see [`CLOSE_GRACE`]), so a prompt is
+    /// answered truthfully later, by [`Pane::closing_answers`].
+    pub fn close(&mut self) {
+        self.send(PaneCommand::Close);
+    }
+
+    /// For a closed pane: the answers to its prompts told since the last
+    /// call, and whether every prompt is now answered, after which the pane
+    /// can be dropped. A prompt the engine wrote whole before it ended is
+    /// answered pasted; one it never wrote, given back once the engine has
+    /// ended. Never waits.
+    pub fn closing_answers(&mut self) -> (Vec<PaneEvent>, bool) {
+        let answers = self
+            .poll()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
+                )
+            })
+            .collect();
+        (answers, self.unanswered.is_empty())
+    }
+
+    /// Every prompt not yet answered, given back.
+    fn give_back_unanswered(&mut self) -> Vec<PaneEvent> {
+        self.unanswered
+            .drain(..)
+            .map(PaneEvent::PromptNotPasted)
+            .collect()
     }
 
     /// What happened since the last call, in order, then the newest screen if there is one. Never waits.
@@ -310,7 +448,19 @@ impl Pane {
                     if matches!(event, PaneEvent::Exited | PaneEvent::Lost(_)) {
                         self.ended = true;
                     }
+                    if matches!(
+                        event,
+                        PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
+                    ) {
+                        self.unanswered.pop_front();
+                    }
+                    // A loss is the engine's last word: what it did not
+                    // answer by then, it never will.
+                    let lost = matches!(event, PaneEvent::Lost(_));
                     events.push(event);
+                    if lost {
+                        events.extend(self.give_back_unanswered());
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 // A panic on the engine's thread must not leave a pane that
@@ -324,6 +474,8 @@ impl Pane {
                         self.ended = true;
                         events.push(PaneEvent::Lost(STOPPED.to_owned()));
                     }
+                    // Quiet or not, an engine gone answers nothing more.
+                    events.extend(self.give_back_unanswered());
                     break;
                 }
             }
@@ -344,8 +496,11 @@ impl Pane {
             events,
             screen: Arc::new(Mutex::new(None)),
             ended: false,
+            unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
+            #[cfg(test)]
+            pastes_begun: Arc::default(),
         }
     }
 }
@@ -367,12 +522,17 @@ struct Start {
     fg: Option<Rgb>,
     bg: Option<Rgb>,
     hold_limit: Duration,
+    close_grace: Duration,
 }
 
 /// The engine's ends of the pane: what it tells, and where it puts screens.
 struct Engine {
     events: mpsc::Sender<PaneEvent>,
     slot: Slot,
+    /// How many pastes have had their first frame handed to the
+    /// connection: a test closes the pane once one is under way.
+    #[cfg(test)]
+    pastes_begun: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Engine {
@@ -424,7 +584,7 @@ impl Engine {
             // Dropping the attach closes its connection: the host forgets it.
             () = closed(&mut commands) => return Ok(()),
         };
-        let mut mirror = Mirror::new(self, attached, close, start.hold_limit)?;
+        let mut mirror = Mirror::new(self, attached, close, start.hold_limit, start.close_grace)?;
         mirror.serve(&mut commands).await
     }
 }
@@ -435,7 +595,14 @@ async fn closed(commands: &mut UnboundedReceiver<PaneCommand>) {
     loop {
         match commands.recv().await {
             None | Some(PaneCommand::Close) => return,
-            Some(PaneCommand::Key(_) | PaneCommand::Paste(_) | PaneCommand::Resize { .. }) => {}
+            Some(
+                PaneCommand::Key(_)
+                | PaneCommand::Paste(_)
+                | PaneCommand::Resize { .. }
+                | PaneCommand::Page { .. }
+                | PaneCommand::Wheel { .. }
+                | PaneCommand::Prompt(_),
+            ) => {}
         }
     }
 }
@@ -465,10 +632,16 @@ struct Mirror<'e> {
     term: Terminal,
     reader: Reader,
     keys: KeyEncoder,
+    wheel: WheelEncoder,
     hold: Hold,
     stale: Option<Stale>,
     last_publish: Option<Instant>,
     exited: bool,
+    /// See [`CLOSE_GRACE`].
+    close_grace: Duration,
+    /// Something was sent to the agent while its alternate screen was
+    /// active: the primary screen's view goes to the bottom once it is back.
+    bottom_owed: bool,
 }
 
 impl<'e> Mirror<'e> {
@@ -479,14 +652,17 @@ impl<'e> Mirror<'e> {
         attached: Attached,
         closed: watch::Receiver<bool>,
         hold_limit: Duration,
+        close_grace: Duration,
     ) -> Result<Self> {
         let mut term = snapshot::Decoder::from_slice(&attached.snapshot)
             .decode()
             .map_err(unreadable)?;
+        keep_the_hosts_scrollback(&mut term)?;
         // Only the host answers the agent.
         term.events().for_each(drop);
         let reader = Reader::new()?;
         let keys = KeyEncoder::new().map_err(|error| unreadable(format!("{error:#}")))?;
+        let wheel = WheelEncoder::new().map_err(|error| unreadable(format!("{error:#}")))?;
         // The mirror's own size: the host's hello may predate its resize.
         let cols = term.cols().map_err(unreadable)?;
         let rows = term.rows().map_err(unreadable)?;
@@ -500,10 +676,13 @@ impl<'e> Mirror<'e> {
             term,
             reader,
             keys,
+            wheel,
             hold: Hold::new(hold_limit),
             stale: None,
             last_publish: None,
             exited: false,
+            close_grace,
+            bottom_owed: false,
         };
         mirror.settle(Instant::now())?;
         Ok(mirror)
@@ -535,6 +714,7 @@ impl<'e> Mirror<'e> {
                             }
                         };
                         if !bytes.is_empty() {
+                            self.back_to_the_bottom(Instant::now())?;
                             match self.send(&Frame::Input(bytes)).await {
                                 Sent::Done => {}
                                 Sent::Closed => return Ok(()),
@@ -548,12 +728,11 @@ impl<'e> Mirror<'e> {
                         }
                         let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
                         let bytes = encode_paste(text, bracketed)?;
-                        for frame in input_frames(&bytes, INPUT_MAX) {
-                            match self.send(&frame).await {
-                                Sent::Done => {}
-                                Sent::Closed => return Ok(()),
-                                Sent::Failed(error) => return self.end(error),
-                            }
+                        self.back_to_the_bottom(Instant::now())?;
+                        match self.send_paste(&bytes).await {
+                            Sent::Done => {}
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
                         }
                     }
                     Some(PaneCommand::Resize { cols, rows }) => {
@@ -566,10 +745,105 @@ impl<'e> Mirror<'e> {
                             Sent::Failed(error) => return self.end(error),
                         }
                     }
+                    // Taken after the exit too: the mirror lingers with the
+                    // host, and its last words can be read back.
+                    Some(PaneCommand::Page { up }) => {
+                        let rows = self.term.rows().map_err(unreadable)?;
+                        let modes = modes(&self.term).map_err(unreadable)?;
+                        self.apply_scroll(scroll(Scrolling::Page { up }, modes, self.exited, rows))?;
+                    }
+                    // Taken after the exit too, when it scrolls the mirror;
+                    // an agent that has exited is sent nothing.
+                    Some(PaneCommand::Wheel { up, col, row }) => {
+                        let rows = self.term.rows().map_err(unreadable)?;
+                        let modes = modes(&self.term).map_err(unreadable)?;
+                        match scroll(Scrolling::Wheel { up }, modes, self.exited, rows) {
+                            Scrolled::ToAgent => {
+                                let bytes = self
+                                    .wheel
+                                    .encode(&self.term, up, col, row)
+                                    .map_err(|error| unreadable(format!("{error:#}")))?;
+                                if !bytes.is_empty() {
+                                    self.back_to_the_bottom(Instant::now())?;
+                                    match self.send(&Frame::Input(bytes)).await {
+                                        Sent::Done => {}
+                                        Sent::Closed => return Ok(()),
+                                        Sent::Failed(error) => return self.end(error),
+                                    }
+                                }
+                            }
+                            other => self.apply_scroll(other)?,
+                        }
+                    }
+                    // Pasted only whole: the app chose to paste from the
+                    // last screen's modes, which the agent may have changed
+                    // since. Given back rather than typed line by line,
+                    // which would submit each line.
+                    Some(PaneCommand::Prompt(text)) => {
+                        let bracketed = self.term.mode(Mode::BRACKETED_PASTE).map_err(unreadable)?;
+                        if self.exited || !bracketed {
+                            self.engine.tell(PaneEvent::PromptNotPasted(text));
+                            continue;
+                        }
+                        let bytes = encode_paste(text, true)?;
+                        self.back_to_the_bottom(Instant::now())?;
+                        // Answered only once written whole; any other end
+                        // leaves the pane to give the text back.
+                        match self.send_paste(&bytes).await {
+                            Sent::Done => self.engine.tell(PaneEvent::PromptPasted),
+                            Sent::Closed => return Ok(()),
+                            Sent::Failed(error) => return self.end(error),
+                        }
+                    }
                 },
                 () = sleep_until(wake) => self.on_wake(Instant::now())?,
             }
         }
+    }
+
+    /// Move the mirror's view as `scrolled` says, and show it. Only a move
+    /// of the view: nothing reaches the host.
+    fn apply_scroll(&mut self, scrolled: Scrolled) -> Result<()> {
+        match scrolled {
+            Scrolled::Scrollback(rows) => {
+                self.term.scroll_viewport(ScrollViewport::Delta(rows));
+                self.show(Instant::now())
+            }
+            Scrolled::Nothing => Ok(()),
+            // The wheel is encoded for the agent by its own arm; a page key
+            // never goes to the agent.
+            Scrolled::ToAgent => bail!("only the wheel goes to the agent"),
+        }
+    }
+
+    /// Before anything is sent to the agent: a view scrolled back returns to
+    /// the bottom, so what the agent does with it is seen. On the alternate
+    /// screen, which has no scrollback, the primary screen's view is owed
+    /// the same once the agent is back on it ([`Mirror::pay_the_bottom`]).
+    fn back_to_the_bottom(&mut self, now: Instant) -> Result<()> {
+        if self.term.active_screen().map_err(unreadable)? == Screen::Alternate {
+            self.bottom_owed = true;
+            return Ok(());
+        }
+        if self.term.is_viewport_active().map_err(unreadable)? {
+            return Ok(());
+        }
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+        self.show(now)
+    }
+
+    /// After a batch: the primary screen back, a view owed the bottom goes
+    /// there, before the screen is published.
+    fn pay_the_bottom(&mut self) -> Result<()> {
+        if !self.bottom_owed || self.term.active_screen().map_err(unreadable)? == Screen::Alternate
+        {
+            return Ok(());
+        }
+        self.bottom_owed = false;
+        if !self.term.is_viewport_active().map_err(unreadable)? {
+            self.term.scroll_viewport(ScrollViewport::Bottom);
+        }
+        Ok(())
     }
 
     /// Send `frame` to the host, unless the pane closes first. A host holds a
@@ -585,6 +859,44 @@ impl<'e> Mirror<'e> {
             // An error is the pane dropped: closed all the same.
             _ = self.closed.wait_for(|closed| *closed) => Sent::Closed,
         }
+    }
+
+    /// Send `bytes` as one paste: its frames in order, never cut after its
+    /// start marker while the host takes it. A close before the first byte
+    /// is handed over sends nothing. A close after it is honoured once the
+    /// paste is written whole, or once the host takes nothing of a frame for
+    /// the close's grace, when the connection is closed instead: the host
+    /// then sees the connection end, never a live one left inside a paste.
+    async fn send_paste(&mut self, bytes: &[u8]) -> Sent {
+        if *self.closed.borrow() {
+            return Sent::Closed;
+        }
+        #[cfg(test)]
+        self.engine
+            .pastes_begun
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for frame in input_frames(bytes, INPUT_MAX) {
+            let grace = self.close_grace;
+            let send = self.attached.send(&frame);
+            tokio::pin!(send);
+            let sent = tokio::select! {
+                biased;
+                sent = &mut send => Some(sent),
+                // An error is the pane dropped: closed all the same.
+                _ = self.closed.wait_for(|closed| *closed) => None,
+            };
+            let sent = match sent {
+                Some(sent) => sent,
+                None => match tokio::time::timeout(grace, send).await {
+                    Ok(sent) => sent,
+                    Err(_) => return Sent::Closed,
+                },
+            };
+            if let Err(error) = sent {
+                return Sent::Failed(error);
+            }
+        }
+        Sent::Done
     }
 
     /// The connection failed or closed with `error`. After the exit, a
@@ -626,6 +938,7 @@ impl<'e> Mirror<'e> {
         // in the first version. The title and the hold come from the host's
         // frames and the terminal's mode.
         self.term.events().for_each(drop);
+        self.pay_the_bottom()?;
         self.settle(Instant::now())?;
         Ok(end)
     }
@@ -773,7 +1086,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use ghostty_vt::terminal::{Event as TermEvent, Mode, Options};
+    use ghostty_vt::terminal::{Event as TermEvent, Mode, Options, ScrollViewport};
     use ghostty_vt::{Terminal, snapshot};
 
     use super::*;
@@ -785,7 +1098,7 @@ mod tests {
     use crate::infra::agent_host::client;
     use crate::infra::agent_host::host::ATTACH_WAIT;
     use crate::infra::agent_host::support::{
-        PATIENCE, ask_until, scratch, start, stuck_in_a_long_sequence,
+        PATIENCE, Running, ask_until, scratch, start, stuck_in_a_long_sequence,
     };
 
     fn terminal() -> Terminal {
@@ -998,6 +1311,101 @@ mod tests {
         assert_eq!(reader.read(&term).unwrap().cursor, None);
     }
 
+    // Reading back: what the binding leaves open, settled first.
+
+    /// A terminal of `cols` by `rows` that printed `line 0` to `line 49`.
+    fn printed_50(cols: u16, rows: u16) -> Terminal {
+        let mut term = sized(cols, rows);
+        for n in 0..50 {
+            term.vt_write(format!("line {n}\r\n").as_bytes());
+        }
+        term
+    }
+
+    /// Settled before the engine scrolled: a mirror decoded from the host's
+    /// snapshot has the host's scrollback, so a pane opened after the agent
+    /// printed can read it back.
+    #[test]
+    fn a_decoded_mirror_has_the_hosts_scrollback() {
+        let host = printed_50(20, 5);
+        let mirror = snapshot::Decoder::from_slice(&snapshot::encode(&host).unwrap())
+            .decode()
+            .unwrap();
+        assert_eq!(
+            mirror.scrollback_rows().unwrap(),
+            host.scrollback_rows().unwrap()
+        );
+        assert!(mirror.scrollback_rows().unwrap() > 0);
+    }
+
+    /// Settled before the engine scrolled: a view scrolled back stays where
+    /// it is while the agent prints, and only grows further from the bottom.
+    #[test]
+    fn the_viewport_stays_put_while_the_agent_prints() {
+        let mut term = printed_50(20, 5);
+        let mut reader = Reader::new().unwrap();
+        term.scroll_viewport(ScrollViewport::Delta(-10));
+        let before = reader.read(&term).unwrap();
+        term.vt_write(b"more\r\nmore\r\n");
+        let after = reader.read(&term).unwrap();
+        assert_eq!(text(&before), text(&after));
+        assert_eq!(after.scrolled_back, before.scrolled_back + 2);
+    }
+
+    /// A screen says how many rows its view is above the bottom.
+    #[test]
+    fn a_screen_says_how_far_back_it_is() {
+        let mut term = printed_50(20, 5);
+        let mut reader = Reader::new().unwrap();
+        term.scroll_viewport(ScrollViewport::Delta(-10));
+        assert_eq!(reader.read(&term).unwrap().scrolled_back, 10);
+        term.scroll_viewport(ScrollViewport::Bottom);
+        assert_eq!(reader.read(&term).unwrap().scrolled_back, 0);
+    }
+
+    /// A screen carries the modes that route a paste and the wheel.
+    #[test]
+    fn a_screen_carries_the_modes_that_route_a_paste_and_the_wheel() {
+        let mut term = terminal();
+        let mut reader = Reader::new().unwrap();
+        term.vt_write(b"\x1b[?2004h\x1b[?1000h\x1b[?1049h");
+        assert_eq!(
+            reader.read(&term).unwrap().modes,
+            PaneModes {
+                bracketed_paste: true,
+                mouse_tracking: true,
+                alternate_screen: true,
+                ..PaneModes::default()
+            }
+        );
+        term.vt_write(b"\x1b[?2004l\x1b[?1000l\x1b[?1049l");
+        assert_eq!(reader.read(&term).unwrap().modes, PaneModes::default());
+    }
+
+    /// A screen says when the agent tracks the mouse only in X10's mode 9,
+    /// which reports no wheel, and not once a mode that does is on.
+    #[test]
+    fn a_screen_says_when_the_mouse_is_tracked_only_in_x10_mode() {
+        let mut term = terminal();
+        let mut reader = Reader::new().unwrap();
+        term.vt_write(b"\x1b[?9h");
+        let modes = reader.read(&term).unwrap().modes;
+        assert!(modes.mouse_tracking && modes.mouse_x10_only, "{modes:?}");
+        term.vt_write(b"\x1b[?1000h");
+        assert!(!reader.read(&term).unwrap().modes.mouse_x10_only);
+    }
+
+    /// A mirror keeps as much scrollback as its host.
+    #[test]
+    fn a_mirror_keeps_as_much_scrollback_as_the_host() {
+        let host = printed_50(20, 5);
+        let mut mirror = snapshot::Decoder::from_slice(&snapshot::encode(&host).unwrap())
+            .decode()
+            .unwrap();
+        keep_the_hosts_scrollback(&mut mirror).unwrap();
+        assert_eq!(mirror.scrollback_max_bytes().unwrap(), Some(SCROLLBACK));
+    }
+
     // The engine, against stub agents.
 
     /// The screen as text, one line per row.
@@ -1099,8 +1507,13 @@ mod tests {
     /// Open ENG-42 at 80 by 24, holding a frame for up to `hold_limit`, and
     /// wait for `Opened`.
     async fn opened_holding(state: &Path, hold_limit: Duration) -> Watched {
-        attached(Pane::open_holding(
-            state, "ENG-42", 80, 24, None, None, hold_limit,
+        attached(Pane::open_with(
+            state,
+            "ENG-42",
+            80,
+            24,
+            hold_limit,
+            CLOSE_GRACE,
         ))
         .await
     }
@@ -1640,6 +2053,669 @@ mod tests {
             std::thread::sleep(ms(1));
         }
         assert!(published <= 60, "{published} screens in 200 ms");
+    }
+
+    // Reading back, in the engine.
+
+    /// The newest screen told so far.
+    fn newest(events: &[PaneEvent]) -> Option<&PaneScreen> {
+        screens(events).last()
+    }
+
+    /// How far back the newest screen told so far is, if one was told.
+    fn back(events: &[PaneEvent]) -> Option<usize> {
+        newest(events).map(|screen| screen.scrolled_back)
+    }
+
+    /// A stub that printed 1 to 200 and then echoes, opened at 80 by 24,
+    /// once its screen shows `200`.
+    async fn printed_200(name: &str, script: &str) -> (Running, Watched) {
+        let host = start(name, script);
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "200", |_, text| text.contains("200")).await;
+        (host, pane)
+    }
+
+    fn page(up: bool) -> PaneCommand {
+        PaneCommand::Page { up }
+    }
+
+    /// Shift+PageUp shows what scrolled off, a page of the pane's rows back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn shift_page_up_shows_what_scrolled_off() {
+        let (_host, mut pane) = printed_200("psb-a", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| {
+            back(events) == Some(24)
+        })
+        .await;
+        assert!(
+            pane.newest.lines().any(|line| line == "170"),
+            "{}",
+            pane.newest
+        );
+        assert!(!pane.newest.contains("200"), "{}", pane.newest);
+    }
+
+    /// Scrolling stops at the top and at the bottom, and past either end is
+    /// no error.
+    #[tokio::test(flavor = "current_thread")]
+    async fn scrolling_stops_at_the_top_and_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-b", "seq 1 200; cat").await;
+        for _ in 0..20 {
+            pane.pane.send(page(true));
+        }
+        until(&mut pane, "the top", |_, text| {
+            text.lines().next() == Some("1")
+        })
+        .await;
+        let top = back(&pane.events).unwrap();
+        // 200 lines and the cursor's row, less the 24 on screen.
+        assert_eq!(top, 177);
+        for _ in 0..20 {
+            pane.pane.send(page(false));
+        }
+        until(&mut pane, "the bottom", |events, _| back(events) == Some(0)).await;
+        let seen = pane.events.len();
+        pane.pane.send(page(false));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert_eq!(lost(&pane.events), None);
+        assert!(
+            screens(&pane.events[seen..]).all(|screen| screen.scrolled_back == 0),
+            "a page down at the bottom moved the view"
+        );
+    }
+
+    /// A key sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_key_returns_the_view_back_to_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-c", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('x')
+        })
+        .await;
+    }
+
+    /// A paste sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_returns_the_view_back_to_the_bottom() {
+        let (_host, mut pane) = printed_200("psb-d", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Paste("y".into()));
+        until(&mut pane, "y at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('y')
+        })
+        .await;
+    }
+
+    /// An agent that printed before its pane was opened can be read back.
+    /// The stub sets a title after printing, so once the host has the title
+    /// it has the lines before it too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reading_back_works_on_an_agent_opened_after_it_printed() {
+        let host = start("psb-e", "seq 1 200; printf '\\033]0;printed\\007'; cat");
+        ask_until(&host.socket, "the title", |hello| hello.title == "printed").await;
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "200", |_, text| text.contains("200")).await;
+        pane.pane.send(page(true));
+        until(&mut pane, "170", |events, text| {
+            back(events) > Some(0) && text.lines().any(|line| line == "170")
+        })
+        .await;
+    }
+
+    /// A page key on the alternate screen does nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_page_on_the_alternate_screen_does_nothing() {
+        let (_host, mut pane) = printed_200("psb-f", "printf '\\033[?1049h'; seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// A key typed on the alternate screen returns the primary screen's view
+    /// to the bottom too: scrolled back there, the agent switches to its
+    /// alternate screen, the person types, and when the agent switches back
+    /// the pane shows the bottom, not the old scrollback.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_key_on_the_alternate_screen_returns_the_primary_to_the_bottom() {
+        let (host, mut pane) = printed_200(
+            "psb-x",
+            "seq 1 200; while [ ! -e alt ]; do sleep 0.01; done; \
+             printf '\\033[?1049halt'; read b; printf '\\033[?1049l'; cat",
+        )
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        std::fs::write(host.scratch.join("alt"), b"").unwrap();
+        until(&mut pane, "the alternate screen", |events, _| {
+            newest(events).is_some_and(|s| s.modes.alternate_screen)
+        })
+        .await;
+        pane.pane.send(enter());
+        until(&mut pane, "the primary screen again", |events, _| {
+            newest(events).is_some_and(|s| !s.modes.alternate_screen)
+        })
+        .await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        let first_primary = screens(&pane.events)
+            .skip_while(|s| !s.modes.alternate_screen)
+            .find(|s| !s.modes.alternate_screen)
+            .unwrap();
+        assert_eq!(first_primary.scrolled_back, 0, "{}", text(first_primary));
+    }
+
+    /// A resize while scrolled back keeps the pane readable, and a key
+    /// afterwards returns to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_resize_while_scrolled_back_keeps_the_pane_readable() {
+        let (_host, mut pane) = printed_200("psb-g", "seq 1 200; cat").await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Resize { cols: 60, rows: 20 });
+        until(&mut pane, "a screen of 60 by 20", |events, _| {
+            newest(events).is_some_and(|screen| (screen.cols, screen.rows) == (60, 20))
+        })
+        .await;
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains('x')
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// After the agent exits, a page key still reads back its last words.
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_the_exit_a_page_key_still_reads_back() {
+        let host = start("psb-h", "seq 1 200");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, text| {
+            events.contains(&PaneEvent::Exited) && text.contains("200")
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    // The wheel, in the engine.
+
+    fn wheel(up: bool) -> PaneCommand {
+        PaneCommand::Wheel { up, col: 0, row: 0 }
+    }
+
+    /// The wheel reaches an agent that tracks the mouse, in its format.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_reaches_an_agent_that_tracks_the_mouse() {
+        let host = start("psb-i", "printf '\\033[?1000h\\033[?1006hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        pane.pane.send(wheel(true));
+        until(&mut pane, "the wheel", |_, text| {
+            text.contains("^[[<64;1;1M")
+        })
+        .await;
+    }
+
+    /// The wheel scrolls the scrollback of an agent that does not track the
+    /// mouse, and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_scrolls_the_scrollback_of_an_agent_that_does_not() {
+        let (host, mut pane) = printed_200("psb-j", "seq 1 200; cat -v").await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+        assert!(!pane.newest.contains("^["), "{}", pane.newest);
+    }
+
+    /// The wheel on the alternate screen of an agent that does not track the
+    /// mouse sends nothing, and scrolls nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_on_the_alternate_screen_sends_nothing() {
+        let host = start("psb-k", "printf '\\033[?1049hready'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        pane.pane.send(wheel(true));
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert!(!pane.newest.contains("^["), "{}", pane.newest);
+        assert!(screens(&pane.events).all(|screen| screen.scrolled_back == 0));
+    }
+
+    /// The wheel over an agent that asks for the mouse in pixels (mode 1016)
+    /// scrolls its scrollback and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_over_an_agent_that_wants_pixels_scrolls_the_scrollback() {
+        let (host, mut pane) = printed_200(
+            "psb-z",
+            "printf '\\033[?1000h\\033[?1016h'; seq 1 200; cat -v",
+        )
+        .await;
+        until(&mut pane, "pixels asked for", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_pixels)
+        })
+        .await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+    }
+
+    /// The wheel over an agent that tracks the mouse only in X10's mode 9,
+    /// which reports no wheel, scrolls its scrollback and sends it nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_over_an_agent_in_x10_mouse_mode_scrolls_the_scrollback() {
+        let (host, mut pane) = printed_200("psb-y", "printf '\\033[?9h'; seq 1 200; cat -v").await;
+        until(&mut pane, "the mouse tracked", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        let inputs = host.inputs();
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(host.inputs(), inputs);
+    }
+
+    /// After the exit, the wheel reads back what the agent printed, though
+    /// it tracked the mouse.
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_the_exit_the_wheel_still_reads_back() {
+        let host = start("psb-l", "printf '\\033[?1000h'; seq 1 200");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, text| {
+            events.contains(&PaneEvent::Exited) && text.contains("200")
+        })
+        .await;
+        pane.pane.send(wheel(true));
+        until(&mut pane, "three rows back", |events, _| {
+            back(events) == Some(3)
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// A wheel turn sent to the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_wheel_sent_to_the_agent_returns_the_view_to_the_bottom() {
+        let (_host, mut pane) =
+            printed_200("psb-m", "seq 1 200; printf '\\033[?1000h'; cat -v").await;
+        until(&mut pane, "the mouse tracked", |events, _| {
+            newest(events).is_some_and(|s| s.modes.mouse_tracking)
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(wheel(false));
+        until(&mut pane, "the bottom", |events, _| back(events) == Some(0)).await;
+    }
+
+    // The notes' prompt, in the engine.
+
+    /// A prompt is pasted whole, between the markers, and not submitted.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_is_pasted_whole_and_not_submitted() {
+        let host = start("psb-n", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        until(&mut pane, "the wrapped prompt", |_, text| {
+            text.contains("^[[200~a") && text.contains("b^[[201~")
+        })
+        .await;
+    }
+
+    /// A prompt for an agent that does not take a paste whole comes back,
+    /// and nothing is typed to it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_for_an_agent_that_stopped_taking_a_paste_whole_comes_back() {
+        let host = start("psb-o", "printf 'ready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        let inputs = host.inputs();
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a\nb".into()))
+        })
+        .await;
+        // A key after it puts the two in order at the host.
+        pane.pane.send(typed('x'));
+        until(&mut pane, "x", |_, text| text.contains('x')).await;
+        assert_eq!(host.inputs(), inputs + 1);
+    }
+
+    /// A prompt after the exit comes back, and the pane stays.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_after_the_exit_comes_back() {
+        let host = start("psb-p", "printf '\\033[?2004hbye'");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "the exit", |events, _| {
+            events.contains(&PaneEvent::Exited)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a".into()))
+        })
+        .await;
+        assert_eq!(lost(&pane.events), None);
+    }
+
+    /// A prompt pasted whole is answered once it is: the engine says so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_pasted_whole_is_answered_as_pasted() {
+        let host = start("psb-r", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the answer", |events, _| {
+            events.contains(&PaneEvent::PromptPasted)
+        })
+        .await;
+        assert!(
+            !pane
+                .events
+                .iter()
+                .any(|e| matches!(e, PaneEvent::PromptNotPasted(_)))
+        );
+    }
+
+    /// A prompt sent to an engine that has already ended (its loss told,
+    /// not yet read) comes back after the loss.
+    #[test]
+    fn a_prompt_sent_to_an_engine_that_has_ended_comes_back() {
+        let mut pane = Pane::stopped();
+        pane.send(PaneCommand::Prompt("a".into()));
+        assert_eq!(
+            pane.poll(),
+            [
+                PaneEvent::Lost(STOPPED.into()),
+                PaneEvent::PromptNotPasted("a".into())
+            ]
+        );
+        assert_eq!(pane.poll(), []);
+    }
+
+    /// A prompt the engine never answers before it is lost comes back
+    /// after the loss. Sent before the attach fails, it is never taken.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_unanswered_when_the_pane_is_lost_comes_back() {
+        let dir = scratch("psb-s");
+        let mut pane = watch(Pane::open(&dir.join("state"), "ENG-7", 80, 24, None, None));
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        until(&mut pane, "the prompt back", |events, _| {
+            events.contains(&PaneEvent::PromptNotPasted("a".into()))
+        })
+        .await;
+        let lost_at = pane
+            .events
+            .iter()
+            .position(|e| matches!(e, PaneEvent::Lost(_)));
+        let back_at = pane
+            .events
+            .iter()
+            .position(|e| *e == PaneEvent::PromptNotPasted("a".into()));
+        assert!(lost_at < back_at, "{:?}", pane.events);
+    }
+
+    /// Every answer a closed pane tells, once each of its prompts is
+    /// answered, or fail at the deadline.
+    async fn closed_answers(pane: &mut Pane) -> Vec<PaneEvent> {
+        let deadline = Instant::now() + PATIENCE;
+        let mut all = Vec::new();
+        loop {
+            let (answers, done) = pane.closing_answers();
+            all.extend(answers);
+            if done {
+                return all;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the closed pane's prompts were not answered within {PATIENCE:?}: {all:?}"
+            );
+            tokio::time::sleep(ms(5)).await;
+        }
+    }
+
+    /// Closing a pane with a prompt not yet answered answers it once: pasted
+    /// when the engine wrote it whole before it ended, else given back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_with_a_prompt_unanswered_answers_it() {
+        let host = start("psb-t", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(PaneCommand::Prompt("a\nb".into()));
+        pane.pane.close();
+        let answers = closed_answers(&mut pane.pane).await;
+        assert!(
+            answers == [PaneEvent::PromptPasted]
+                || answers == [PaneEvent::PromptNotPasted("a\nb".into())],
+            "{answers:?}"
+        );
+    }
+
+    /// A prompt and a close in one go never leave the agent inside half a
+    /// paste: it got all of it, end marker included, or none, and the
+    /// pane's answer says which. The answer comes once the first engine has
+    /// ended, so all it sent is at the host; the second pane's key, echoed
+    /// after it, orders the two.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_and_a_close_at_once_paste_all_or_nothing() {
+        let host = start("psb-u", "printf '\\033[?2004hready\\n'; cat -v");
+        let mut first = opened(&host.state_dir(), 80, 24).await;
+        until(&mut first, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        first.pane.send(PaneCommand::Prompt("a\nb".into()));
+        first.pane.close();
+        let answers = closed_answers(&mut first.pane).await;
+        let mut second = opened(&host.state_dir(), 80, 24).await;
+        second.pane.send(typed('x'));
+        until(&mut second, "x", |_, text| text.contains('x')).await;
+        let text = second.newest.clone();
+        let started = text.contains("200~");
+        let ended = text.contains("b^[[201~");
+        assert_eq!(started, ended, "half a paste:\n{text}");
+        assert_eq!(
+            answers == [PaneEvent::PromptPasted],
+            started,
+            "{answers:?}\n{text}"
+        );
+    }
+
+    /// Closing a pane ends its engine even while a send to the host is held
+    /// back: the agent reads no input, so the host stops reading the pane's
+    /// connection and the socket fills. Each paste is a whole frame the host
+    /// takes only once the last is written, so the engine is inside a paste
+    /// that cannot finish when the close comes; once the host takes nothing
+    /// for the close's grace the connection is closed, and the engine stops.
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_ends_the_engine_while_a_send_is_held_back() {
+        let host = start("psb-v", "stty raw -echo; printf ready; sleep 300");
+        let mut pane = opened(&host.state_dir(), 80, 24).await;
+        until(&mut pane, "ready", |_, text| text.contains("ready")).await;
+        let chunk = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..4 {
+            pane.pane.send(PaneCommand::Paste(chunk.clone()));
+        }
+        pane.pane.send(PaneCommand::Close);
+        until(&mut pane, "the engine to stop", |events, _| {
+            lost(events) == Some(STOPPED)
+        })
+        .await;
+    }
+
+    /// Wait until the engine has handed `count` pastes' first frame to the
+    /// connection, or fail at the deadline.
+    async fn until_pastes_begun(pane: &Pane, count: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        while pane.pastes_begun.load(std::sync::atomic::Ordering::SeqCst) < count {
+            assert!(
+                Instant::now() < deadline,
+                "{count} pastes did not begin within {PATIENCE:?}"
+            );
+            tokio::time::sleep(ms(5)).await;
+        }
+    }
+
+    /// A prompt not yet begun when the pane closes is never begun, and is
+    /// given back. The agent reads nothing, so the host writes the first
+    /// filler, holds the second read, and leaves the third in the socket;
+    /// the prompt waits behind it. Once the close's grace passes with nothing taken, the connection
+    /// is closed and the prompt, never handed over, comes back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_not_begun_when_the_pane_closes_is_given_back() {
+        let host = start(
+            "psb-aa",
+            "stty raw -echo; printf '\\033[?2004hready'; sleep 300",
+        );
+        let mut pane = attached(Pane::open_with(
+            &host.state_dir(),
+            "ENG-42",
+            80,
+            24,
+            HOLD_LIMIT,
+            ms(100),
+        ))
+        .await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        let filler = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..3 {
+            pane.pane.send(PaneCommand::Paste(filler.clone()));
+        }
+        pane.pane.send(PaneCommand::Prompt("a".into()));
+        host.until_inputs(1).await;
+        until_pastes_begun(&pane.pane, 3).await;
+        pane.pane.close();
+        assert_eq!(
+            closed_answers(&mut pane.pane).await,
+            [PaneEvent::PromptNotPasted("a".into())]
+        );
+        assert_eq!(
+            pane.pane
+                .pastes_begun
+                .load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
+    }
+
+    /// A paste under way when the pane closes is written whole, end marker
+    /// included, while the host keeps taking it, and answered as pasted. The
+    /// agent first reads nothing, so the host writes the first filler, holds
+    /// the second read, and the prompt, begun, waits in the socket when the
+    /// close is sent; then the
+    /// agent reads again, the host takes the rest, and the engine finishes
+    /// the prompt before it ends.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paste_under_way_when_the_pane_closes_is_written_whole() {
+        let host = start(
+            "psb-w",
+            "stty raw -echo; printf '\\033[?2004hready'; \
+             while [ ! -e go ]; do sleep 0.01; done; cat > got",
+        );
+        let mut pane = attached(Pane::open_with(
+            &host.state_dir(),
+            "ENG-42",
+            80,
+            24,
+            HOLD_LIMIT,
+            DAY,
+        ))
+        .await;
+        until(&mut pane, "ready", |events, text| {
+            text.contains("ready") && newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        // Each larger than a socket's buffer, so the third waits in it.
+        let filler = "x".repeat(512 * 1024);
+        let prompt = "y".repeat(512 * 1024);
+        for _ in 0..2 {
+            pane.pane.send(PaneCommand::Paste(filler.clone()));
+        }
+        pane.pane.send(PaneCommand::Prompt(prompt.clone()));
+        host.until_inputs(1).await;
+        until_pastes_begun(&pane.pane, 3).await;
+        pane.pane.close();
+        std::fs::write(host.scratch.join("go"), b"").unwrap();
+        assert_eq!(
+            closed_answers(&mut pane.pane).await,
+            [PaneEvent::PromptPasted]
+        );
+        let whole = |bytes: usize| bytes + PASTE_MARKERS;
+        let expected = 2 * whole(filler.len()) + whole(prompt.len());
+        // A loaded machine drains a PTY slowly, so the wait runs out only
+        // when nothing more arrives for a while: a cut paste stops short.
+        let got = host.scratch.join("got");
+        let mut last = 0;
+        let mut deadline = Instant::now() + PATIENCE;
+        loop {
+            let len = std::fs::metadata(&got).map_or(0, |m| m.len() as usize);
+            if len == expected {
+                break;
+            }
+            if len != last {
+                last = len;
+                deadline = Instant::now() + PATIENCE;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the agent got {len} bytes, not {expected}, and nothing more for {PATIENCE:?}"
+            );
+            tokio::time::sleep(ms(5)).await;
+        }
+        let bytes = std::fs::read(&got).unwrap();
+        assert!(bytes.ends_with(b"\x1b[201~"));
+    }
+
+    /// A prompt pasted into the agent returns the view to the bottom.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_prompt_returns_the_view_to_the_bottom() {
+        let (_host, mut pane) =
+            printed_200("psb-q", "seq 1 200; printf '\\033[?2004h'; cat -v").await;
+        until(&mut pane, "bracketed paste", |events, _| {
+            newest(events).is_some_and(|s| s.modes.bracketed_paste)
+        })
+        .await;
+        pane.pane.send(page(true));
+        until(&mut pane, "a page back", |events, _| back(events) > Some(0)).await;
+        pane.pane.send(PaneCommand::Prompt("z".into()));
+        until(&mut pane, "the prompt at the bottom", |events, text| {
+            back(events) == Some(0) && text.contains("^[[200~z")
+        })
+        .await;
     }
 
     /// An engine that stopped, as a panic would stop it, is told as lost once.

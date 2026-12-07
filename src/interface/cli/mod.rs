@@ -36,8 +36,9 @@
 //! - `team::context_failed` — lets the TUI ask again; a command reports the
 //!   failure
 //! - `notes::add`, `notes::prompt`, `notes::send`, `notes::discard`,
-//!   `notes::salvage` — notes are what a person writes for the agent in the
+//!   `notes::salvage`, `notes::not_taken` — notes are what a person writes for the agent in the
 //!   TUI; the command line is the agent's side of them
+//! - `agent::scroll`: reading back an agent's terminal in a pane of the TUI; the command line has no pane
 //! - `agent::agent_for`, `agent::jump`: agents in terminals on the person's desktop, or in a pane of the TUI,
 //!   shown only at the person's own keyboard (`linear-tui tui` is refused)
 //! - `agent::covering_pane_takes_the_keys`, `agent::drive`: who has the keys
