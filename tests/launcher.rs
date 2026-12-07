@@ -163,25 +163,29 @@ impl Lab {
         self.dir.join("bin").join("shell")
     }
 
+    /// Each agent resolves to its stub, and `nosuch` to nothing, on the
+    /// lab's `PATH`, by the rule a program is started by (`posix_spawnp`):
+    /// the first folder holding an executable regular file of that name.
+    /// Resolved here rather than by a shell, so no second process can fail
+    /// unseen; a failure says what each folder of `PATH` holds.
     fn assert_stubs_win(&self) {
         for name in AGENTS {
-            let found = self
-                .command("sh")
-                .args(["-c", &format!("command -v {name}")])
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(found.stdout).unwrap().trim(),
-                self.dir.join("bin").join(name).to_str().unwrap(),
-                "{name} must resolve to the stub"
+            let stub = self.dir.join("bin").join(name);
+            let resolved = resolve_on_path(name, &self.path);
+            assert!(
+                resolved.as_deref() == Some(stub.as_path()),
+                "{name} must resolve to the stub {}, but resolves to {:?}; on PATH: {}",
+                stub.display(),
+                resolved,
+                path_report(name, &self.path)
             );
         }
-        let nosuch = self
-            .command("sh")
-            .args(["-c", "command -v nosuch"])
-            .output()
-            .unwrap();
-        assert!(!nosuch.status.success(), "nosuch must not be found");
+        assert_eq!(
+            resolve_on_path("nosuch", &self.path),
+            None,
+            "nosuch must not be found; on PATH: {}",
+            path_report("nosuch", &self.path)
+        );
     }
 
     /// A command with the scratch environment and nothing inherited.
@@ -382,6 +386,37 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The first file named `name` in a folder of `path` that is a regular
+/// file someone may execute, as `posix_spawnp` finds a program.
+fn resolve_on_path(name: &str, path: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// What each folder of `path` holds for `name`, for a failure to say.
+fn path_report(name: &str, path: &str) -> String {
+    std::env::split_paths(path)
+        .map(|dir| {
+            let file = dir.join(name);
+            match fs::metadata(&file) {
+                Ok(meta) => format!(
+                    "{}: {}, mode {:o}, {} bytes",
+                    file.display(),
+                    if meta.is_file() { "file" } else { "not a file" },
+                    meta.permissions().mode() & 0o777,
+                    meta.len()
+                ),
+                Err(error) => format!("{}: {error}", file.display()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn canonical(path: &Path) -> PathBuf {
