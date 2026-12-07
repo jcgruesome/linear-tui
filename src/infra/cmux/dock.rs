@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn a_tree_that_cannot_be_read_after_the_move_closes_nothing() {
         let lab = lab("dock-blind", false);
-        lab.fail_after(4, "tree", "no socket");
+        lab.fail_on("tree", 2, "no socket");
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
         assert_eq!(asked, ["tree", "join-pane", "split-off", "tree"]);

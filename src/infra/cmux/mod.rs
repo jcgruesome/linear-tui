@@ -871,7 +871,7 @@ mod tests {
         let lab = Lab::new("cmux-slow-opened");
         lab.tree(LINEAR_TUI_HERE);
         lab.own_tty("ttys001");
-        lab.tree_after(2, WITH_THE_NEW_WORKSPACE);
+        lab.tree_after_tree_call(1, WITH_THE_NEW_WORKSPACE);
         lab.hang("new-workspace");
         let answer = start_opening(
             &lab,
@@ -921,7 +921,7 @@ mod tests {
         lab.tree(LINEAR_TUI_HERE);
         lab.own_tty("ttys001");
         lab.hang("new-workspace");
-        lab.fail_after(3, "tree", "no socket");
+        lab.fail_on("tree", 2, "no socket");
         let error = start_opening(
             &lab,
             &launch(&lab, "t", "b", None),
