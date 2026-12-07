@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::pty::{leader_exited, signal_outcome};
+use super::pty::{Inputs, leader_exited, others_in_group, signal_outcome};
 use super::*;
 use crate::core::entity::AgentStatus;
 use crate::infra::agent_host::client::{self, Attached};
@@ -439,14 +439,32 @@ async fn written_pid(dir: &Path) -> rustix::process::Pid {
 /// Whether `pid` runs: it exists and is not a zombie. A killed child of
 /// the agent is a zombie until whoever adopts it reaps it, which in a
 /// container without an init may be never; it runs no more for all that.
+/// On Linux its state is read from `/proc`.
+#[cfg(target_os = "linux")]
 fn runs(pid: rustix::process::Pid) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().to_string()])
-        .output()
-        .unwrap();
-    let state = String::from_utf8_lossy(&out.stdout);
-    let state = state.trim();
-    !state.is_empty() && !state.starts_with('Z')
+    let path = format!("/proc/{}/stat", pid.as_raw_nonzero());
+    match std::fs::read(&path) {
+        Ok(stat) => {
+            let (state, _) = super::pty::state_and_group(&stat).expect("a process's stat");
+            !matches!(state, b'Z' | b'X' | b'x')
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => false,
+        Err(error) => panic!("reading {path}: {error}"),
+    }
+}
+
+/// Whether `pid` runs: it exists, asked with signal 0. On macOS launchd
+/// reaps an orphan at once, so a killed child of the agent does not stay
+/// a zombie.
+#[cfg(not(target_os = "linux"))]
+fn runs(pid: rustix::process::Pid) -> bool {
+    use rustix::io::Errno;
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) | Err(Errno::PERM) => true,
+        Err(Errno::SRCH) => false,
+        Err(error) => panic!("asking whether {pid:?} runs: {error}"),
+    }
 }
 
 /// Wait for `pid` to run no more, or fail with words.
@@ -515,6 +533,103 @@ fn signalling_the_group_of_an_exited_agent_is_not_a_failure() {
     let outcome = signal_group(pid, rustix::process::Signal::KILL);
     leader.wait().unwrap();
     outcome.unwrap();
+}
+
+/// Write a process's `stat`, as Linux shows it under `/proc`, into `proc`.
+fn fake_stat(proc: &Path, pid: i32, state: char, group: i32) {
+    let dir = proc.join(pid.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    // A name with a space and a parenthesis, as a command may have.
+    let stat = format!("{pid} (odd ) name) {state} 1 {group} {group} 0 -1 4194560 0 0");
+    std::fs::write(dir.join("stat"), stat).unwrap();
+}
+
+/// What is left of a group, read from `/proc`: neither its exited leader
+/// nor a zombie counts, nor a process of another group; a live member does.
+#[test]
+fn a_group_is_left_with_its_live_members_only() {
+    let proc = scratch("proc-group");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    // The leader, exited and unreaped, a zombie member, and strangers.
+    fake_stat(&proc, 700, 'Z', 700);
+    fake_stat(&proc, 701, 'Z', 700);
+    fake_stat(&proc, 702, 'S', 900);
+    fake_stat(&proc, 900, 'R', 900);
+    std::fs::create_dir_all(proc.join("self")).unwrap();
+    std::fs::create_dir_all(proc.join("703")).unwrap(); // gone mid-read
+    assert!(!others_in_group(&proc, group).unwrap());
+    fake_stat(&proc, 704, 'S', 700);
+    assert!(others_in_group(&proc, group).unwrap());
+}
+
+/// A process whose name is not UTF-8 (a name cut at 15 bytes, inside a
+/// character) is read like any other: it neither fails the look nor hides
+/// a member.
+#[test]
+fn a_process_named_in_bytes_that_are_not_utf8_is_read() {
+    let proc = scratch("proc-bytes");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    let stranger = proc.join("702");
+    std::fs::create_dir_all(&stranger).unwrap();
+    std::fs::write(stranger.join("stat"), b"702 (caf\xc3) S 1 900 900 0 -1 0").unwrap();
+    assert!(!others_in_group(&proc, group).unwrap());
+    let member = proc.join("703");
+    std::fs::create_dir_all(&member).unwrap();
+    std::fs::write(member.join("stat"), b"703 (\xff\xfe) S 1 700 700 0 -1 0").unwrap();
+    assert!(others_in_group(&proc, group).unwrap());
+}
+
+/// A process whose `stat` may not be read (another user's, with `/proc`
+/// mounted `hidepid`) is skipped: the host could not signal it anyway.
+#[test]
+fn a_process_whose_stat_may_not_be_read_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let proc = scratch("proc-hidden");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    // Of another group, so that it reads the same where it can be read
+    // after all (a test run as root).
+    fake_stat(&proc, 702, 'S', 900);
+    let stat = proc.join("702/stat");
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let looked = others_in_group(&proc, group);
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!looked.unwrap());
+}
+
+/// A stop whose group is empty kills it all the same and is over; one
+/// whose group still has members waits; and one whose group could not be
+/// looked over kills it before it gives up with the error.
+#[test]
+fn a_stop_kills_the_group_before_it_ends_however_it_ends() {
+    use std::cell::Cell;
+    let kills = Cell::new(0);
+    let kill = || {
+        kills.set(kills.get() + 1);
+        Ok(())
+    };
+    assert!(!stop_is_over(Ok(true), kill).unwrap());
+    assert_eq!(kills.get(), 0);
+    assert!(stop_is_over(Ok(false), kill).unwrap());
+    assert_eq!(kills.get(), 1);
+    let error = stop_is_over(Err(anyhow!("no /proc")), kill).unwrap_err();
+    assert_eq!(kills.get(), 2);
+    assert!(format!("{error:#}").contains("no /proc"), "{error:#}");
+    let error = stop_is_over(Err(anyhow!("no /proc")), || Err(anyhow!("EPERM"))).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("no /proc") && error.contains("EPERM"),
+        "{error}"
+    );
+}
+
+/// A `stat` that does not read as one is an error, not an empty group.
+#[test]
+fn an_unreadable_stat_is_an_error() {
+    let proc = scratch("proc-garbled");
+    let group = rustix::process::Pid::from_raw(700).unwrap();
+    std::fs::create_dir_all(proc.join("701")).unwrap();
+    std::fs::write(proc.join("701/stat"), "701 (sh) S").unwrap();
+    assert!(others_in_group(&proc, group).is_err());
 }
 
 /// Stopping ends the agent's children too.
@@ -624,10 +739,8 @@ async fn a_stop_gives_children_until_the_kill_to_end() {
 }
 
 /// A stop of an agent that leaves nothing behind ends when the agent does,
-/// without waiting for the kill. Only on macOS: on Linux the agent, kept
-/// unreaped, still counts as a member of its group, so there the stop waits
-/// for the kill (see `group_may_have_members`).
-#[cfg(target_os = "macos")]
+/// without waiting for the kill, on Linux as on macOS (see
+/// `group_may_have_members`).
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_of_an_agent_with_nothing_left_does_not_wait_for_the_kill() {
     let mut host = start_with("host-prompt", "cat", |config| {
@@ -698,6 +811,213 @@ async fn a_client_that_sends_garbage_is_dropped() {
         .unwrap();
     assert!(rest.is_empty());
     client::ask(&host.socket, PATIENCE).await.unwrap();
+}
+
+/// Wait for the host to close `stream`, and say how long it took.
+async fn closed_within(stream: &mut UnixStream, what: &str) -> Duration {
+    let started = Instant::now();
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut rest))
+        .await
+        .unwrap_or_else(|_| panic!("the host kept {what} for {PATIENCE:?}"))
+        .unwrap();
+    started.elapsed()
+}
+
+/// A connection that never says hello is dropped once its time is up, and
+/// the host runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_never_says_hello_is_dropped() {
+    let limit = Duration::from_millis(300);
+    let host = start_with("host-silent", "cat", |config| config.hello_limit = limit);
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    // Half a frame: the length of a hello that never comes whole.
+    stream.write_all(&[0, 0, 0, 64, 1]).await.unwrap();
+    let took = closed_within(&mut stream, "a client that never said hello").await;
+    assert!(took >= limit / 2, "dropped after {took:?}");
+    client::ask(&host.socket, PATIENCE).await.unwrap();
+}
+
+/// An asker that neither stops the host nor leaves after its answer is
+/// dropped once its time is up.
+#[tokio::test(flavor = "current_thread")]
+async fn an_asker_that_lingers_is_dropped() {
+    let limit = Duration::from_millis(300);
+    let host = start_with("host-lingers", "cat", |config| config.hello_limit = limit);
+    let mut stream = UnixStream::connect(&host.socket).await.unwrap();
+    write_frame(&mut stream, &hello(PROTOCOL, Purpose::Ask))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_frame(&mut stream).await.unwrap(),
+        Frame::HostHello(_)
+    ));
+    closed_within(&mut stream, "an asker that lingered").await;
+    client::ask(&host.socket, PATIENCE).await.unwrap();
+}
+
+/// An attached client that sends nothing for longer than a hello may take
+/// is kept: only the hello has a deadline.
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_attached_client_is_kept() {
+    let limit = Duration::from_millis(200);
+    let host = start_with("host-idle", "cat", |config| config.hello_limit = limit);
+    let mut mirror = Mirror::attach(&host.socket, 100, 30).await;
+    tokio::time::sleep(limit * 3).await;
+    mirror
+        .attached
+        .send(&Frame::Input(b"ping\n".to_vec()))
+        .await
+        .unwrap();
+    mirror.until("ping twice", |s| count(s, "ping") == 2).await;
+}
+
+/// `len` bytes of input, letters only, so a raw terminal passes them as is.
+fn letters(len: usize) -> Vec<u8> {
+    (b'a'..=b'z').cycle().take(len).collect()
+}
+
+/// Input for an agent that reads none holds its sender back once a frame
+/// waits for the agent, rather than piling up in the host, and the host
+/// still answers everyone else.
+#[tokio::test(flavor = "current_thread")]
+async fn input_an_agent_does_not_read_holds_its_sender_back() {
+    let host = start("host-backlog", "stty raw -echo; : > raw; sleep 300");
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let chunk = letters(64 * 1024);
+    let sent = tokio::time::timeout(Duration::from_secs(2), async {
+        // 16 MiB: far more than a frame, the PTY and the socket hold.
+        for _ in 0..256 {
+            attached.send(&Frame::Input(chunk.clone())).await.unwrap();
+        }
+    })
+    .await;
+    assert!(sent.is_err(), "16 MiB of input nobody read went through");
+    let hello = client::ask(&host.socket, PATIENCE).await.unwrap();
+    assert_ne!(hello.status, AgentStatus::Done);
+}
+
+/// One frame at a time has the turn, and the next waits for it to be
+/// written; answers have a budget of their own, which turns away what it
+/// has no room for now instead of waiting, and gives room back as they are
+/// written.
+#[tokio::test(flavor = "current_thread")]
+async fn one_frame_at_a_time_and_answers_within_their_budget() {
+    assert!(Inputs::new(0).is_err());
+    let inputs = Inputs::new(10).unwrap();
+    let first = inputs.frame(vec![b'a'; 1 << 20]).await;
+    let waiting = tokio::time::timeout(Duration::from_millis(50), inputs.frame(vec![b'b']));
+    assert!(
+        waiting.await.is_err(),
+        "a second frame did not wait its turn"
+    );
+    // Answers do not wait for the frame.
+    let answer = inputs.answer(vec![b'c'; 6]).unwrap();
+    assert_eq!(inputs.answer(vec![b'd'; 5]).unwrap_err().len(), 5);
+    drop(first);
+    inputs.frame(vec![b'e']).await;
+    drop(answer);
+    inputs.answer(vec![b'f'; 10]).unwrap();
+}
+
+/// Input held back reaches the agent whole and in order once it reads.
+#[tokio::test(flavor = "current_thread")]
+async fn input_held_back_reaches_the_agent_whole() {
+    const LEN: usize = 300_000;
+    let script = format!("stty raw -echo; : > raw; sleep 1; head -c {LEN} > got; cat");
+    let host = start("host-heldback", &script);
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let input = letters(LEN);
+    tokio::time::timeout(PATIENCE, async {
+        for piece in input.chunks(50_000) {
+            attached.send(&Frame::Input(piece.to_vec())).await.unwrap();
+        }
+    })
+    .await
+    .expect("the input did not go through once the agent read it");
+    let got = host.scratch.join("got");
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(&got).map_or(0, |m| m.len()) < LEN as u64 {
+        assert!(Instant::now() < deadline, "the agent did not get it all");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        std::fs::read(&got).unwrap() == input,
+        "the input came out changed"
+    );
+}
+
+/// Wait until `name` in `dir` holds `len` bytes, and give them.
+async fn file_of(dir: &Path, name: &str, len: usize) -> Vec<u8> {
+    let path = dir.join(name);
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(&path).map_or(0, |m| m.len()) < len as u64 {
+        assert!(
+            Instant::now() < deadline,
+            "{name} did not reach {len} bytes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::read(&path).unwrap()
+}
+
+/// The terminal's answer to a query the agent makes while a large paste
+/// waits for it is neither dropped nor put inside the paste: it comes
+/// after it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_waits_behind_a_paste_whole() {
+    const LEN: usize = 3 * 1024 * 1024;
+    // The cursor stays home, so the answer is `ESC [ 1 ; 1 R`.
+    let answer = b"\x1b[1;1R";
+    let script = format!(
+        "stty raw -echo; : > raw; sleep 1; printf '\\033[6n'; head -c {} > got; cat",
+        LEN + answer.len()
+    );
+    let host = start("host-answer", &script);
+    appears(&host.scratch, "raw").await;
+    let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let paste = letters(LEN);
+    attached.send(&Frame::Input(paste.clone())).await.unwrap();
+    let got = file_of(&host.scratch, "got", LEN + answer.len()).await;
+    assert!(
+        got[..LEN] == paste[..],
+        "the paste did not come whole first"
+    );
+    assert_eq!(&got[LEN..], answer);
+}
+
+/// Two clients' frames reach the agent each whole, one after the other,
+/// however large they are and however they race.
+#[tokio::test(flavor = "current_thread")]
+async fn each_clients_frame_reaches_the_agent_whole() {
+    const LEN: usize = 3 * 1024 * 1024;
+    let script = format!(
+        "stty raw -echo; : > raw; sleep 1; head -c {} > got; cat",
+        2 * LEN
+    );
+    let host = start("host-frames", &script);
+    appears(&host.scratch, "raw").await;
+    let mut first = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let mut second = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
+        .await
+        .unwrap();
+    let (a, b) = (Frame::Input(vec![b'a'; LEN]), Frame::Input(vec![b'b'; LEN]));
+    let (sent_a, sent_b) = tokio::join!(first.send(&a), second.send(&b));
+    sent_a.unwrap();
+    sent_b.unwrap();
+    let got = file_of(&host.scratch, "got", 2 * LEN).await;
+    let turns = got.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert_eq!(turns, 1, "the frames were mixed");
 }
 
 /// The socket is private to the user.
