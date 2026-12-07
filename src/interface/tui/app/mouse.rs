@@ -20,24 +20,28 @@ impl App {
     /// selects it; clicking the selected row again opens it — the terminal's
     /// stand-in for a double-click, which crossterm cannot report.
     pub fn click(&mut self, x: u16, y: u16) {
-        if self.view.error_popup.is_some() {
-            self.dismiss_error();
-            return;
-        }
-        if self.view.show_help {
-            self.close_help();
-            return;
-        }
-        if self.view.popup != Popup::None {
-            if contains(self.frame.popup_area, x, y) {
-                self.popup_pick(self.frame.popup_offset + (y - self.frame.popup_area.y) as usize);
-            } else {
-                self.close_popup();
+        match self.front() {
+            Front::Error => {
+                self.dismiss_error();
+                return;
             }
-            return;
-        }
-        if self.view.input_mode != InputMode::Normal {
-            return;
+            Front::Help => {
+                self.close_help();
+                return;
+            }
+            Front::Palette | Front::Picker => {
+                if contains(self.frame.popup_area, x, y) {
+                    self.popup_pick(
+                        self.frame.popup_offset + (y - self.frame.popup_area.y) as usize,
+                    );
+                } else {
+                    self.close_popup();
+                }
+                return;
+            }
+            Front::Input => return,
+            // The pane and the board are hit-tested where the click landed.
+            Front::Pane | Front::CoveredBoard | Front::Board => {}
         }
         // A click in the pane gives it the keys, unless its agent has ended,
         // and does nothing more; anywhere else gives them to the board.

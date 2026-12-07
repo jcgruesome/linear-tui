@@ -11,6 +11,7 @@ mod agents;
 mod cursor;
 mod edits;
 mod frame;
+mod front;
 mod input;
 mod lists;
 mod messages;
@@ -32,6 +33,7 @@ mod view;
 
 pub use edits::*;
 pub use frame::*;
+pub use front::Front;
 pub use input::*;
 pub use lists::*;
 pub use navigation::*;
@@ -338,8 +340,7 @@ impl Applied {
             handoff_settings,
             agents_command,
             show,
-            leave_key: PaneKey::leave_key(&config.agent.leave_key)
-                .expect("checked when config.toml was read"),
+            leave_key: config.agent.leave_key.clone(),
         }
     }
 }

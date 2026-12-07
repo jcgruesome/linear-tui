@@ -52,7 +52,10 @@ wires the two outer layers together, and what every outer layer is handed.
 - `src/main.rs` — entry point, terminal setup, the modes (terminal,
   headless) and workspace switching; `src/runtime.rs` — the main loop's
   work, step by step, against the terminal or — `--headless` — an in-memory
-  screen; `src/commands.rs` — the subcommands, assembled: `Infra`, the
+  screen, with `src/runtime/`: `control.rs` the control channel's commands
+  carried out and answered, `pane.rs` the agent's pane served, `watch.rs`
+  the watches on the `agents` command and on cmux, and `tests.rs` (with
+  `tests/control.rs` and `tests/panes.rs`); `src/commands.rs` — the subcommands, assembled: `Infra`, the
   `cli::Host` they run against, and `linear-tui auth …` in full (signing in
   sets up the infra itself); `src/config.rs` — config file + theme
   (`~/.config/linear-tui/config.toml`), and the writer that changes one key
@@ -102,7 +105,10 @@ wires the two outer layers together, and what every outer layer is handed.
       it on launch, or open the issue `linear-tui open` names), `notes.rs`,
       `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
       the app holds it: who has the keys, the exit guard, paste, scrolling,
-      the wheel),
+      the wheel; `pane/paste.rs` a paste, `pane/tests.rs` its tests),
+      `front.rs` (`Front`: what is in front, the one place that says what
+      covers what, which a key press, a paste, a click and the status bar
+      ask),
       `settings.rs` (the
       settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and
@@ -125,7 +131,7 @@ wires the two outer layers together, and what every outer layer is handed.
     an agent reads it (`linear-tui tui screen`): the frame as text, focus,
     what is open, the keys and commands here; `notation.rs` — the key
     notation agents press keys in. An agent's pane is reported as one line:
-    `runtime.rs` blanks the pane's area in the frame
+    `runtime/control.rs` blanks the pane's area in the frame
   - `cli/` — the headless commands for agents (`docs/cli.md`), against
     the `Host` port in `mod.rs` (Linear, the recorded views, the clock) —
     `context.rs` renders the view snapshot, `tui.rs` works the running TUI
@@ -191,6 +197,10 @@ wires the two outer layers together, and what every outer layer is handed.
     `state.rs` an agent's state from its output; `pane.rs` the pane's engine,
     one thread per open pane that mirrors a host's terminal into a
     `PaneScreen` (every ghostty-vt handle lives and dies on that thread),
+    with `pane/reader.rs` reading the mirror as plain data, `pane/paste.rs`
+    a paste encoded and sent whole, `pane/scroll.rs` the mirror's own
+    scrolling, `pane/hold.rs` the synchronized-output hold and
+    `pane/tests.rs` its tests;
     `keys.rs` the key encoder it uses and `mouse.rs` its wheel encoder; `watch.rs` lists the hosts in the
     background for the main loop; `support.rs` stub hosts on real PTYs for
     tests

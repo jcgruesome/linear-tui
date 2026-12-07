@@ -198,14 +198,23 @@ pub struct AgentConfig {
     #[serde(default)]
     pub setup: Option<String>,
     /// The key that moves the keyboard between an agent's terminal and
-    /// linear-tui, spelled as `PaneKey::leave_key` reads it. A value that
-    /// does not read as a key fails the load ([`Config::parse`]).
-    #[serde(default = "default_leave_key")]
-    pub leave_key: String,
+    /// linear-tui, as the file spells it (`leave_key`), spelled as
+    /// `PaneKey::leave_key` reads it. A value that does not read as a key
+    /// fails the load ([`Config::parse`]).
+    #[serde(rename = "leave_key", default = "default_leave_key")]
+    leave_key_text: String,
+    /// `leave_key` read as a key, once, when the file is loaded. Never
+    /// written: the file keeps its own spelling.
+    #[serde(skip, default = "default_leave_pane_key")]
+    pub leave_key: PaneKey,
 }
 
 fn default_leave_key() -> String {
     DEFAULT_LEAVE_KEY.to_string()
+}
+
+fn default_leave_pane_key() -> PaneKey {
+    PaneKey::leave_key(DEFAULT_LEAVE_KEY).expect("the default is a key")
 }
 
 impl Default for AgentConfig {
@@ -224,7 +233,8 @@ impl Default for AgentConfig {
             worktree_dir: None,
             worktree_command: None,
             setup: None,
-            leave_key: default_leave_key(),
+            leave_key_text: default_leave_key(),
+            leave_key: default_leave_pane_key(),
         }
     }
 }
@@ -494,12 +504,13 @@ impl Config {
         let table: toml::Table = toml::from_str(contents).context("Failed to parse config")?;
         config.warnings = unknown_keys(&table);
         // Fail the load: no default stands in for a key that is not one.
-        PaneKey::leave_key(&config.agent.leave_key).map_err(|reason| {
-            anyhow::anyhow!(
-                "Failed to parse config: agent.leave_key = \"{}\": {reason}",
-                config.agent.leave_key
-            )
-        })?;
+        config.agent.leave_key =
+            PaneKey::leave_key(&config.agent.leave_key_text).map_err(|reason| {
+                anyhow::anyhow!(
+                    "Failed to parse config: agent.leave_key = \"{}\": {reason}",
+                    config.agent.leave_key_text
+                )
+            })?;
         config.validate();
         config.check_harness()?;
         config.check_choices()?;
@@ -2000,7 +2011,7 @@ mod tests {
         config.agent.harness = Some("custom".into());
         config.agent.harness_command = Some("my-agent --flag".into());
         config.agent.harness_profile = Some("~/profiles/agent".into());
-        config.agent.leave_key = "alt+x".into();
+        config.agent.leave_key_text = "alt+x".into();
         config.agent.terminal = Some("embedded".into());
         config.agent.cmux = Some("/opt/cmux".into());
         config.agent.worktree = Some("git".into());

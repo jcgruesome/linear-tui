@@ -142,13 +142,14 @@ What the layers hand each other is plain data in `core/entity/pane.rs`: the
 screen to draw (`PaneScreen`), a key press (`PaneKey`), and what the pane's
 owner and its engine say to each other (`PaneCommand`, `PaneEvent`). The rules
 for opening and closing a pane are in `core/usecase/agent.rs` (`jump`). The
-engine is `infra/agent_host/pane.rs`: one thread per open pane that attaches
-to the agent's host, mirrors its terminal, and encodes keys
+engine is `infra/agent_host/pane.rs` (with `pane/`: the reader, the paste,
+the scrolling, the hold): one thread per open pane that attaches to the
+agent's host, mirrors its terminal, and encodes keys
 (`infra/agent_host/keys.rs`). Painting is `interface/tui/ui/pane.rs`, and
 `interface/tui/layout.rs` says how the content area is shared between the pane
 and the board, so that `app` and `ui` both read it without `app` naming `ui`.
 `app/pane.rs` holds the pane's state and who has the keys. `runtime.rs` joins
-them: it carries out the pane's requests, sends the app's `PaneCommand`s to
+them (the pane's part in `runtime/pane.rs`): it carries out the pane's requests, sends the app's `PaneCommand`s to
 the engine, and hands the engine's `PaneEvent`s to the app. No ghostty-vt
 handle leaves the engine's thread, because every one is `!Send`: only plain
 data crosses.
@@ -178,9 +179,9 @@ can no longer paste whole.
 | hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
 | built-in hand-off | the launcher (`agent launch`) making a worktree in a scratch repository with a local bare remote, running `setup`, and becoming a stub agent with the prompt whole; the look at a repository | `tests/launcher.rs`, `src/infra/launch/` |
 | cmux | the workspace's command, the listing and the dock against stub `cmux`, `ps` and `lsof` in a scratch directory (the real cmux never runs) | `src/infra/cmux/` |
-| agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, where a scroll or the wheel goes, the notes into the pane, the row following the pane's state, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/usecase/notes.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane.rs`, `src/interface/tui/ui/render_tests.rs` |
-| agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys and the wheel, sending a paste and the notes, and scrolling its mirror (`--features agent-terminal`) | `src/infra/agent_host/pane.rs`, `keys.rs`, `mouse.rs`, `watch.rs` |
-| agent's pane, end to end | the runtime against a stub host on a real PTY, and what `tui screen` shows of the pane (`--features agent-terminal`) | `src/runtime.rs` |
+| agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, where a scroll or the wheel goes, the notes into the pane, the row following the pane's state, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/usecase/notes.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane/tests.rs`, `src/interface/tui/ui/render_tests.rs` |
+| agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys and the wheel, sending a paste and the notes, and scrolling its mirror (`--features agent-terminal`) | `src/infra/agent_host/pane/tests.rs`, `keys.rs`, `mouse.rs`, `watch.rs` |
+| agent's pane, end to end | the runtime against a stub host on a real PTY, and what `tui screen` shows of the pane (`--features agent-terminal`) | `src/runtime/tests/panes.rs` |
 | architecture | the layers depend inwards | `tests/architecture.rs` |
 | specification | the use case layer's shape, that every use case can be done from the command line, and that every use case has an end-to-end scenario | `tests/usecase_spec.rs` |
 | end to end | the real binary against real Linear workspaces, one scenario per use case at least | `tests/e2e/`, see below |

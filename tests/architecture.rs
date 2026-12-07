@@ -6,6 +6,7 @@
 //! src/interface/    tui · control · cli                  the ways in: a person, an agent, a script
 //! src/infra/        linear · herdr · disk · dispatch     the systems it calls on
 //! src/main.rs, src/runtime.rs, src/commands.rs          wire the ways in to the systems
+//! src/runtime/                                         runtime.rs's own submodules
 //! ```
 //!
 //! Inside `core`, `entity` is innermost, then `store`, then `usecase`.
@@ -263,11 +264,24 @@ fn every_source_directory_is_in_a_layer() {
     for entry in std::fs::read_dir(src()).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         assert!(
-            ["core", "interface", "infra"].contains(&name.as_str()) || name.ends_with(".rs"),
+            ["core", "interface", "infra"].contains(&name.as_str())
+                || ROOT_SUBMODULES.contains(&name.as_str())
+                || name.ends_with(".rs"),
             "src/{name} is a directory outside the layers"
         );
     }
+    for name in ROOT_SUBMODULES {
+        assert!(
+            src().join(format!("{name}.rs")).is_file(),
+            "src/{name}/ holds the submodules of src/{name}.rs, which is gone"
+        );
+    }
 }
+
+/// The directories under `src/` that hold a root file's own submodules
+/// (`src/runtime/` for `src/runtime.rs`): part of that file, and so of the
+/// root, which wires the ways in to the systems.
+const ROOT_SUBMODULES: &[&str] = &["runtime"];
 
 /// Whether `dir` lies inside the layer directory `layer`.
 fn within_dir(dir: &str, layer: &str) -> bool {
