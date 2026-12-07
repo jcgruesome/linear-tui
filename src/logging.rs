@@ -1,6 +1,8 @@
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
+use crate::name;
+
 /// Initialize file-based logging.
 ///
 /// Logs are written to `~/.config/linear-tui/debug.log`.
@@ -9,9 +11,10 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 /// Returns a `WorkerGuard` that **must** be held for the lifetime of the program
 /// to ensure all buffered logs are flushed on exit.
 pub fn init() -> WorkerGuard {
-    let config_dir = directories::ProjectDirs::from("", "", "linear-tui")
-        .map(|d| d.config_dir().to_path_buf())
-        .unwrap_or_else(|| std::env::temp_dir().join("linear-tui"));
+    let config_dir =
+        directories::ProjectDirs::from(name::QUALIFIER, name::ORGANIZATION, name::APPLICATION)
+            .map(|d| d.config_dir().to_path_buf())
+            .unwrap_or_else(|| std::env::temp_dir().join(name::APPLICATION));
 
     std::fs::create_dir_all(&config_dir).ok();
 

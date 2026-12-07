@@ -6,6 +6,7 @@ use crate::core::entity::{
     HandoffSettings, RepoSettings, TERMINALS, Terminal, WORKTREES, WorktreeKind,
 };
 use crate::core::usecase::settings;
+use crate::name;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ratatui::style::Color;
@@ -850,7 +851,7 @@ impl Config {
     }
 
     pub fn config_dir() -> Result<PathBuf> {
-        let dirs = ProjectDirs::from("", "", "linear-tui")
+        let dirs = ProjectDirs::from(name::QUALIFIER, name::ORGANIZATION, name::APPLICATION)
             .context("Failed to determine config directory")?;
         Ok(dirs.config_dir().to_path_buf())
     }

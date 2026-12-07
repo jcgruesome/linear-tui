@@ -13,8 +13,12 @@ use super::Host;
 use super::args::{Args, text_or_stdin};
 use crate::interface::control::screen::ScreenReport;
 use crate::interface::control::{self, Command};
+use crate::name::{COMMAND, command};
 
-const USAGE: &str = "linear-tui tui <screen|press <keys>|type <text>|run <title>|open <ID>|quit> [--json] [--workspace <path>]";
+const USAGE: &str = concat!(
+    command!(),
+    " tui <screen|press <keys>|type <text>|run <title>|open <ID>|quit> [--json] [--workspace <path>]"
+);
 
 pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
     let args = Args::parse(args, &["json"], &["workspace"])?;
@@ -75,7 +79,7 @@ fn control_file(host: &impl Host, cwd: &std::path::Path) -> Result<PathBuf> {
             &host.snapshot_file(&workspace, instance.id.pid)?,
         )),
         _ => bail!(
-            "No linear-tui is running for {} — start one there (`linear-tui`, or `linear-tui --headless`).",
+            "No linear-tui is running for {} — start one there (`{COMMAND}`, or `{COMMAND} --headless`).",
             workspace.display()
         ),
     }

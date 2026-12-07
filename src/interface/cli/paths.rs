@@ -7,10 +7,11 @@ use serde_json::json;
 use super::Host;
 use super::args::Args;
 use crate::config::Config;
+use crate::name::command;
 
 pub fn run(args: &[String], host: &impl Host) -> Result<()> {
     let args = Args::parse(args, &["json"], &[])?;
-    args.positionals::<0>("linear-tui paths [--json]")?;
+    args.positionals::<0>(concat!(command!(), " paths [--json]"))?;
     let config = Config::config_dir()?;
     let state = host.state_dir()?;
     if args.flag("json") {

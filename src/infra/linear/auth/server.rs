@@ -4,6 +4,8 @@ use std::net::TcpListener;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+use crate::name::title;
+
 /// Ports registered as redirect URIs on the `k1-c/tui` application.
 ///
 /// Linear matches the redirect URI exactly, port included, so the callback
@@ -11,9 +13,13 @@ use tokio::sync::oneshot;
 /// on one of these, and they are tried in order.
 pub const CALLBACK_PORTS: [u16; 3] = [53681, 53682, 53683];
 
-const SUCCESS_BODY: &str = "<!doctype html><meta charset=\"utf-8\"><title>linear-tui</title>\
+const SUCCESS_BODY: &str = concat!(
+    "<!doctype html><meta charset=\"utf-8\"><title>",
+    title!(),
+    "</title>\
 <body style=\"font:16px system-ui;padding:3rem\"><h1>Authorized</h1>\
-<p>linear-tui is connected. You can close this tab and return to your terminal.</p>";
+<p>linear-tui is connected. You can close this tab and return to your terminal.</p>"
+);
 
 /// How long one connection may take to send its request line. A browser does
 /// it at once; this only stops a silent local connection from holding up the
@@ -87,8 +93,12 @@ fn serve(listener: TcpListener, expected_state: &str, tx: oneshot::Sender<Callba
                 let body = match &outcome {
                     Ok(_) => SUCCESS_BODY.to_string(),
                     Err(error) => format!(
-                        "<!doctype html><meta charset=\"utf-8\"><title>linear-tui</title>\
-                         <h1>Authorization cancelled</h1><p>{}</p>",
+                        concat!(
+                            "<!doctype html><meta charset=\"utf-8\"><title>",
+                            title!(),
+                            "</title>\
+                         <h1>Authorization cancelled</h1><p>{}</p>"
+                        ),
                         html_escape(error)
                     ),
                 };

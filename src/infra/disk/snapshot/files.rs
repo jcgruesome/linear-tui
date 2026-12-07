@@ -22,10 +22,11 @@ use directories::ProjectDirs;
 use super::timestamp_now;
 use crate::core::entity::snapshot::{VERSION, ViewSnapshot};
 use crate::core::entity::{Instance, InstanceId};
+use crate::name;
 
 /// Overrides the state directory, for tests and for tools that want to read
 /// the snapshots without knowing the platform's conventions.
-pub const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
+pub const STATE_DIR_ENV: &str = name::env::STATE_DIR;
 
 /// How long the view must rest before it is written, so holding `j` down
 /// writes once rather than once per row.
@@ -40,8 +41,8 @@ pub fn state_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os(STATE_DIR_ENV).filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    let dirs =
-        ProjectDirs::from("", "", "linear-tui").context("Failed to determine state directory")?;
+    let dirs = ProjectDirs::from(name::QUALIFIER, name::ORGANIZATION, name::APPLICATION)
+        .context("Failed to determine state directory")?;
     Ok(dirs
         .state_dir()
         .unwrap_or_else(|| dirs.data_local_dir())

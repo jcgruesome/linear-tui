@@ -457,7 +457,7 @@ fn agent_command(start: &HostStart, env: &[(OsString, OsString)]) -> Result<Comm
     }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    command.env("LINEAR_TUI_ISSUE", &start.identifier);
+    command.env(crate::name::env::ISSUE, &start.identifier);
     Ok(command)
 }
 

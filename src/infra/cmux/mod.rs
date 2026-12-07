@@ -161,7 +161,7 @@ pub fn start_with(
             // its launcher must look for the launch file where it was
             // written, whatever set the state directory.
             "--env".to_string(),
-            format!("LINEAR_TUI_STATE_DIR={}", utf8(state_dir)?),
+            format!("{}={}", crate::name::env::STATE_DIR, utf8(state_dir)?),
             "--command".to_string(),
             text,
         ])

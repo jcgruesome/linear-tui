@@ -9,6 +9,7 @@
 
 use super::Refusal;
 use crate::core::entity::{Handoff, Note, Notes, Subject};
+use crate::name::command;
 
 /// What the notes use cases ask of herdr.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,9 +20,17 @@ pub enum Request {
 
 /// Every prompt ends with this, so an agent that has never heard of
 /// linear-tui can still look closer.
-pub const HINT: &str = "`linear-tui context` shows this view with the row under my cursor; \
-`linear-tui issue show|comment|status <ID>` and `linear-tui issue create --team <key> --title <text>` \
-act on Linear.";
+pub const HINT: &str = concat!(
+    "`",
+    command!(),
+    " context` shows this view with the row under my cursor; \
+`",
+    command!(),
+    " issue show|comment|status <ID>` and `",
+    command!(),
+    " issue create --team <key> --title <text>` \
+act on Linear."
+);
 
 /// Where sent notes went.
 #[derive(Debug, Clone, PartialEq)]

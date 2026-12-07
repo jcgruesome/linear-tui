@@ -29,7 +29,7 @@ pub fn hand_off_signals(before: bool, after: bool, status: Option<&str>) -> Vec<
         (true, false) => vec![
             Signal::Idle,
             Signal::Notify {
-                title: "linear-tui".into(),
+                title: crate::name::TITLE.into(),
                 body: status.unwrap_or("The hand-off ended").into(),
             },
         ],

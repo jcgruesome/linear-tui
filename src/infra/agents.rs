@@ -77,7 +77,7 @@ fn list(command: &str, workspace: &Path, commands: &str, limit: Duration) -> Vec
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
-        .env("LINEAR_TUI_AGENT_COMMANDS", commands)
+        .env(crate::name::env::AGENT_COMMANDS, commands)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

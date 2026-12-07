@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::core::entity::OrganizationId;
 use crate::core::entity::{Organization, Viewer};
 use crate::infra::linear::client::{Credentials, LinearClient, StaticCredentials};
+use crate::name::COMMAND;
 
 pub enum AuthMethod {
     OAuth(Account),
@@ -75,7 +76,7 @@ pub async fn resolve_auth(token_store: &TokenStore, api_key: Option<&str>) -> Re
             if account.tokens.refresh_token.is_empty() {
                 anyhow::bail!(
                     "Your session in {} expired and no refresh token was stored. \
-                     Run `linear-tui auth login` to sign in again.",
+                     Run `{COMMAND} auth login` to sign in again.",
                     account.label()
                 );
             }
@@ -112,7 +113,7 @@ pub async fn resolve_auth(token_store: &TokenStore, api_key: Option<&str>) -> Re
         return Ok(AuthMethod::ApiKey(key.to_string()));
     }
 
-    anyhow::bail!("Not authenticated. Run `linear-tui auth login` to sign in.")
+    anyhow::bail!("Not authenticated. Run `{COMMAND} auth login` to sign in.")
 }
 
 /// Make `target` the current workspace and resolve its credentials. When

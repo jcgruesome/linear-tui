@@ -9,6 +9,8 @@ use std::fmt;
 
 use super::pane::DEFAULT_LEAVE_KEY;
 use super::{HARNESS_CHOICES, TERMINALS, WORKTREES, plain_words};
+use crate::name::command;
+use crate::name::env_prefix;
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -191,7 +193,11 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some("on"),
         section: Section::Agents,
         label: "Let agents control this app",
-        help: "Whether a coding agent can read and drive a running linear-tui with `linear-tui tui`. Takes effect the next time linear-tui starts.",
+        help: concat!(
+            "Whether a coding agent can read and drive a running linear-tui with `",
+            command!(),
+            " tui`. Takes effect the next time linear-tui starts."
+        ),
     },
     Definition {
         path: &["agent", "handoff"],
@@ -223,7 +229,11 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Coding agent",
-        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT. In linear-tui's own terminal a hand-off needs it.",
+        help: concat!(
+            "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over ",
+            env_prefix!(),
+            "AGENT. In linear-tui's own terminal a hand-off needs it."
+        ),
     },
     Definition {
         path: &["agent", "harness_command"],
@@ -279,7 +289,17 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Worktree command",
-        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree.",
+        help: concat!(
+            "A shell command run in the repository when the worktree is command, told the issue in ",
+            env_prefix!(),
+            "ISSUE, ",
+            env_prefix!(),
+            "BRANCH, ",
+            env_prefix!(),
+            "TITLE and ",
+            env_prefix!(),
+            "SLUG. It must add exactly one worktree."
+        ),
     },
     Definition {
         path: &["agent", "setup"],
@@ -375,7 +395,17 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Worktree command",
-        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree. For this directory, used in place of the one under Agents.",
+        help: concat!(
+            "A shell command run in the repository when the worktree is command, told the issue in ",
+            env_prefix!(),
+            "ISSUE, ",
+            env_prefix!(),
+            "BRANCH, ",
+            env_prefix!(),
+            "TITLE and ",
+            env_prefix!(),
+            "SLUG. It must add exactly one worktree. For this directory, used in place of the one under Agents."
+        ),
     },
     Definition {
         path: &["workspaces", "*", "setup"],

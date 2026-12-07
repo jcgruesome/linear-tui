@@ -4,6 +4,7 @@ mod core;
 mod infra;
 mod interface;
 mod logging;
+mod name;
 mod private_file;
 mod runtime;
 
@@ -38,6 +39,7 @@ use ratatui::{
 
 use base64::Engine;
 
+use crate::name::{COMMAND, command};
 use app::App;
 use auth::token::TokenStore;
 use config::Config;
@@ -104,7 +106,7 @@ async fn run(args: Vec<String>) -> Result<()> {
     let (mode, open) = match args.get(1).map(String::as_str) {
         Some("open") => {
             let [_, _, key] = args.as_slice() else {
-                anyhow::bail!("Usage: linear-tui open <ID>");
+                anyhow::bail!("Usage: {COMMAND} open <ID>");
             };
             (Mode::Terminal, Some(cli::issue_key(key)?))
         }
@@ -127,7 +129,7 @@ async fn run(args: Vec<String>) -> Result<()> {
         Mode::Headless { .. } => {
             if !auth::has_credentials(&token_store, &config)? {
                 anyhow::bail!(
-                    "Not signed in. Run `linear-tui auth login` (or `linear-tui auth token <key>`) first."
+                    "Not signed in. Run `{COMMAND} auth login` (or `{COMMAND} auth token <key>`) first."
                 );
             }
             auth::resolve_auth(&token_store, config.auth.api_key.as_deref()).await?
@@ -216,7 +218,7 @@ async fn run(args: Vec<String>) -> Result<()> {
                 );
             }
             println!(
-                "linear-tui is running headless (pid {}) for {}; drive it with `linear-tui tui …` there.",
+                "linear-tui is running headless (pid {}) for {}; drive it with `{COMMAND} tui …` there.",
                 std::process::id(),
                 workspace.display()
             );
@@ -230,7 +232,11 @@ async fn run(args: Vec<String>) -> Result<()> {
 
 /// `--headless [--size <W>x<H>]`.
 fn headless_mode(args: &[String]) -> Result<Mode> {
-    let usage = "Usage: linear-tui --headless [--size <width>x<height>]";
+    let usage = concat!(
+        "Usage: ",
+        command!(),
+        " --headless [--size <width>x<height>]"
+    );
     let size = match args {
         [] => HEADLESS_SIZE,
         [flag, size] if flag == "--size" => {

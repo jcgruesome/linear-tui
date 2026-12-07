@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, bail};
 
+use crate::name;
 use crate::private_file;
 
 /// Open `text` in the editor and return what it was saved as, or `None`
@@ -57,7 +58,8 @@ fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String> {
 fn temp_path() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     std::env::temp_dir().join(format!(
-        "linear-tui-{}-{}.md",
+        "{}-{}-{}.md",
+        name::APPLICATION,
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))

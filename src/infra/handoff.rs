@@ -69,12 +69,12 @@ async fn launch_in(
     crate::private_file::write(&prompt, launch.prompt.as_bytes())?;
     clear_old(&dir);
     let mut envs: Vec<(&str, OsString)> = vec![
-        ("LINEAR_TUI_ISSUE", launch.identifier.clone().into()),
-        ("LINEAR_TUI_TITLE", launch.title.clone().into()),
-        ("LINEAR_TUI_URL", launch.url.clone().into()),
-        ("LINEAR_TUI_BRANCH", launch.branch.clone().into()),
-        ("LINEAR_TUI_PROMPT_FILE", prompt.clone().into()),
-        ("LINEAR_TUI_WORKSPACE", workspace.into()),
+        (crate::name::env::ISSUE, launch.identifier.clone().into()),
+        (crate::name::env::TITLE, launch.title.clone().into()),
+        (crate::name::env::URL, launch.url.clone().into()),
+        (crate::name::env::BRANCH, launch.branch.clone().into()),
+        (crate::name::env::PROMPT_FILE, prompt.clone().into()),
+        (crate::name::env::WORKSPACE, workspace.into()),
     ];
     // With no agent chosen, none of these is set, cleared or changed.
     if let Some(agent) = &launch.agent {
@@ -82,11 +82,14 @@ async fn launch_in(
             .command
             .first()
             .expect("an agent command is never empty");
-        envs.push(("LINEAR_TUI_AGENT", program.clone().into()));
-        envs.push(("LINEAR_TUI_AGENT_COMMAND", agent.command.join(" ").into()));
+        envs.push((crate::name::env::AGENT, program.clone().into()));
+        envs.push((
+            crate::name::env::AGENT_COMMAND,
+            agent.command.join(" ").into(),
+        ));
         if let Some((var, folder)) = &agent.profile {
             envs.push((var, folder.path.clone().into()));
-            envs.push(("LINEAR_TUI_AGENT_PROFILE_VAR", (*var).into()));
+            envs.push((crate::name::env::AGENT_PROFILE_VAR, (*var).into()));
         }
     }
     run(command, envs, &dir, &name, workspace, limit).await
@@ -137,9 +140,9 @@ pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-show-{millis}", show.identifier);
     let envs: Vec<(&str, std::ffi::OsString)> = vec![
-        ("LINEAR_TUI_ISSUE", show.identifier.clone().into()),
-        ("LINEAR_TUI_PANE", show.pane.clone().into()),
-        ("LINEAR_TUI_WORKSPACE", workspace.clone().into()),
+        (crate::name::env::ISSUE, show.identifier.clone().into()),
+        (crate::name::env::PANE, show.pane.clone().into()),
+        (crate::name::env::WORKSPACE, workspace.clone().into()),
     ];
     run(&show.command, envs, &dir, &name, &workspace, LIMIT).await
 }

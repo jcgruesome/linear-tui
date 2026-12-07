@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::name::COMMAND;
 use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -14,7 +15,7 @@ pub enum ApiError {
 
     /// The credentials were refused, and refreshing them (where possible)
     /// did not help.
-    #[error("Linear rejected the credentials. Run `linear-tui auth login` to sign in again.")]
+    #[error("Linear rejected the credentials. Run `{COMMAND} auth login` to sign in again.")]
     Unauthorized,
 
     #[error("Linear is rate limiting requests{}", retry_hint(*.retry_after))]

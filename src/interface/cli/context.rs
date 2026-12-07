@@ -13,13 +13,17 @@ use crate::core::entity::Organization;
 use crate::core::entity::is_identifier;
 use crate::core::entity::snapshot::{self as snap, Destination, ViewSnapshot};
 use crate::core::entity::timestamp;
+use crate::name::{COMMAND, command};
 
 /// `context`: the view on the user's screen.
 ///
 /// Covers: instance::to_report
 pub fn run(args: &[String], host: &impl Host) -> Result<()> {
     let args = Args::parse(args, &["json"], &["workspace"])?;
-    args.positionals::<0>("linear-tui context [--json] [--workspace <path>]")?;
+    args.positionals::<0>(concat!(
+        command!(),
+        " context [--json] [--workspace <path>]"
+    ))?;
     let cwd = match args.value("workspace") {
         Some(path) => PathBuf::from(path),
         None => std::env::current_dir()?,
@@ -65,8 +69,8 @@ fn other_workspace(s: &ViewSnapshot, acting: Option<&Organization>) -> Option<St
     let acting = acting?;
     (shown.id != acting.id).then(|| {
         format!(
-            "**This view is of {} ({}), but `linear-tui issue …` acts in {} ({}).** \
-             `linear-tui auth switch {}` first to act on what is shown.",
+            "**This view is of {} ({}), but `{COMMAND} issue …` acts in {} ({}).** \
+             `{COMMAND} auth switch {}` first to act on what is shown.",
             shown.name, shown.url_key, acting.name, acting.url_key, shown.url_key
         )
     })
@@ -154,10 +158,10 @@ pub fn render(
     worktree_issue: Option<&str>,
     now: u64,
 ) -> String {
-    let mut out = String::from("# linear-tui context\n\n");
+    let mut out = String::from(concat!("# ", command!(), " context\n\n"));
     if let Some(issue) = worktree_issue {
         out.push_str(&format!(
-            "This worktree is for **{issue}** — `linear-tui issue show {issue}` for the issue itself.\n\n"
+            "This worktree is for **{issue}** — `{COMMAND} issue show {issue}` for the issue itself.\n\n"
         ));
     }
     let Some((s, running)) = found else {
@@ -211,7 +215,7 @@ pub fn render(
 
     if let Some(issue) = &s.issue {
         out.push_str(&format!(
-            "\n## Open issue\n\n{} {} — `linear-tui issue show {}` for its description and comments.\n",
+            "\n## Open issue\n\n{} {} — `{COMMAND} issue show {}` for its description and comments.\n",
             issue.identifier, issue.title, issue.identifier
         ));
     }
@@ -237,10 +241,14 @@ pub fn render(
         }
     }
 
-    out.push_str(
-        "\nAct on these with `linear-tui issue show|comment|status <ID>` and \
-         `linear-tui issue create --team <key> --title <text>`.\n",
-    );
+    out.push_str(concat!(
+        "\nAct on these with `",
+        command!(),
+        " issue show|comment|status <ID>` and \
+         `",
+        command!(),
+        " issue create --team <key> --title <text>`.\n"
+    ));
     out
 }
 

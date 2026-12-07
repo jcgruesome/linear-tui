@@ -22,6 +22,7 @@ use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
 use crate::infra::{dispatch, herdr, settings};
 use crate::interface::cli::{self, Host, Linear, USAGE};
+use crate::name::COMMAND;
 
 /// Run the subcommand `args` names.
 pub async fn run(args: &[String]) -> Result<()> {
@@ -44,7 +45,7 @@ impl Host for Infra {
         let token_store = TokenStore::new()?;
         if !auth::has_credentials(&token_store, &config)? {
             bail!(
-                "Not signed in. Run `linear-tui auth login` (or `linear-tui auth token <key>`) first."
+                "Not signed in. Run `{COMMAND} auth login` (or `{COMMAND} auth token <key>`) first."
             );
         }
         let method = auth::resolve_auth(&token_store, config.auth.api_key.as_deref()).await?;
@@ -218,7 +219,7 @@ async fn auth(args: &[String]) -> Result<()> {
         Some("switch") => {
             let Some(name) = args.get(1) else {
                 list(&token_store)?;
-                anyhow::bail!("Usage: linear-tui auth switch <workspace>");
+                anyhow::bail!("Usage: {COMMAND} auth switch <workspace>");
             };
             let account = switch(&token_store, name)?;
             println!("Switched to {}.", account.label());
@@ -227,7 +228,7 @@ async fn auth(args: &[String]) -> Result<()> {
 
         Some("token") => {
             let Some(key) = args.get(1) else {
-                anyhow::bail!("Usage: linear-tui auth token <api-key>");
+                anyhow::bail!("Usage: {COMMAND} auth token <api-key>");
             };
             // Verified before it is written, so a typo fails here and not at
             // the next launch.
@@ -238,7 +239,7 @@ async fn auth(args: &[String]) -> Result<()> {
 
         Some("set-oauth") => {
             let Some(client_id) = args.get(1) else {
-                anyhow::bail!("Usage: linear-tui auth set-oauth <client-id> [client-secret]");
+                anyhow::bail!("Usage: {COMMAND} auth set-oauth <client-id> [client-secret]");
             };
             // No secret given removes the one stored before.
             config::edit_file(
@@ -299,7 +300,7 @@ async fn auth(args: &[String]) -> Result<()> {
             if config.auth.api_key.is_some() && token_store.load()?.is_empty() {
                 println!(
                     "An API key is still set in config.toml — \
-                     `linear-tui auth logout --all` removes that too."
+                     `{COMMAND} auth logout --all` removes that too."
                 );
             }
             Ok(())
@@ -318,7 +319,7 @@ async fn auth(args: &[String]) -> Result<()> {
 fn list(token_store: &TokenStore) -> Result<()> {
     let accounts = token_store.load()?;
     if accounts.is_empty() {
-        println!("No workspace is signed in through the browser. Run `linear-tui auth login`.");
+        println!("No workspace is signed in through the browser. Run `{COMMAND} auth login`.");
         return Ok(());
     }
     for account in &accounts.accounts {
@@ -349,7 +350,7 @@ fn switch(token_store: &TokenStore, name: &str) -> Result<auth::token::Account> 
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "No workspace named '{name}' is signed in. \
-                 `linear-tui auth list` shows them; `linear-tui auth login` adds one."
+                 `{COMMAND} auth list` shows them; `{COMMAND} auth login` adds one."
             )
         })
 }
@@ -373,7 +374,7 @@ async fn auth_status(token_store: &TokenStore) -> Result<()> {
             }
             if accounts.accounts.len() > 1 {
                 println!(
-                    "Workspaces   {} signed in (`linear-tui auth list`)",
+                    "Workspaces   {} signed in (`{COMMAND} auth list`)",
                     accounts.accounts.len()
                 );
             }

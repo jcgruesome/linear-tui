@@ -14,17 +14,21 @@ use super::issue::output;
 use crate::core::entity::Hosted;
 use crate::core::message::Message;
 use crate::core::usecase;
+use crate::name::{COMMAND, command};
 
-const START_USAGE: &str = "linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>";
-const LIST_USAGE: &str = "linear-tui agent list [--json]";
-const STOP_USAGE: &str = "linear-tui agent stop <ISSUE>";
+const START_USAGE: &str = concat!(
+    command!(),
+    " agent start <ISSUE> [--cwd <dir>] -- <command…>"
+);
+const LIST_USAGE: &str = concat!(command!(), " agent list [--json]");
+const STOP_USAGE: &str = concat!(command!(), " agent stop <ISSUE>");
 
 /// What `agent list` says after the state of a host it cannot show.
 const ANOTHER_VERSION: &str = " (started by another version: stop and start it to show it)";
 
 pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: linear-tui agent <start|list|stop> …");
+        bail!("Usage: {COMMAND} agent <start|list|stop> …");
     };
     let out = match command.as_str() {
         "start" => start(rest, host).await?,

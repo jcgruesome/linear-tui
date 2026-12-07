@@ -13,12 +13,13 @@ use crate::core::message::Message;
 use crate::core::store::{ListOf, Store};
 use crate::core::usecase;
 use crate::core::usecase::favorite::{Target, TeamPage};
+use crate::name::{COMMAND, command};
 
 pub async fn team(args: &[String], linear: &impl Linear) -> Result<String> {
     match args.split_first() {
         Some((command, rest)) if command == "list" => teams(linear, rest).await,
         Some((command, rest)) if command == "show" => show_team(linear, rest).await,
-        _ => bail!("Usage: linear-tui team <list|show <key>> [--json]"),
+        _ => bail!("Usage: {COMMAND} team <list|show <key>> [--json]"),
     }
 }
 
@@ -27,7 +28,7 @@ pub async fn team(args: &[String], linear: &impl Linear) -> Result<String> {
 /// Covers: team::load, team::nest
 async fn teams(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    args.positionals::<0>("linear-tui team list [--json]")?;
+    args.positionals::<0>(concat!(command!(), " team list [--json]"))?;
     let teams = resolve::teams(linear).await?;
     let mut out = format!("# Teams ({})\n\n", teams.len());
     for team in &teams {
@@ -70,7 +71,7 @@ fn team_json(team: &Team) -> serde_json::Value {
 /// Covers: team::ensure_context, team::context_arrived, team::load_labels
 async fn show_team(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [key] = args.positionals::<1>("linear-tui team show <key> [--json]")?;
+    let [key] = args.positionals::<1>(concat!(command!(), " team show <key> [--json]"))?;
     let team = resolve::one_team(linear, key).await?;
     let mut store = Store::default();
     let Some(request) = usecase::team::ensure_context(&mut store, team.id.clone()) else {
@@ -138,7 +139,7 @@ async fn show_team(linear: &impl Linear, args: &[String]) -> Result<String> {
 /// Covers: cycle::open_team_cycles, cycle::next_page, cycle::reload,
 /// cycle::take_page
 pub async fn cycles(args: &[String], linear: &impl Linear, now: u64) -> Result<String> {
-    let usage = "linear-tui cycle list --team <key> [--json]";
+    let usage = concat!(command!(), " cycle list --team <key> [--json]");
     let args = match args.split_first() {
         Some((command, rest)) if command == "list" => Args::parse(rest, &["json"], &["team"])?,
         _ => bail!("Usage: {usage}"),
@@ -209,7 +210,7 @@ fn progress(cycle: &Cycle) -> String {
 /// Covers: view::ensure_views, view::reload_views, view::take_views,
 /// view::listed
 pub async fn views(args: &[String], linear: &impl Linear) -> Result<String> {
-    let usage = "linear-tui view list [--team <key>] [--json]";
+    let usage = concat!(command!(), " view list [--team <key>] [--json]");
     let args = match args.split_first() {
         Some((command, rest)) if command == "list" => Args::parse(rest, &["json"], &["team"])?,
         _ => bail!("Usage: {usage}"),
@@ -256,7 +257,7 @@ pub async fn views(args: &[String], linear: &impl Linear) -> Result<String> {
 ///
 /// Covers: favorite::load, favorite::take_favorites, favorite::target
 pub async fn favorites(args: &[String], linear: &impl Linear) -> Result<String> {
-    let usage = "linear-tui favorite list [--json]";
+    let usage = concat!(command!(), " favorite list [--json]");
     let args = match args.split_first() {
         Some((command, rest)) if command == "list" => Args::parse(rest, &["json"], &[])?,
         _ => bail!("Usage: {usage}"),
@@ -286,27 +287,30 @@ pub async fn favorites(args: &[String], linear: &impl Linear) -> Result<String> 
                 views
                     .iter()
                     .find(|v| &v.id == id)
-                    .map(|v| format!("linear-tui issue list --view {:?}", v.name)),
+                    .map(|v| format!("{COMMAND} issue list --view {:?}", v.name)),
             ),
-            Target::MyIssues => ("my issues", Some("linear-tui issue list --mine".into())),
+            Target::MyIssues => (
+                "my issues",
+                Some(concat!(command!(), " issue list --mine").into()),
+            ),
             Target::TeamPage(id, page) => (
                 "team page",
                 Some(match page {
-                    TeamPage::Issues => format!("linear-tui issue list --team {}", team_key(id)),
-                    TeamPage::Cycles => format!("linear-tui cycle list --team {}", team_key(id)),
+                    TeamPage::Issues => format!("{COMMAND} issue list --team {}", team_key(id)),
+                    TeamPage::Cycles => format!("{COMMAND} cycle list --team {}", team_key(id)),
                     TeamPage::Projects => {
-                        format!("linear-tui project list --team {}", team_key(id))
+                        format!("{COMMAND} project list --team {}", team_key(id))
                     }
                 }),
             ),
             Target::Project(p) => (
                 "project",
-                Some(format!("linear-tui project show {:?}", p.name)),
+                Some(format!("{COMMAND} project show {:?}", p.name)),
             ),
             Target::Cycle(_) => ("cycle", None),
             Target::Issue(i) => (
                 "issue",
-                Some(format!("linear-tui issue show {}", i.identifier)),
+                Some(format!("{COMMAND} issue show {}", i.identifier)),
             ),
             Target::Browser(_) => ("page on linear.app", None),
             Target::Nowhere => ("nothing", None),
