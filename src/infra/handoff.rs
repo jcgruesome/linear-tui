@@ -59,7 +59,17 @@ async fn launch_in(
     // Checked before anything is written: a missing profile folder would
     // start the agent with a fresh, empty profile. So would a relative one:
     // the command runs in the workspace, not where linear-tui does.
-    if let Some((_, folder)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+    if let Some((_, profile)) = launch.agent.as_ref().and_then(|a| a.profile.as_ref()) {
+        let folder = &profile.path;
+        // The config expands a leading `~/` whenever a home directory is
+        // found, so one still here means none was.
+        if folder.to_str().is_some_and(|f| f.starts_with("~/")) {
+            bail!(
+                "the profile folder {} starts with ~/, but no home directory was found to \
+                 expand it",
+                folder.display()
+            );
+        }
         if !folder.is_absolute() {
             bail!(
                 "the profile folder {} must be a full path or start with ~/",
@@ -96,7 +106,7 @@ async fn launch_in(
         envs.push(("LINEAR_TUI_AGENT", program.clone().into()));
         envs.push(("LINEAR_TUI_AGENT_COMMAND", agent.command.join(" ").into()));
         if let Some((var, folder)) = &agent.profile {
-            envs.push((var, folder.clone().into()));
+            envs.push((var, folder.path.clone().into()));
             envs.push(("LINEAR_TUI_AGENT_PROFILE_VAR", (*var).into()));
         }
     }
@@ -420,8 +430,12 @@ mod tests {
         profile: Option<(&'static str, PathBuf)>,
     ) -> crate::core::entity::AgentStart {
         crate::core::entity::AgentStart {
+            name: command[0].into(),
             command: command.iter().map(|w| w.to_string()).collect(),
-            profile,
+            profile: profile.map(|(var, path)| {
+                let shown = path.display().to_string();
+                (var, crate::core::entity::ProfileFolder { path, shown })
+            }),
         }
     }
 
@@ -569,6 +583,22 @@ mod tests {
         assert!(
             text.contains("must be a full path or start with ~/"),
             "{text}"
+        );
+        nothing_left(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder still written from `~/` reaches the hand-off only when no
+    /// home directory was found to expand it; that is the error, not the
+    /// shape of the path. The launch is built here as the config would leave
+    /// it, so no test changes the process's environment.
+    #[tokio::test]
+    async fn a_profile_folder_from_home_without_a_home_says_so() {
+        let (dir, text) = refused_folder("profile-no-home", "~/.claude-acme", false).await;
+        assert_eq!(
+            text,
+            "the profile folder ~/.claude-acme starts with ~/, but no home directory was \
+             found to expand it"
         );
         nothing_left(&dir);
         let _ = fs::remove_dir_all(&dir);

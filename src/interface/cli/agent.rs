@@ -228,7 +228,7 @@ mod tests {
         fn now(&self) -> u64 {
             0
         }
-        fn handoff_command(&self, _cwd: &Path) -> Option<String> {
+        fn handoff_command(&self, _cwd: &Path) -> Result<Option<String>> {
             unreachable!("the agent commands run no hand-off")
         }
         fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
@@ -263,6 +263,9 @@ mod tests {
             unreachable!("the agent commands write no settings")
         }
         fn settings_directory(&self, _directory: &str) -> Result<String> {
+            unreachable!("the agent commands file no settings")
+        }
+        fn named_directory(&self, _directory: &str) -> Result<String> {
             unreachable!("the agent commands file no settings")
         }
     }
