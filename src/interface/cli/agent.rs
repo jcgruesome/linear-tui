@@ -265,6 +265,9 @@ mod tests {
         fn settings_directory(&self, _directory: &str) -> Result<String> {
             unreachable!("the agent commands file no settings")
         }
+        fn named_directory(&self, _directory: &str) -> Result<String> {
+            unreachable!("the agent commands file no settings")
+        }
     }
 
     /// A directory at the root, spelled as an absolute path where the tests

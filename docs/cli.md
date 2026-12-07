@@ -168,16 +168,35 @@ not fit (a number out of range, a choice not among its choices), is an error
 and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A key takes
 Ctrl or Alt and a key, or a function key (`ctrl+]`, `alt+x`, `f12`), kept in
 lower case, and the refusal says what a key looks like ([configuration.md](configuration.md#agent)). A change
-is refused if `config.toml` was edited since the command read it.
+is refused if `config.toml` was edited since the command read it. Two
+programs changing `config.toml` at once take turns, through a lock on
+`config.toml.lock` beside it; a change that cannot take its turn within two
+seconds fails, says so, and writes nothing. Only the
+key's own line changes, and no comment is lost: `unset` removes the line, and a
+comment beside the value stays where the line was, as a line of its own.
 
 A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is
-filed the way the Settings screen files it, so one directory never gets two
-entries. `~` is the home directory and a relative path (`.`) is taken from the
-current directory; then the key is the spelling `config.toml` already has for
-that directory, else the path from `~` when it is under the home directory,
-else the absolute path. `set` and `unset` print the key they used:
-`linear-tui config set 'workspaces.".".team' WEB` run in `~/dev/storefront`
-prints `workspaces."~/dev/storefront".team = WEB`.
+resolved first: `~` is the home directory and a relative path (`.`) is taken
+from the current directory, and a path that exists is followed to the real
+folder, so one directory never gets two entries.
+
+- `list --directory`, `get`, and a change to `.` use the entry that applies to
+  that directory, as the Settings screen does: its own, else the nearest folder
+  above it up to its repository's root
+  ([configuration.md](configuration.md#workspacespath)). With none, a change
+  to `.` makes an entry for the repository's root.
+- `set` and `unset` of any other path change exactly that folder's entry,
+  never the entry of a folder above it. `set` makes the entry when there is
+  none; `unset` of a folder with no entry of its own changes nothing.
+
+The key is spelled as `config.toml` already spells that entry, else from `~`
+when it is under the home directory, else as an absolute path. `set` and
+`unset` print the key they used. With an entry for the repository
+`~/dev/storefront`, `linear-tui config set 'workspaces.".".team' WEB` run in
+`~/dev/storefront/web` prints
+`workspaces."~/dev/storefront".team = WEB`, and
+`linear-tui config set 'workspaces."~/dev/storefront/web".team' DOCS` prints
+`workspaces."~/dev/storefront/web".team = DOCS`.
 
 ## `linear-tui context [--json] [--workspace <path>]`
 

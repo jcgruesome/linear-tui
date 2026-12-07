@@ -51,7 +51,10 @@ four sections: General, Appearance, Agents, and This directory, the settings
 for the directory linear-tui runs in. The file's path is top right, and the
 help of the setting under the cursor is below the rows. A value drawn dim with
 "(default)" after it is the default, not set in the file; "(none)" means the
-setting has no value.
+setting has no value. A value too long for its column ends in `…`, and shows
+in full above the help while its row is under the cursor; while you type one,
+the field scrolls to keep the cursor in view. A section taller than the
+screen scrolls with the cursor.
 
 | Key | Action |
 | --- | --- |
@@ -60,17 +63,30 @@ setting has no value.
 | `Enter`, `Space` | Change: flip a switch, pick from a list, or type a value (`Enter` saves, `Esc` gives up) |
 | `x`, `Backspace` | Unset, back to the default |
 | `Esc`, `q` | Back to where you were |
+| `?`, `Ctrl+K` | The help, and the command palette with these actions in it |
 
 A value that does not fit, such as a sidebar width out of range, is refused
 with the reason in place of the help, and nothing is written. A saved setting
 takes effect at once, except `agent.control`, which waits for the next start.
+Changes made quickly one after another are written in turn, and switching
+workspace or quitting waits until the last is written. Another program
+changing `config.toml` at the same moment (`linear-tui config set`, a second
+linear-tui) takes turns with the screen through `config.toml.lock` beside the
+file; a change that cannot take its turn within two seconds is refused with
+the reason, and nothing is written.
 Credentials never appear here: `linear-tui auth` changes them. The screen
 reads the file again each time it opens, so an edit made by hand or with
 `linear-tui config set` shows.
 
-This directory's settings are filed under the path `config.toml` already
-spells for it, when it has an entry, and otherwise under the repository's path
-with your home directory written as `~`.
+A change rewrites only that setting's line, and no comment is lost. Unsetting
+removes the line; a comment beside the value (`theme = "ocean"  # calm`) stays
+where the line was, as a comment line of its own.
+
+This directory's settings are those of the entry that applies to the folder
+linear-tui runs in ([below](#workspacespath)), filed under the path
+`config.toml` already spells for it; with no entry that applies, a new one is
+made for the repository's root, with your home directory written as `~`.
+`linear-tui config` finds the entry the same way, from any subfolder.
 
 ## `[ui]`
 
@@ -294,9 +310,25 @@ Written by the `linear-tui auth` commands; see
 
 ## `[workspaces."<path>"]`
 
-Settings for one directory. The path may start with `~/`; it matches the
-directory linear-tui is started in, or the repository that directory belongs
-to, so one entry covers each worktree.
+Settings for one directory. The path may start with `~/`. The entry that
+applies to the folder linear-tui is started in is the folder's own; else that
+of the nearest folder above it, up to the root of the repository it belongs
+to, so an entry for the repository covers every subfolder and worktree. A
+folder above the repository's root, such as `~/dev`, never applies inside it.
+From `~/dev/app/web/src`, an entry for `~/dev/app/web` wins over one for
+`~/dev/app`.
+
+The entry that applies applies whole and alone: nothing is inherited from an
+entry further up. A key it leaves out comes from `[agent]` or the default, as
+for a folder with no entry. So from `~/dev/app/docs/x`, with entries for
+`~/dev/app` (a team) and `~/dev/app/docs` (no team), `~/dev/app/docs` applies
+and there is no team; give `~/dev/app/docs` its own `team` to keep one.
+
+A git worktree kept outside the main checkout (`~/dev/app-feature`, made with
+`git worktree add ../app-feature`) belongs to the main checkout's repository,
+so its folders are not inside that repository's root. There, only two entries
+are looked at: the folder's own, then the main checkout's (`~/dev/app`). An
+entry for the worktree's top folder does not apply in its subfolders.
 
 | Key | |
 | --- | --- |
@@ -329,6 +361,7 @@ The record is a small JSON file per running instance under
 | Path | |
 | --- | --- |
 | `~/.config/linear-tui/config.toml` | Settings, and an API key if you use one |
+| `~/.config/linear-tui/config.toml.lock` | Held while `config.toml` is being changed, so two programs take turns; empty |
 | `~/.config/linear-tui/tokens.json` | The OAuth token |
 | `~/.config/linear-tui/debug.log` | The log |
 | `~/.local/state/linear-tui/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |

@@ -133,6 +133,12 @@ pub trait Host {
     /// the absolute path. `~` and a relative path (`.`) are resolved first,
     /// against the home and the current directory.
     fn settings_directory(&self, directory: &str) -> Result<String>;
+
+    /// The key of exactly the folder `directory` names
+    /// (`usecase::settings::named_entry`): the spelling the file already has
+    /// for that folder's own entry, else from `~` under the home directory,
+    /// else the absolute path. Never the entry of a folder above it.
+    fn named_directory(&self, directory: &str) -> Result<String>;
 }
 
 pub const USAGE: &str = "\

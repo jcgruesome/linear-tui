@@ -103,9 +103,14 @@ impl Host for Infra {
 
     fn settings_directory(&self, directory: &str) -> Result<String> {
         let cwd = std::env::current_dir()?;
-        let directory = config::directory_named(directory, &cwd)?;
         let config = Config::load_from(&Config::path()?)?;
-        Ok(config.settings_key(&directory, &directory))
+        filed_directory(&config, directory, &cwd)
+    }
+
+    fn named_directory(&self, directory: &str) -> Result<String> {
+        let cwd = std::env::current_dir()?;
+        let config = Config::load_from(&Config::path()?)?;
+        Ok(config.named_key(&config::directory_named(directory, &cwd)?))
     }
 
     async fn agents(&self) -> Result<Vec<AgentLink>> {
@@ -408,6 +413,15 @@ async fn auth_status(token_store: &TokenStore) -> Result<()> {
     Ok(())
 }
 
+/// The key the directory `typed` (from `cwd`) has its settings filed
+/// under in `config`: resolved with the repository it belongs to, as the
+/// Settings screen resolves the folder linear-tui runs in
+/// (`usecase::settings::directory_entry`).
+fn filed_directory(config: &Config, typed: &str, cwd: &Path) -> Result<String> {
+    let folder = config::directory_named(typed, cwd)?;
+    Ok(config.settings_key(&snapshot::workspace_of(&folder), &folder))
+}
+
 fn format_duration(seconds: i64) -> String {
     match seconds {
         s if s >= 3600 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
@@ -482,5 +496,84 @@ mod tests {
             "{error:#}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use std::fs;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A fresh git repository with the folder `web/src` in it, resolved.
+    fn repository(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("web").join("src")).unwrap();
+        git(&root, &["init", "-q"]);
+        fs::canonicalize(&root).unwrap()
+    }
+
+    /// A config whose only directory entry is `folder`, spelled as its
+    /// absolute path. The path is a TOML literal string, so a Windows path's
+    /// backslashes are kept as written.
+    fn config_with_entry(folder: &Path) -> Config {
+        Config::parse(&format!(
+            "[workspaces.'{}']\nteam = \"WEB\"\n",
+            folder.display()
+        ))
+        .unwrap()
+    }
+
+    /// From a subfolder of a repository, `linear-tui config` files a
+    /// directory's settings under the entry the Settings screen does: the
+    /// repository root's, when the root has one.
+    #[test]
+    fn a_subfolder_reaches_the_entry_the_settings_screen_does() {
+        let root = repository("subfolder");
+        let sub = root.join("web").join("src");
+        let config = config_with_entry(&root);
+        let screen = config.settings_key(&snapshot::workspace_of(&sub), &sub);
+        assert_eq!(screen, root.display().to_string());
+        assert_eq!(filed_directory(&config, ".", &sub).unwrap(), screen);
+        assert_eq!(
+            filed_directory(&config, sub.to_str().unwrap(), &root).unwrap(),
+            screen
+        );
+    }
+
+    /// A change naming a subfolder's path goes to that subfolder's own
+    /// entry, even where the repository root's entry applies to it.
+    #[test]
+    fn a_named_subfolder_is_filed_under_its_own_path() {
+        let root = repository("named");
+        let sub = root.join("web").join("src");
+        let config = config_with_entry(&root);
+        assert_eq!(config.named_key(&sub), config::home_relative(&sub));
+        assert_eq!(config.named_key(&root), root.display().to_string());
+    }
+
+    /// With no entry, both file a subfolder's settings under the
+    /// repository's root, and a configured subfolder wins over the root.
+    #[test]
+    fn a_subfolder_is_filed_alike_with_no_entry_and_with_its_own() {
+        let root = repository("no-entry");
+        let sub = root.join("web").join("src");
+        let config = Config::default();
+        let screen = config.settings_key(&snapshot::workspace_of(&sub), &sub);
+        assert_eq!(screen, config::home_relative(&root));
+        assert_eq!(filed_directory(&config, ".", &sub).unwrap(), screen);
+
+        let web = root.join("web");
+        let config = config_with_entry(&web);
+        let screen = config.settings_key(&snapshot::workspace_of(&sub), &sub);
+        assert_eq!(screen, web.display().to_string());
+        assert_eq!(filed_directory(&config, ".", &sub).unwrap(), screen);
     }
 }
