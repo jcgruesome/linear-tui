@@ -24,6 +24,7 @@ use crate::core::entity::{
     is_issue_worktree, is_surface, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
+use crate::name::COMMAND;
 
 /// What the agent use cases ask of herdr, or of the user's own command.
 #[derive(Debug, Clone, PartialEq)]
@@ -696,7 +697,7 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
         prompt.push_str(&format!("My notes:\n\n{}\n\n", about.join("\n")));
     }
     prompt.push_str(&format!(
-        "(`linear-tui issue show {}` has the description and the comments.)",
+        "(`{COMMAND} issue show {}` has the description and the comments.)",
         issue.identifier
     ));
     (prompt, about.len())

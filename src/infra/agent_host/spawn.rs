@@ -19,6 +19,7 @@ use super::host::{self, HostConfig};
 use super::protocol::{HostHello, PROTOCOL};
 use crate::core::entity::{AgentStatus, HostStart, Hosted, is_identifier};
 use crate::infra::disk::snapshot::{STATE_DIR_ENV, state_dir};
+use crate::name::command;
 
 /// How long a host has to answer `list` before it is listed as unknown.
 pub(super) const ASK_LIMIT: Duration = Duration::from_secs(2);
@@ -37,8 +38,11 @@ const READY: &str = "ready";
 /// What starts the line the host prints on its stdout when it cannot serve.
 const ERROR_PREFIX: &str = "error: ";
 
-const HOST_USAGE: &str =
-    "Usage: linear-tui agent host <ISSUE> --cwd <dir> [--organization <id>] -- <command…>";
+const HOST_USAGE: &str = concat!(
+    "Usage: ",
+    command!(),
+    " agent host <ISSUE> --cwd <dir> [--organization <id>] -- <command…>"
+);
 
 /// Every host that has a socket: what it says it runs, or `Unknown` when it
 /// holds its lock but cannot be asked (it is slow, or it misbehaves), so one

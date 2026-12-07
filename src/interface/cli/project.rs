@@ -17,10 +17,11 @@ use crate::core::message::Message;
 use crate::core::store::{ListOf, Store};
 use crate::core::usecase;
 use crate::core::usecase::project::{Changes, Draft, MilestoneChanges, MilestoneDraft, Projects};
+use crate::name::{COMMAND, command};
 
 pub async fn run(args: &[String], linear: &impl Linear) -> Result<String> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: linear-tui project <list|show|create|update|delete> …");
+        bail!("Usage: {COMMAND} project <list|show|create|update|delete> …");
     };
     match command.as_str() {
         "list" => list(linear, rest).await,
@@ -34,7 +35,7 @@ pub async fn run(args: &[String], linear: &impl Linear) -> Result<String> {
 
 pub async fn run_milestone(args: &[String], linear: &impl Linear) -> Result<String> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: linear-tui milestone <list|create|update|delete> <project> …");
+        bail!("Usage: {COMMAND} milestone <list|create|update|delete> <project> …");
     };
     match command.as_str() {
         "list" => milestones(linear, rest).await,
@@ -50,7 +51,10 @@ pub async fn run_milestone(args: &[String], linear: &impl Linear) -> Result<Stri
 /// Covers: project::open_team_projects, project::open_view_projects,
 /// project::next_page, project::reload, project::take_page
 async fn list(linear: &impl Linear, args: &[String]) -> Result<String> {
-    let usage = "linear-tui project list (--team <key> | --view <name>) [--json]";
+    let usage = concat!(
+        command!(),
+        " project list (--team <key> | --view <name>) [--json]"
+    );
     let args = Args::parse(args, &["json"], &["team", "view"])?;
     args.positionals::<0>(usage)?;
     let mut store = Store::default();
@@ -126,7 +130,7 @@ fn facts(project: &Project) -> String {
 /// Covers: project::find, project::open, project::open_url
 async fn show(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [name] = args.positionals::<1>("linear-tui project show <project> [--json]")?;
+    let [name] = args.positionals::<1>(concat!(command!(), " project show <project> [--json]"))?;
     let found = resolve::project(linear, name).await?;
     let project = resolve::project_detail(linear, &found.id).await?;
     Ok(output(&args, render(&project), project_json(&project)))
@@ -240,9 +244,12 @@ const FIELDS: &[&str] = &[
 ///
 /// Covers: project::create, project::load_statuses
 async fn create(linear: &impl Linear, args: &[String]) -> Result<String> {
-    let usage = "linear-tui project create --team <key>... --name <text> [--description <text>|-] \
+    let usage = concat!(
+        command!(),
+        " project create --team <key>... --name <text> [--description <text>|-] \
                  [--content <markdown>|-] [--lead <me|name|email>] [--status <name>] [--priority <level>] \
-                 [--start <YYYY-MM-DD>] [--target <YYYY-MM-DD>] [--json]";
+                 [--start <YYYY-MM-DD>] [--target <YYYY-MM-DD>] [--json]"
+    );
     let mut valued = vec!["team", "name"];
     valued.extend_from_slice(FIELDS);
     let args = Args::parse(args, &["json"], &valued)?;
@@ -302,9 +309,12 @@ async fn create(linear: &impl Linear, args: &[String]) -> Result<String> {
 ///
 /// Covers: project::update
 async fn update(linear: &impl Linear, args: &[String]) -> Result<String> {
-    let usage = "linear-tui project update <project> [--name <text>] [--description <text>|-] \
+    let usage = concat!(
+        command!(),
+        " project update <project> [--name <text>] [--description <text>|-] \
                  [--content <markdown>|-] [--lead <me|name|email|none>] [--status <name>] [--priority <level>] \
-                 [--start <YYYY-MM-DD|none>] [--target <YYYY-MM-DD|none>] [--json]";
+                 [--start <YYYY-MM-DD|none>] [--target <YYYY-MM-DD|none>] [--json]"
+    );
     let mut valued = vec!["name"];
     valued.extend_from_slice(FIELDS);
     let args = Args::parse(args, &["json"], &valued)?;
@@ -414,7 +424,8 @@ async fn update(linear: &impl Linear, args: &[String]) -> Result<String> {
 /// Covers: project::delete
 async fn delete(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [wanted] = args.positionals::<1>("linear-tui project delete <project> [--json]")?;
+    let [wanted] =
+        args.positionals::<1>(concat!(command!(), " project delete <project> [--json]"))?;
     let project = resolve::project(linear, wanted).await?;
     let request = usecase::project::delete(&mut Store::default(), &project.id);
     linear.run(request).await?;
@@ -439,7 +450,8 @@ async fn project_with_milestones(linear: &impl Linear, wanted: &str) -> Result<P
 /// Covers: project::open
 async fn milestones(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [wanted] = args.positionals::<1>("linear-tui milestone list <project> [--json]")?;
+    let [wanted] =
+        args.positionals::<1>(concat!(command!(), " milestone list <project> [--json]"))?;
     let project = project_with_milestones(linear, wanted).await?;
     let milestones = project.milestones.as_ref().map_or(&[][..], |m| &m.nodes);
     let mut out = format!(
@@ -464,8 +476,11 @@ async fn milestones(linear: &impl Linear, args: &[String]) -> Result<String> {
 ///
 /// Covers: project::add_milestone
 async fn create_milestone(linear: &impl Linear, args: &[String]) -> Result<String> {
-    let usage = "linear-tui milestone create <project> --name <text> [--description <text>|-] \
-                 [--target <YYYY-MM-DD>] [--json]";
+    let usage = concat!(
+        command!(),
+        " milestone create <project> --name <text> [--description <text>|-] \
+                 [--target <YYYY-MM-DD>] [--json]"
+    );
     let args = Args::parse(args, &["json"], &["name", "description", "target"])?;
     let [wanted] = args.positionals::<1>(usage)?;
     let Some(name) = args.value("name") else {
@@ -507,8 +522,11 @@ async fn create_milestone(linear: &impl Linear, args: &[String]) -> Result<Strin
 ///
 /// Covers: project::update_milestone
 async fn update_milestone(linear: &impl Linear, args: &[String]) -> Result<String> {
-    let usage = "linear-tui milestone update <project> <milestone> [--name <text>] \
-                 [--description <text>|-] [--target <YYYY-MM-DD|none>] [--json]";
+    let usage = concat!(
+        command!(),
+        " milestone update <project> <milestone> [--name <text>] \
+                 [--description <text>|-] [--target <YYYY-MM-DD|none>] [--json]"
+    );
     let args = Args::parse(args, &["json"], &["name", "description", "target"])?;
     let [wanted, which] = args.positionals::<2>(usage)?;
     if !args.any(&["name", "description", "target"]) {
@@ -556,8 +574,10 @@ async fn update_milestone(linear: &impl Linear, args: &[String]) -> Result<Strin
 /// Covers: project::delete_milestone
 async fn delete_milestone(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [wanted, which] =
-        args.positionals::<2>("linear-tui milestone delete <project> <milestone> [--json]")?;
+    let [wanted, which] = args.positionals::<2>(concat!(
+        command!(),
+        " milestone delete <project> <milestone> [--json]"
+    ))?;
     let project = project_with_milestones(linear, wanted).await?;
     let milestone = resolve::milestone(&project, which)?
         .context("name the milestone to delete; none is none")?;

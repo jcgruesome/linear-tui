@@ -24,6 +24,7 @@
 //! screen ([`keep_open`]). The embedded terminal never passes it: its host
 //! keeps the last screen already.
 
+use crate::name::{COMMAND, command};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -72,7 +73,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "linear-tui: {} failed: {}",
+            "{COMMAND}: {} failed: {}",
             self.step.doing(),
             self.reason
         )?;
@@ -83,7 +84,11 @@ impl fmt::Display for Failure {
     }
 }
 
-const USAGE: &str = "usage: linear-tui agent launch [--keep-open] <launch file> -- <agent words>";
+const USAGE: &str = concat!(
+    "usage: ",
+    command!(),
+    " agent launch [--keep-open] <launch file> -- <agent words>"
+);
 
 /// `agent launch [--keep-open] <launch file> -- <agent words…>`, `args`
 /// being what follows `agent launch`; the flag is only ever first. Returns
@@ -205,7 +210,7 @@ fn wait_for_enter(why: &str) -> i32 {
     eprintln!("{why}: press Enter to close this terminal.");
     let mut line = String::new();
     if let Err(error) = std::io::stdin().read_line(&mut line) {
-        eprintln!("linear-tui: reading a line failed: {error}");
+        eprintln!("{COMMAND}: reading a line failed: {error}");
     }
     1
 }

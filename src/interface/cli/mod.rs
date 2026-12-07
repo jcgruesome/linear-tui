@@ -59,6 +59,7 @@ use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organiza
 use crate::core::message::Message;
 use crate::core::usecase;
 use crate::core::usecase::settings::Change;
+use crate::name::{COMMAND, command};
 
 mod agent;
 mod args;
@@ -144,93 +145,94 @@ pub trait Host {
     fn named_directory(&self, directory: &str) -> Result<String>;
 }
 
-pub const USAGE: &str = "\
-linear-tui — a terminal UI for Linear
+#[rustfmt::skip]
+pub const USAGE: &str = concat!(
+command!(), " — a terminal UI for Linear
 
 Usage:
-  linear-tui                     Open the TUI (sets up credentials on first run)
-  linear-tui open <ID>           Open the TUI on an issue (ENG-123 or its URL)
-  linear-tui --headless [--size <W>x<H>]
+  ", command!(), "                     Open the TUI (sets up credentials on first run)
+  ", command!(), " open <ID>           Open the TUI on an issue (ENG-123 or its URL)
+  ", command!(), " --headless [--size <W>x<H>]
                                  Run the TUI with no terminal, for agents to drive
-  linear-tui auth login          Sign in to a workspace through the browser
-  linear-tui auth list           List the signed-in workspaces
-  linear-tui auth switch <workspace>
+  ", command!(), " auth login          Sign in to a workspace through the browser
+  ", command!(), " auth list           List the signed-in workspaces
+  ", command!(), " auth switch <workspace>
                                  Use another signed-in workspace (by URL key or name)
-  linear-tui auth status         Show which credentials are in use
-  linear-tui auth token <key>    Sign in with a personal API key
-  linear-tui auth logout [<workspace>] [--all]
+  ", command!(), " auth status         Show which credentials are in use
+  ", command!(), " auth token <key>    Sign in with a personal API key
+  ", command!(), " auth logout [<workspace>] [--all]
                                  Forget a workspace's token (--all: every token and the API key)
-  linear-tui auth set-oauth <client-id> [client-secret]
+  ", command!(), " auth set-oauth <client-id> [client-secret]
                                  Authorize against your own Linear application
 
 For agents and scripts (Markdown by default, --json for JSON):
-  linear-tui context [--json] [--workspace <path>]
+  ", command!(), " context [--json] [--workspace <path>]
                                  What linear-tui is showing in this repository
-  linear-tui issue list (--team <key> [--preset active|backlog|all] | --mine
+  ", command!(), " issue list (--team <key> [--preset active|backlog|all] | --mine
                         | --view <name> | --project <name> | --cycle <name|current> --team <key>)
                         [--status <name>] [--priority <level>] [--query <text>] [--limit <n>]
                                  A list of issues, as the TUI shows it
-  linear-tui issue search <text> [--team <key>]
+  ", command!(), " issue search <text> [--team <key>]
                                  Search all of Linear, or one team
-  linear-tui issue show <ID> [--json]
+  ", command!(), " issue show <ID> [--json]
                                  An issue with its description and comments
-  linear-tui issue create --team <key> --title <text> [--description <text>]
+  ", command!(), " issue create --team <key> --title <text> [--description <text>]
                           [--priority <urgent|high|medium|low|none>]
                           [--assignee <me|name|email>] [--estimate <n>]
                           [--label <name>]... [--project <name>] [--milestone <name>]
                           [--cycle <name|current>] [--parent <ID>] [--json]
-  linear-tui issue update <ID> [--title <text>] [--description <text>]
+  ", command!(), " issue update <ID> [--title <text>] [--description <text>]
                           [--priority <level>] [--assignee <me|name|email|none>]
                           [--estimate <n|none>] [--label <name>]... [--unlabel <name>]...
                           [--project <name|none>] [--milestone <name|none>]
                           [--cycle <name|current|none>] [--parent <ID|none>] [--json]
-  linear-tui issue comment <ID> <body> [--reply-to <comment-id>] [--json]
-  linear-tui issue comment edit <ID> <comment-id> <body> [--json]
-  linear-tui issue comment delete <ID> <comment-id> [--json]
-  linear-tui issue status <ID> <state> [--json]
-  linear-tui issue handoff <ID> [--note <text>] [--json]
+  ", command!(), " issue comment <ID> <body> [--reply-to <comment-id>] [--json]
+  ", command!(), " issue comment edit <ID> <comment-id> <body> [--json]
+  ", command!(), " issue comment delete <ID> <comment-id> [--json]
+  ", command!(), " issue status <ID> <state> [--json]
+  ", command!(), " issue handoff <ID> [--note <text>] [--json]
                                  Start a coding agent on an issue, then pick it up
-  linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>
+  ", command!(), " agent start <ISSUE> [--cwd <dir>] -- <command…>
                                  Run a coding agent that outlives linear-tui
-  linear-tui agent list [--json] The agents running that way
-  linear-tui agent stop <ISSUE>  Stop one
-  linear-tui project list (--team <key> | --view <name>)
-  linear-tui project show <project>
-  linear-tui project create --team <key>... --name <text> [--description <text>]
+  ", command!(), " agent list [--json] The agents running that way
+  ", command!(), " agent stop <ISSUE>  Stop one
+  ", command!(), " project list (--team <key> | --view <name>)
+  ", command!(), " project show <project>
+  ", command!(), " project create --team <key>... --name <text> [--description <text>]
                             [--content <markdown>] [--lead <who>] [--status <name>]
                             [--priority <level>] [--start <date>] [--target <date>]
-  linear-tui project update <project> [--name] [--description] [--content]
+  ", command!(), " project update <project> [--name] [--description] [--content]
                             [--lead|none] [--status] [--priority] [--start|none]
                             [--target|none]
-  linear-tui project delete <project>
-  linear-tui milestone list <project>
-  linear-tui milestone create <project> --name <text> [--description] [--target <date>]
-  linear-tui milestone update <project> <milestone> [--name] [--description] [--target|none]
-  linear-tui milestone delete <project> <milestone>
-  linear-tui team list | team show <key>
+  ", command!(), " project delete <project>
+  ", command!(), " milestone list <project>
+  ", command!(), " milestone create <project> --name <text> [--description] [--target <date>]
+  ", command!(), " milestone update <project> <milestone> [--name] [--description] [--target|none]
+  ", command!(), " milestone delete <project> <milestone>
+  ", command!(), " team list | team show <key>
                                  Teams; a team's states, members, and labels
-  linear-tui cycle list --team <key>
-  linear-tui view list [--team <key>]
-  linear-tui favorite list       Each of these takes --json too
-  linear-tui tui screen [--json]
+  ", command!(), " cycle list --team <key>
+  ", command!(), " view list [--team <key>]
+  ", command!(), " favorite list       Each of these takes --json too
+  ", command!(), " tui screen [--json]
                                  The screen of the linear-tui running here
-  linear-tui tui press <keys>    Press keys in it (`g m`, `<Enter>`, `<C-k>`)
-  linear-tui tui type <text>     Type into the field that has focus
-  linear-tui tui run <title>     Run a command palette entry by its title
-  linear-tui tui open <ID>       Open an issue in it
-  linear-tui tui quit            Quit it
-  linear-tui config list [--directory <path>]
+  ", command!(), " tui press <keys>    Press keys in it (`g m`, `<Enter>`, `<C-k>`)
+  ", command!(), " tui type <text>     Type into the field that has focus
+  ", command!(), " tui run <title>     Run a command palette entry by its title
+  ", command!(), " tui open <ID>       Open an issue in it
+  ", command!(), " tui quit            Quit it
+  ", command!(), " config list [--directory <path>]
                                  Every setting, its value, and where the value is from
-  linear-tui config get <key>    One setting's value alone
-  linear-tui config set <key> <value>
+  ", command!(), " config get <key>    One setting's value alone
+  ", command!(), " config set <key> <value>
                                  Change a setting in config.toml
-  linear-tui config unset <key>  Remove it from config.toml, so its default applies
+  ", command!(), " config unset <key>  Remove it from config.toml, so its default applies
                                  Each of these takes --json too
-  linear-tui paths [--json]      Where the config and the state (view snapshots) live
+  ", command!(), " paths [--json]      Where the config and the state (view snapshots) live
 
 <ID> is an identifier (ENG-123) or an issue URL. A <body> or <text> of `-`
 is read from stdin, by one argument at most.
-";
+");
 
 /// Run the subcommand `args` names — all but `auth`, which
 /// `crate::commands` handles.
@@ -264,7 +266,7 @@ pub async fn handle_subcommand(args: &[String], host: &impl Host) -> Result<()> 
             Ok(())
         }
         "--version" | "-V" => {
-            println!("linear-tui {}", env!("CARGO_PKG_VERSION"));
+            println!("{COMMAND} {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         other => {

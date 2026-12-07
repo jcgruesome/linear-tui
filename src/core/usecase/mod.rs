@@ -31,6 +31,7 @@
 //! `docs/development.md` ("The use case layer").
 
 use crate::core::store::{ListOf, Opening, PageAsk};
+use crate::name::COMMAND;
 
 pub mod agent;
 pub mod cycle;
@@ -207,7 +208,7 @@ pub enum Refusal {
     /// Nothing can reach an agent: herdr is not running and no `show`
     /// command is configured.
     #[error(
-        "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
+        "Reaching an agent needs one started with `{COMMAND} agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
     )]
     NoShowCommand,
     /// A dock in cmux, but linear-tui's own terminal is not one of cmux's.
@@ -277,7 +278,7 @@ pub enum Refusal {
     NoProfileFor(String),
     /// A hand-off in linear-tui's own terminal, with no coding agent set.
     #[error(
-        "No coding agent is set: choose one under Agents in Settings (g s), or `linear-tui config set agent.harness <agent>`"
+        "No coding agent is set: choose one under Agents in Settings (g s), or `{COMMAND} config set agent.harness <agent>`"
     )]
     NoHarness,
     /// A git worktree is to be made, and Linear gave the issue no branch.
@@ -384,13 +385,13 @@ pub enum Refusal {
     #[error("{0}'s agent is still taking the last notes: send these once it has")]
     NotesOnTheirWay(String),
     /// Switching workspace needs another one signed in.
-    #[error("Only one workspace is signed in \u{2014} `linear-tui auth login` adds another")]
+    #[error("Only one workspace is signed in \u{2014} `{COMMAND} auth login` adds another")]
     OnlyOneWorkspace,
     /// A setting key that linear-tui has no setting for.
-    #[error("No such setting: {0} (see `linear-tui config list`)")]
+    #[error("No such setting: {0} (see `{COMMAND} config list`)")]
     NoSuchSetting(String),
     /// A credential, which `auth` changes, not the settings.
-    #[error("{0} is not changed here: use `linear-tui auth`")]
+    #[error("{0} is not changed here: use `{COMMAND} auth`")]
     NotASetting(String),
     /// A value the setting's kind does not allow.
     #[error("{key}: {reason}")]
@@ -413,7 +414,7 @@ fn cmux_not_found(program: &str) -> String {
 fn repositories_hint(team: Option<&str>) -> String {
     match team {
         Some(team) => format!(
-            ": set the repositories for {team} with `linear-tui config set teams.{team}.repositories <path>`"
+            ": set the repositories for {team} with `{COMMAND} config set teams.{team}.repositories <path>`"
         ),
         None => String::new(),
     }

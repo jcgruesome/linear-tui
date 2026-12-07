@@ -9,6 +9,7 @@ use std::fmt;
 
 use super::pane::DEFAULT_LEAVE_KEY;
 use super::{HARNESS_CHOICES, TERMINALS, WORKTREES, plain_words};
+use crate::name::command;
 use crate::name::env_prefix;
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
@@ -192,7 +193,11 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some("on"),
         section: Section::Agents,
         label: "Let agents control this app",
-        help: "Whether a coding agent can read and drive a running linear-tui with `linear-tui tui`. Takes effect the next time linear-tui starts.",
+        help: concat!(
+            "Whether a coding agent can read and drive a running linear-tui with `",
+            command!(),
+            " tui`. Takes effect the next time linear-tui starts."
+        ),
     },
     Definition {
         path: &["agent", "handoff"],

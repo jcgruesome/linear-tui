@@ -11,9 +11,13 @@ use super::issue::output;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{Key, Kind, Settings, Value};
 use crate::core::usecase::settings::{self, Row};
+use crate::name::command;
 
-const USAGE: &str = "linear-tui config <list [--directory <path>] | get <key> | set <key> <value> \
-    | unset <key>> [--json]";
+const USAGE: &str = concat!(
+    command!(),
+    " config <list [--directory <path>] | get <key> | set <key> <value> \
+    | unset <key>> [--json]"
+);
 
 pub fn run(args: &[String], host: &impl Host) -> Result<String> {
     let Some((command, rest)) = args.split_first() else {
@@ -35,7 +39,7 @@ pub fn run(args: &[String], host: &impl Host) -> Result<String> {
 ///
 /// Covers: settings::list, settings::directory_entry
 fn list(args: &[String], host: &impl Host) -> Result<String> {
-    let usage = "linear-tui config list [--directory <path>] [--json]";
+    let usage = concat!(command!(), " config list [--directory <path>] [--json]");
     let args = Args::parse(args, &["json"], &["directory"])?;
     args.positionals::<0>(usage)?;
     let directory = args
@@ -67,7 +71,7 @@ fn list(args: &[String], host: &impl Host) -> Result<String> {
 /// Covers: settings::list
 fn get(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [key] = args.positionals::<1>("linear-tui config get <key> [--json]")?;
+    let [key] = args.positionals::<1>(concat!(command!(), " config get <key> [--json]"))?;
     let settings = host.settings()?;
     // The use case judges the key, so a typo or an `auth` key is refused
     // here in the same words as in `set`.
@@ -84,7 +88,8 @@ fn get(args: &[String], host: &impl Host) -> Result<String> {
 /// Covers: settings::change, settings::named_entry
 fn set(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [key, value] = args.positionals::<2>("linear-tui config set <key> <value> [--json]")?;
+    let [key, value] =
+        args.positionals::<2>(concat!(command!(), " config set <key> <value> [--json]"))?;
     let change = settings::change(
         &host.settings()?,
         &filed(key, host, Filing::Write)?,
@@ -105,7 +110,7 @@ fn set(args: &[String], host: &impl Host) -> Result<String> {
 /// Covers: settings::change
 fn unset(args: &[String], host: &impl Host) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [key] = args.positionals::<1>("linear-tui config unset <key> [--json]")?;
+    let [key] = args.positionals::<1>(concat!(command!(), " config unset <key> [--json]"))?;
     let change = settings::change(&host.settings()?, &filed(key, host, Filing::Write)?, None)?;
     host.write_setting(&change)?;
     let json = json!({ "key": change.key.to_string(), "value": null });

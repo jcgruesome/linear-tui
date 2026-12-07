@@ -1,9 +1,11 @@
 //! The names linear-tui goes by while it runs, in one place: the folders it
-//! keeps its config and state in, and the environment variables it hands
-//! out and reads. A rename of the app changes this file, and
+//! keeps its config and state in, the environment variables it hands out
+//! and reads, the command a person types, the title it shows, and the
+//! herdr plugin it calls on. A rename of the app changes this file, and
 //! the test at its foot says what each name is today.
 //!
-//! Plain constants, with no I/O and no other module of the crate, so every
+//! Plain constants, and the macros that spell them as literals for
+//! `concat!`, with no I/O and no other module of the crate, so every
 //! layer may read them, the core included.
 
 /// The qualifier, organisation and application given to the `directories`
@@ -12,6 +14,39 @@
 pub const QUALIFIER: &str = "";
 pub const ORGANIZATION: &str = "";
 pub const APPLICATION: &str = "linear-tui";
+
+/// The command a person types to run linear-tui, as a literal, so
+/// `concat!` can build usage lines and messages from it.
+macro_rules! command {
+    () => {
+        "linear-tui"
+    };
+}
+pub(crate) use command;
+
+/// The command a person types to run linear-tui, for the messages that tell
+/// them to run one (`format!("… {COMMAND} auth login …")`).
+pub const COMMAND: &str = command!();
+
+/// The title linear-tui shows: on its notifications, and on the page the
+/// browser shows after signing in.
+macro_rules! title {
+    () => {
+        "linear-tui"
+    };
+}
+pub(crate) use title;
+
+/// The title linear-tui shows, as a value.
+pub const TITLE: &str = title!();
+
+/// The id of linear-tui's herdr plugin, which its actions are named under.
+macro_rules! herdr_plugin {
+    () => {
+        "k1-c.linear-tui"
+    };
+}
+pub(crate) use herdr_plugin;
 
 /// The prefix of every environment variable linear-tui sets or reads, as a
 /// literal, so `concat!` can build names and messages from it.
@@ -64,6 +99,11 @@ mod tests {
         assert_eq!(QUALIFIER, "");
         assert_eq!(ORGANIZATION, "");
         assert_eq!(APPLICATION, "linear-tui");
+        assert_eq!(COMMAND, "linear-tui");
+        assert_eq!(command!(), "linear-tui");
+        assert_eq!(TITLE, "linear-tui");
+        assert_eq!(title!(), "linear-tui");
+        assert_eq!(herdr_plugin!(), "k1-c.linear-tui");
         assert_eq!(env_prefix!(), "LINEAR_TUI_");
         assert_eq!(env::ISSUE, "LINEAR_TUI_ISSUE");
         assert_eq!(env::TITLE, "LINEAR_TUI_TITLE");

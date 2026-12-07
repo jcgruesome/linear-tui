@@ -16,7 +16,7 @@ use crate::core::entity::{AgentLink, Handoff};
 use crate::infra::disk::snapshot;
 
 /// The plugin action that delivers what is in the outbox.
-pub const DELIVER: &str = "k1-c.linear-tui.deliver";
+pub const DELIVER: &str = concat!(crate::name::herdr_plugin!(), ".deliver");
 
 /// The running herdr, when linear-tui is inside one.
 pub fn bin() -> Option<PathBuf> {

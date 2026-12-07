@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::tui::app::{App, InputMode, Popup};
 use crate::interface::tui::keys;
+use crate::name::command;
 
 /// What is on the screen of a running linear-tui.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +194,7 @@ fn snake(name: &str) -> String {
 impl ScreenReport {
     /// The report as Markdown, for an agent's context.
     pub fn markdown(&self) -> String {
-        let mut out = String::from("# linear-tui screen\n\n");
+        let mut out = String::from(concat!("# ", command!(), " screen\n\n"));
         out.push_str(&format!("- Showing: {}\n", self.showing));
         out.push_str(&format!("- Focus: {}\n", self.focus));
         if let Some(overlay) = &self.overlay {
@@ -238,10 +239,16 @@ impl ScreenReport {
                 }
             }
         }
-        out.push_str(
-            "\nPress keys with `linear-tui tui press <keys>`, type with `linear-tui tui type <text>`, \
-             run a command with `linear-tui tui run <title>`.\n",
-        );
+        out.push_str(concat!(
+            "\nPress keys with `",
+            command!(),
+            " tui press <keys>`, type with `",
+            command!(),
+            " tui type <text>`, \
+             run a command with `",
+            command!(),
+            " tui run <title>`.\n"
+        ));
         out
     }
 }

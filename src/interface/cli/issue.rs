@@ -19,10 +19,11 @@ use crate::core::store::IssueSource;
 use crate::core::store::Store;
 use crate::core::usecase;
 use crate::core::usecase::issue::Edit;
+use crate::name::{COMMAND, command};
 
 pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: linear-tui issue <list|search|show|create|update|comment|status|handoff> …");
+        bail!("Usage: {COMMAND} issue <list|search|show|create|update|comment|status|handoff> …");
     };
     let linear = host.linear().await?;
     let out = match command.as_str() {
@@ -57,9 +58,12 @@ pub(super) fn output(args: &Args, markdown: String, value: Value) -> String {
     }
 }
 
-const LIST_USAGE: &str = "linear-tui issue list (--team <key> [--preset active|backlog|all] \
+const LIST_USAGE: &str = concat!(
+    command!(),
+    " issue list (--team <key> [--preset active|backlog|all] \
     | --mine | --view <name> | --project <name> | --cycle <name|current> --team <key>) \
-    [--status <name>] [--priority <level>] [--query <text>] [--limit <n>] [--json]";
+    [--status <name>] [--priority <level>] [--query <text>] [--limit <n>] [--json]"
+);
 
 /// How many pages a list reads at most, whatever `--limit` says.
 const MOST_PAGES: usize = 10;
@@ -258,7 +262,10 @@ pub(super) fn render_rows(heading: &str, issues: &[&Issue], more: bool) -> Strin
 /// Covers: issue::search
 async fn search(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &["team"])?;
-    let [term] = args.positionals::<1>("linear-tui issue search <text> [--team <key>] [--json]")?;
+    let [term] = args.positionals::<1>(concat!(
+        command!(),
+        " issue search <text> [--team <key>] [--json]"
+    ))?;
     let team = match args.value("team") {
         Some(key) => Some(resolve::one_team(linear, key).await?),
         None => None,
@@ -284,7 +291,7 @@ async fn search(linear: &impl Linear, args: &[String]) -> Result<String> {
 /// issue::open_url
 async fn show(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json", "md"], &[])?;
-    let [key] = args.positionals::<1>("linear-tui issue show <ID> [--json]")?;
+    let [key] = args.positionals::<1>(concat!(command!(), " issue show <ID> [--json]"))?;
     let issue = fetch(linear, key).await?;
     Ok(output(&args, render_issue(&issue), issue_json(&issue)))
 }
@@ -326,10 +333,13 @@ async fn create(linear: &impl Linear, args: &[String], now: u64) -> Result<Strin
     let mut valued = vec!["team", "title"];
     valued.extend_from_slice(FIELDS);
     let args = Args::parse(args, &["json"], &valued)?;
-    let usage = "linear-tui issue create --team <key> --title <text> [--description <text>|-] \
+    let usage = concat!(
+        command!(),
+        " issue create --team <key> --title <text> [--description <text>|-] \
                  [--priority <level>] [--assignee <me|name|email>] [--estimate <n>] \
                  [--label <name>]... [--project <name>] [--milestone <name>] \
-                 [--cycle <name|current>] [--parent <ID>]";
+                 [--cycle <name|current>] [--parent <ID>]"
+    );
     args.positionals::<0>(usage)?;
     let (Some(team), Some(title)) = (args.value("team"), args.value("title")) else {
         bail!("Usage: {usage}");
@@ -393,10 +403,13 @@ async fn create(linear: &impl Linear, args: &[String], now: u64) -> Result<Strin
     Ok(output(&args, markdown, issue_json(&issue)))
 }
 
-const UPDATE_USAGE: &str = "linear-tui issue update <ID> [--title <text>] [--description <text>|-] \
+const UPDATE_USAGE: &str = concat!(
+    command!(),
+    " issue update <ID> [--title <text>] [--description <text>|-] \
     [--priority <urgent|high|medium|low|none>] [--assignee <me|name|email|none>] \
     [--estimate <n|none>] [--label <name>]... [--unlabel <name>]... [--project <name|none>] \
-    [--milestone <name|none>] [--cycle <name|current|none>] [--parent <ID|none>] [--json]";
+    [--milestone <name|none>] [--cycle <name|current|none>] [--parent <ID|none>] [--json]"
+);
 
 /// `issue update`: any fields at once, a priority or an assignee (`me`)
 /// among them.
@@ -574,8 +587,11 @@ fn describe_changes(issue: &Issue, edit: &Edit) -> Vec<Change> {
     out
 }
 
-const COMMENT_USAGE: &str = "linear-tui issue comment <ID> <body|-> [--reply-to <comment-id>] \
-    | comment edit <ID> <comment-id> <body|-> | comment delete <ID> <comment-id>";
+const COMMENT_USAGE: &str = concat!(
+    command!(),
+    " issue comment <ID> <body|-> [--reply-to <comment-id>] \
+    | comment edit <ID> <comment-id> <body|-> | comment delete <ID> <comment-id>"
+);
 
 /// `issue comment`, and `issue comment edit` and `delete`.
 ///
@@ -695,7 +711,7 @@ pub(super) async fn viewer(linear: &impl Linear) -> Result<UserId> {
 /// Covers: issue::set_status
 async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
     let args = Args::parse(args, &["json"], &[])?;
-    let [key, name] = args.positionals::<2>("linear-tui issue status <ID> <state>")?;
+    let [key, name] = args.positionals::<2>(concat!(command!(), " issue status <ID> <state>"))?;
     let issue = fetch(linear, key).await?;
     // The state comes from the issue's own team, whichever team it is.
     let team_id = issue
@@ -725,7 +741,7 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
     ))
 }
 
-const HANDOFF_USAGE: &str = "linear-tui issue handoff <ID> [--note <text>]";
+const HANDOFF_USAGE: &str = concat!(command!(), " issue handoff <ID> [--note <text>]");
 
 /// What `issue handoff` starts its agent with: the settings for the
 /// directory it runs in, whether this build has linear-tui's own terminal,
@@ -738,7 +754,11 @@ struct HandoffWay {
 
 /// What `issue handoff` adds when the agent runs in linear-tui's own
 /// terminal, where nothing is on the person's screen yet.
-const EMBEDDED_LINE: &str = "The agent starts in linear-tui's own terminal. Its worktree and setup run after this command returns: `linear-tui agent list` shows whether the agent started or which step failed, and g w in linear-tui opens its terminal.";
+const EMBEDDED_LINE: &str = concat!(
+    "The agent starts in linear-tui's own terminal. Its worktree and setup run after this command returns: `",
+    command!(),
+    " agent list` shows whether the agent started or which step failed, and g w in linear-tui opens its terminal."
+);
 
 /// `issue handoff`: start a coding agent on an issue, with the hand-off
 /// command configured for this directory or in linear-tui's own terminal
