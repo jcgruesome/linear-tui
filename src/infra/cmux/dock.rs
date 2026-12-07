@@ -101,7 +101,7 @@ pub fn dock_with(
                 };
                 call(Some(&moved), "cmux could not move the agent back")?;
             }
-            CmuxStep::JoinPane { .. } => call(None, "cmux could not bring the agent here")?,
+            CmuxStep::MoveSurface { .. } => call(None, "cmux could not bring the agent here")?,
             CmuxStep::SplitOff {
                 surface,
                 workspace,
@@ -244,17 +244,18 @@ mod tests {
     }
 
     const TREE: &[&str] = &["tree", "--all", "--json"];
-    const JOIN: &[&str] = &[
-        "join-pane",
-        "--target-pane",
+    const MOVE: &[&str] = &[
+        "move-surface",
+        "--pane",
         "pane:1",
         "--surface",
         "surface:7",
         "--workspace",
-        "workspace:3",
+        "workspace:1",
         "--window",
         "window:1",
-        "--no-focus",
+        "--focus",
+        "false",
     ];
     const SPLIT: &[&str] = &[
         "split-off",
@@ -315,7 +316,7 @@ mod tests {
             lab.calls(),
             [
                 words(TREE),
-                words(JOIN),
+                words(MOVE),
                 words(SPLIT),
                 words(TREE),
                 words(CLOSE)
@@ -331,7 +332,7 @@ mod tests {
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         assert_eq!(
             lab.calls(),
-            [words(TREE), words(JOIN), words(SPLIT), words(TREE)]
+            [words(TREE), words(MOVE), words(SPLIT), words(TREE)]
         );
     }
 
@@ -355,7 +356,7 @@ mod tests {
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         assert_eq!(
             lab.calls(),
-            [words(TREE), words(JOIN), words(SPLIT), words(TREE)]
+            [words(TREE), words(MOVE), words(SPLIT), words(TREE)]
         );
     }
 
@@ -366,7 +367,7 @@ mod tests {
         lab.fail_on("tree", 2, "no socket");
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
-        assert_eq!(asked, ["tree", "join-pane", "split-off", "tree"]);
+        assert_eq!(asked, ["tree", "move-surface", "split-off", "tree"]);
     }
 
     /// An agent already beside linear-tui is sent back, and its new
@@ -397,7 +398,7 @@ mod tests {
                 words(BREAK_5),
                 words(TREE),
                 words(RENAME_5),
-                words(JOIN),
+                words(MOVE),
                 words(SPLIT),
                 words(TREE)
             ]
@@ -422,13 +423,13 @@ mod tests {
     #[test]
     fn a_failed_join_says_what_cmux_said() {
         let lab = lab("dock-join", false);
-        lab.fail("join-pane", "no such pane");
+        lab.fail("move-surface", "no such pane");
         let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
         assert_eq!(
             format!("{error:#}"),
             "cmux could not bring the agent here: no such pane"
         );
-        assert_eq!(lab.calls(), [words(TREE), words(JOIN)]);
+        assert_eq!(lab.calls(), [words(TREE), words(MOVE)]);
     }
 
     /// A split cmux refuses after the join puts the agent back in a
@@ -443,7 +444,7 @@ mod tests {
             "cmux could not split the agent off: no room; it was moved back to a workspace of its own"
         );
         let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
-        assert_eq!(asked, ["tree", "join-pane", "split-off", "break-pane"]);
+        assert_eq!(asked, ["tree", "move-surface", "split-off", "break-pane"]);
         assert_eq!(
             lab.calls()[3],
             words(&[

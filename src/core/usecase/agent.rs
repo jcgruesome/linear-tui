@@ -306,10 +306,10 @@ pub fn dock(
         .map(|d| send_back(&d.surface, &d.identifier).to_vec())
         .unwrap_or_default();
     steps.extend([
-        CmuxStep::JoinPane {
+        CmuxStep::MoveSurface {
             target_pane: pane.to_string(),
             surface: surface.to_string(),
-            workspace: agent_workspace.to_string(),
+            workspace: here.to_string(),
             window: window.to_string(),
         },
         CmuxStep::SplitOff {
@@ -2873,10 +2873,10 @@ mod tests {
     /// The three moves that dock `surface:7` from `workspace:3`.
     fn docks_7() -> Vec<CmuxStep> {
         vec![
-            CmuxStep::JoinPane {
+            CmuxStep::MoveSurface {
                 target_pane: "pane:1".into(),
                 surface: "surface:7".into(),
-                workspace: "workspace:3".into(),
+                workspace: "workspace:1".into(),
                 window: "window:1".into(),
             },
             CmuxStep::SplitOff {
