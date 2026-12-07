@@ -433,9 +433,16 @@ that goes into the agent's first message, as a note written in the TUI would;
 rules are judged against the issue as read just before the command runs, and
 the command line always holds that issue, so they apply every time. Prints
 `ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
-changed, or `ENG-42: handed off` when nothing did; `--json` prints
-`{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`,
-where `from` and `to` are the same name when the state was kept.
+changed, or `ENG-42: handed off` when nothing did. When the settings choose
+the agent, the line names it and, when one is set, the profile folder it ran
+under, the home directory written as `~`: `ENG-42: handed off to Claude Code
+under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
+is named as its makers write it, a custom one by the first word of
+`harness_command`. With no agent chosen the recipe decides, and none is
+named. `--json` prints `{ "issue": "ENG-42", "assigned": true, "from":
+"Todo", "to": "In Progress", "agent": "Claude Code", "profile":
+"~/.claude-acme" }`, where `from` and `to` are the same name when the state
+was kept, and `agent` and `profile` are `null` when not set.
 
 It fails, with nothing changed in Linear, when no command is set (the message
 names the setting), when an agent already works on the issue (one herdr

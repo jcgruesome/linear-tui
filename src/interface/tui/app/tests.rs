@@ -1843,7 +1843,10 @@ fn a_directorys_agent_and_profile_are_taken() {
 
     assert_eq!(app.harness.as_deref(), Some("codex"));
     assert_eq!(app.harness_command.as_deref(), Some("mine -x"));
-    assert_eq!(app.harness_profile, Some("/here".into()));
+    assert_eq!(
+        app.harness_profile.map(|p| p.path),
+        Some(std::path::PathBuf::from("/here"))
+    );
 }
 
 /// A change made in the Settings screen applies to the next hand-off.

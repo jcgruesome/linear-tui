@@ -15,6 +15,11 @@
 # matched. A wrapper such as `env claude` is not matched either, and neither is
 # a file that merely shares an agent's name, as in `vim pi`.
 #
+# Another program with an agent's name, such as the `goose` database migration
+# tool, is marked while it runs in an issue's checkout. Its arguments do not
+# tell it apart from the agent (both can run with none), and narrowing the
+# match by them would miss real agents started another way.
+#
 # Reads (yours):
 #   LINEAR_TUI_AGENT_COMMANDS   the agent commands to look for, separated by
 #                               spaces (linear-tui sets it; empty is unset)

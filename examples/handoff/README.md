@@ -109,7 +109,9 @@ show = "/path/to/cmux-show.sh"
     in it is not matched. A wrapper such as `env claude` is not matched. The
     prompt in the arguments is never searched.
   - Another program with an agent's name, such as the `goose` database
-    migration tool, is marked while it runs in an issue's checkout.
+    migration tool, is marked while it runs in an issue's checkout. Its
+    arguments do not tell it apart from the agent, and a narrower match would
+    miss agents started another way, so the recipe does not try.
   - cmux does not say whether an agent is working or waiting, so each is
     listed with the status `unknown`.
 - `cmux-show.sh` is run by `g` `w`. It moves the agent's terminal into a split

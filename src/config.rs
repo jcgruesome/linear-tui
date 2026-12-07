@@ -1,5 +1,5 @@
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
-use crate::core::entity::{HARNESS_CHOICES, plain_words};
+use crate::core::entity::{HARNESS_CHOICES, ProfileFolder, plain_words};
 use crate::core::usecase::settings;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -194,6 +194,13 @@ impl Default for UiConfig {
 /// `path` with a leading `~/` taken as the home directory.
 fn expand_home(path: &str) -> PathBuf {
     let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    expand_home_with(path, home.as_deref())
+}
+
+/// `path` with a leading `~/` taken as `home`. With no home directory found,
+/// the path is left as written: a hand-off refuses a profile folder still
+/// written from `~/` with a message that names the missing home.
+fn expand_home_with(path: &str, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
@@ -542,13 +549,18 @@ impl Config {
     }
 
     /// The agent's profile folder for `workspace` (or `cwd`), chosen as the
-    /// agent is, with a leading `~/` taken as the home directory.
-    pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<PathBuf> {
+    /// agent is, with a leading `~/` taken as the home directory; shown with
+    /// the home directory written as `~`.
+    pub fn harness_profile(&self, workspace: &Path, cwd: &Path) -> Option<ProfileFolder> {
         let profile = self
             .workspace(workspace, cwd)
             .and_then(|entry| set(&entry.harness_profile))
             .or_else(|| set(&self.agent.harness_profile))?;
-        Some(expand_home(profile))
+        let path = expand_home(profile);
+        Some(ProfileFolder {
+            shown: home_relative(&path),
+            path,
+        })
     }
 
     /// The command that lists the agents, chosen as the hand-off command is.
@@ -582,7 +594,9 @@ fn resolve(path: PathBuf) -> PathBuf {
     fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// `path` as a person writes it: under the home directory, from `~`.
+/// `path` as a person writes it: under the home directory, from `~/` as
+/// config.toml spells it (the rest keeps the platform's separators, so
+/// `~/dev\app` on Windows), else as it is.
 pub fn home_relative(path: &Path) -> String {
     let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
     match home.as_deref().map(|home| path.strip_prefix(home)) {
@@ -1223,11 +1237,53 @@ mod tests {
             .home_dir()
             .to_path_buf();
         let (r, other) = (Path::new("/r"), Path::new("/other"));
-        assert_eq!(config.harness_profile(r, r), Some(home.join("profiles/pi")));
+        assert_eq!(
+            config.harness_profile(r, r),
+            Some(ProfileFolder {
+                path: home.join("profiles/pi"),
+                shown: "~/profiles/pi".into(),
+            })
+        );
         assert_eq!(
             config.harness_profile(other, other),
-            Some(PathBuf::from("/shared"))
+            Some(ProfileFolder {
+                path: PathBuf::from("/shared"),
+                shown: "/shared".into(),
+            })
         );
+    }
+
+    /// A profile folder written as a full path under the home directory is
+    /// shown from `~`, so a status line stays short.
+    #[test]
+    fn a_profile_under_home_is_shown_from_tilde() {
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        // Quoted by TOML's own rules: a Windows home (`C:\Users\…`) spliced
+        // into a basic string would read as escapes.
+        let folder = toml::Value::String(home.join(".claude-acme").display().to_string());
+        let text = format!("[agent]\nharness_profile = {folder}\n");
+        let config = Config::parse(&text).unwrap();
+        let r = Path::new("/r");
+        let profile = config.harness_profile(r, r).unwrap();
+        assert_eq!(profile.path, home.join(".claude-acme"));
+        assert_eq!(profile.shown, "~/.claude-acme");
+    }
+
+    /// A leading `~/` is the home directory found; with none found, the
+    /// path is left as written, `~/` and all, for the hand-off to refuse
+    /// with its own message.
+    #[test]
+    fn a_leading_tilde_is_left_as_written_without_a_home() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            expand_home_with("~/x", Some(home)),
+            PathBuf::from("/home/me/x")
+        );
+        assert_eq!(expand_home_with("~/x", None), PathBuf::from("~/x"));
+        assert_eq!(expand_home_with("/abs", None), PathBuf::from("/abs"));
     }
 
     /// A blank agent, command, or profile counts as unset.

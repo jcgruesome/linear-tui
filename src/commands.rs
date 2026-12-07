@@ -85,23 +85,12 @@ impl Host for Infra {
         snapshot::unix_now()
     }
 
-    fn handoff_command(&self, cwd: &Path) -> Option<String> {
-        // A config file that cannot be read has already failed `linear()`.
-        let config = Config::load().ok()?;
-        config
-            .handoff_command(&snapshot::workspace_of(cwd), cwd)
-            .map(String::from)
+    fn handoff_command(&self, cwd: &Path) -> Result<Option<String>> {
+        handoff_command_in(&Config::path()?, cwd)
     }
 
     fn chosen_agent(&self, cwd: &Path) -> Result<ChosenAgent> {
-        // The file can be broken between this load and the one in `linear()`.
-        let config = Config::load()?;
-        let workspace = snapshot::workspace_of(cwd);
-        Ok((
-            config.harness(&workspace, cwd).map(String::from),
-            config.harness_command().map(String::from),
-            config.harness_profile(&workspace, cwd),
-        ))
+        chosen_agent_in(&Config::path()?, cwd)
     }
 
     fn settings(&self) -> Result<Settings> {
@@ -152,6 +141,28 @@ impl Host for Infra {
             other => bail!("not a request for a hosted agent: {other:?}"),
         }
     }
+}
+
+/// The hand-off command the config file at `config_path` gives `cwd`. A
+/// file that cannot be read or parsed is an error, never "no command": the
+/// file can break between this load and the one in `linear()`.
+fn handoff_command_in(config_path: &Path, cwd: &Path) -> Result<Option<String>> {
+    let config = Config::load_from(config_path)?;
+    Ok(config
+        .handoff_command(&snapshot::workspace_of(cwd), cwd)
+        .map(String::from))
+}
+
+/// The coding agent the config file at `config_path` chooses for `cwd`. A
+/// file that cannot be read or parsed is an error.
+fn chosen_agent_in(config_path: &Path, cwd: &Path) -> Result<ChosenAgent> {
+    let config = Config::load_from(config_path)?;
+    let workspace = snapshot::workspace_of(cwd);
+    Ok((
+        config.harness(&workspace, cwd).map(String::from),
+        config.harness_command().map(String::from),
+        config.harness_profile(&workspace, cwd),
+    ))
 }
 
 /// herdr's agents, inside herdr; none anywhere else.
@@ -422,6 +433,71 @@ fn format_duration(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scratch directory holding a `config.toml` with `text`, for one test;
+    /// never the real config directory.
+    fn config_file(name: &str, text: &str) -> (PathBuf, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    const BROKEN: &str = "[agent\nhandoff = \"run\"\n";
+
+    /// A config file that cannot be parsed fails with the load error, not
+    /// with "no hand-off command".
+    #[test]
+    fn a_broken_config_fails_the_hand_off_command_with_its_load_error() {
+        let (dir, path) = config_file("handoff-broken", BROKEN);
+        let error = handoff_command_in(&path, &dir).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Failed to parse config"),
+            "{error:#}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config file that reads gives its hand-off command.
+    #[test]
+    fn a_config_that_reads_gives_its_hand_off_command() {
+        let (dir, path) = config_file("handoff-ok", "[agent]\nhandoff = \"run\"\n");
+        assert_eq!(
+            handoff_command_in(&path, &dir).unwrap().as_deref(),
+            Some("run")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config file that cannot be parsed fails the chosen agent with the
+    /// load error.
+    #[test]
+    fn a_broken_config_fails_the_chosen_agent_with_its_load_error() {
+        let (dir, path) = config_file("agent-broken", BROKEN);
+        let error = chosen_agent_in(&path, &dir).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Failed to parse config"),
+            "{error:#}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config file that cannot be read at all (here, a directory) fails
+    /// the chosen agent too.
+    #[test]
+    fn an_unreadable_config_fails_the_chosen_agent() {
+        let (dir, _) = config_file("agent-unreadable", "");
+        let error = chosen_agent_in(&dir, &dir).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Failed to read config"),
+            "{error:#}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use std::fs;
 
     fn git(dir: &Path, args: &[&str]) {
