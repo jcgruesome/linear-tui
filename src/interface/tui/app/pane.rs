@@ -1021,6 +1021,60 @@ mod tests {
         assert!(app.pane_has_keys());
     }
 
+    /// The help over the pane takes the keys while it is open: `j` scrolls
+    /// it, another key closes it, and the agent is sent neither. Then the
+    /// pane has the keys again.
+    #[test]
+    fn the_help_over_the_pane_takes_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        app.open_help();
+        assert!(!app.pane_has_keys());
+        press(&mut app, plain('j'));
+        assert!(app.view.show_help);
+        press(&mut app, plain('a'));
+        assert!(!app.view.show_help);
+        assert!(sent(&app).is_empty());
+        assert!(app.pane_has_keys());
+    }
+
+    /// A picker over the pane takes the keys while it is open: the arrows
+    /// move in it, Esc closes it, and the agent is sent neither. Then the
+    /// pane has the keys again.
+    #[test]
+    fn a_picker_over_the_pane_takes_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        app.open_group_by();
+        assert!(!app.pane_has_keys());
+        let at = app.view.popup_index;
+        press(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.view.popup, Popup::GroupBy);
+        assert_ne!(app.view.popup_index, at);
+        press(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.view.popup, Popup::None);
+        assert!(sent(&app).is_empty());
+        assert!(app.pane_has_keys());
+    }
+
+    /// A text field over the pane takes the keys while it is open: what is
+    /// typed goes into it, Esc closes it, and the agent is sent none of it.
+    /// Then the pane has the keys again.
+    #[test]
+    fn a_text_field_over_the_pane_takes_the_keys() {
+        let mut app = app();
+        opened(&mut app);
+        app.start_comment();
+        assert!(!app.pane_has_keys());
+        press(&mut app, plain('h'));
+        press(&mut app, plain('i'));
+        assert_eq!(app.view.comment.value, "hi");
+        press(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.view.input_mode, InputMode::Normal);
+        assert!(sent(&app).is_empty());
+        assert!(app.pane_has_keys());
+    }
+
     /// A pane drawn at another size than the host's asks for a resize, once.
     #[test]
     fn a_changed_pane_size_asks_for_a_resize_once() {

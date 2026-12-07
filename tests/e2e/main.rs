@@ -22,7 +22,8 @@
 //! - `agent::agent_for`, `agent::jump` — need herdr and its agents
 //! - `agent::start`, `agent::stop`, `agent::list`, `agent::hosted_rows`: no Linear involved; `tests/agent_host.rs` runs them
 //! - `notes::salvage` — needs herdr to refuse a hand-off
-//! - `settings::list`, `settings::change`: change the config file of the person
+//! - `settings::list`, `settings::change`, `settings::directory_entry`,
+//!   `settings::named_entry`: read and change the config file of the person
 //!   running the tests
 //! - `issue::follow_link` — needs a pointer, and opens a browser
 //! - `issue::change_refused` — needs Linear to refuse a change linear-tui allows

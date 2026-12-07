@@ -205,6 +205,13 @@ impl App {
         Ok(())
     }
 
+    /// Whether every settings request asked for has been answered: none is
+    /// under way and none waits its turn. The main loop ends a session (a
+    /// workspace switch, a quit) only then, so no change is dropped.
+    pub fn settings_settled(&self) -> bool {
+        !self.settings_busy && self.settings_held.is_empty()
+    }
+
     fn send_settings(&mut self, request: settings_usecase::Request) {
         self.settings_busy = true;
         self.request(request);
