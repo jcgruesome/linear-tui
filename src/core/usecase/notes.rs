@@ -125,8 +125,10 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// meanwhile are their own. Only once the agent's pane says it took the
 /// prompt whole are they gone and the user told so. If it cannot (its agent
 /// stopped taking a paste whole, its connection went, or the pane closed
-/// before it said so), the prompt goes to the clipboard and the user is told
-/// that instead: nothing written is lost. Until then more notes are not sent
+/// before the paste began), the prompt goes to the clipboard and the user is
+/// told that instead: nothing written is lost. A pane closed while the paste
+/// is under way finishes it first, and says which it was: the agent gets the
+/// whole prompt or none of it, and the answer says which. Until then more notes are not sent
 /// to it: they wait, kept, so one paste never lands inside another.
 pub fn send(
     notes: &mut Notes,
