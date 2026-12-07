@@ -100,15 +100,15 @@ on your clipboard, see [troubleshooting.md](troubleshooting.md#copying-does-noth
 ## Notes for your agent
 
 Linear has no agent beside it, so these are linear-tui's own. Jot remarks while
-you read, then send them all as one prompt: inside [herdr](herdr.md) to the
-agent in the same workspace, anywhere else to the clipboard. See
-[agents.md](agents.md).
+you read, then send them all as one prompt: to the agent in a pane open beside
+the board, else inside [herdr](herdr.md) to the agent in the same workspace,
+anywhere else to the clipboard. See [agents.md](agents.md).
 
 | Key | Action |
 | --- | --- |
 | `n` | Note on the issue under the cursor (`Ctrl+Enter` to add) |
 | `Shift+N` | Note on the whole view |
-| `Ctrl+S` | Send the notes to your agent |
+| `Ctrl+S` | Send the notes to your agent. With an agent's pane open and the board focused, the notes are pasted into that agent, not submitted, and the pane takes the keys: read them, then Enter. The status says so once the agent has taken them whole; if it could not (its connection went, or the pane closed before the paste began), they are on the clipboard and kept as notes. An agent that does not take a paste whole (bracketed paste) is not sent them, since each line would be submitted on its own; they are kept. While the pane opens they wait; once its agent has exited they go where they go with no pane. With the pane focused, `Ctrl+S` is the agent's |
 | `g` `w` | Go to the agent working on the issue. On an issue with an agent linear-tui hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#7-agents-beside-linear-tui-outside-herdr)) |
 | `g` `h` | Hand the issue off to a coding agent, with the command set as `handoff` ([agents.md](agents.md#6-you-hand-an-issue-to-an-agent)) |
 
@@ -127,10 +127,15 @@ every key goes to the agent.
 | --- | --- |
 | `Ctrl+\`, the leave key | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
 | every other key | Goes to the agent, `Ctrl+C` included |
-| `Shift+PageUp`, `Shift+PageDown` | Kept by linear-tui for scrolling the pane, which is not built yet: they do nothing |
+| `Shift+PageUp`, `Shift+PageDown` | Scroll the pane's scrollback up or down by a page. linear-tui keeps them: they never reach the agent. On an agent's full-screen (alternate) screen, which has no scrollback, they do nothing |
+| wheel | Over the pane: scrolls its scrollback by 3 rows, or goes to the agent when the agent tracks the mouse in a mode that reports the wheel (not X10's mode 9 alone, which reports only button presses), unless it asks for the mouse in pixels (mode 1016): linear-tui does not know your terminal's pixels, so the wheel scrolls the scrollback instead. On an agent's full-screen (alternate) screen it does nothing unless the agent tracks the mouse. It still reads back over an exited pane while its last screen is kept, and it never moves the keys |
 | paste | Goes to the agent as one paste |
 | click | In the pane: gives it the keys, while its agent runs. Anywhere else: gives them to the board |
 
+- Scrolling is the pane's own: the agent, and any other linear-tui showing
+  it, are not scrolled. While the view is back from the bottom, the pane's
+  title says how far (`· 120 lines back`). Anything typed or pasted to the
+  agent, or a wheel turn sent to it, returns the view to the bottom first.
 - The status bar says who has the keys, with your leave key in place of
   `Ctrl+\`: `agent has the keys · Ctrl+\ back to linear-tui` beside the
   board, `agent has the keys · Ctrl+\ closes the pane` when the pane covers

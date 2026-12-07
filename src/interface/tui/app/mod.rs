@@ -17,6 +17,7 @@ mod messages;
 mod mouse;
 mod navigation;
 mod notes;
+pub use notes::NotesPasting;
 mod outbox;
 mod palette;
 mod pane;
@@ -234,6 +235,8 @@ pub struct App {
     pub control_acted_last: bool,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
+    /// Notes pasted into an agent's pane that it has not yet said it took.
+    pub notes_pasting: Option<NotesPasting>,
     /// The command that hands an issue off to a coding agent in this
     /// workspace, if one is configured.
     pub handoff: Option<String>,
@@ -376,6 +379,7 @@ impl App {
             control_refused: false,
             control_acted_last: false,
             notes: Default::default(),
+            notes_pasting: None,
             handoff: None,
             harness: None,
             harness_command: None,

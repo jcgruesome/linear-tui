@@ -99,7 +99,8 @@ wires the two outer layers together, and what every outer layer is handed.
       `input.rs`, `snapshot.rs` (capture the view) and `restore.rs` (reopen
       it on launch, or open the issue `linear-tui open` names), `notes.rs`,
       `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
-      the app holds it: who has the keys, the exit guard, paste),
+      the app holds it: who has the keys, the exit guard, paste, scrolling,
+      the wheel),
       `settings.rs` (the
       settings screen, `g s`), `edits.rs` (renaming
       an issue, its description in `$EDITOR`, replying to, editing, and
@@ -173,8 +174,8 @@ wires the two outer layers together, and what every outer layer is handed.
     `files.rs` the sockets and the lock that keeps one host per issue;
     `state.rs` an agent's state from its output; `pane.rs` the pane's engine,
     one thread per open pane that mirrors a host's terminal into a
-    `PaneScreen` (every ghostty-vt handle lives and dies on that thread) and
-    `keys.rs` the key encoder it uses; `watch.rs` lists the hosts in the
+    `PaneScreen` (every ghostty-vt handle lives and dies on that thread),
+    `keys.rs` the key encoder it uses and `mouse.rs` its wheel encoder; `watch.rs` lists the hosts in the
     background for the main loop; `support.rs` stub hosts on real PTYs for
     tests
 - `tests/` — `architecture.rs` (the layers depend inwards),

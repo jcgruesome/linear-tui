@@ -2,7 +2,7 @@
 //! The rules are `usecase::agent`; this resolves which issue is meant.
 
 use super::*;
-use crate::core::entity::{AgentLink, Hosted};
+use crate::core::entity::{AgentLink, AgentStatus, Hosted};
 
 impl App {
     /// Take the latest list of agents from herdr or the `agents` command.
@@ -15,6 +15,29 @@ impl App {
     pub fn set_hosted(&mut self, hosted: Vec<Hosted>) {
         self.hosted = hosted;
         self.compose_agents();
+    }
+
+    /// The open pane heard its agent's state: the host of `identifier` (in
+    /// any case) takes it at once, so its row and the pane say the same
+    /// thing without waiting for the watcher. The watcher's next answer
+    /// replaces the whole list as ever. A host the watcher has not listed is
+    /// not added: the watcher alone says which hosts exist, and whose. An
+    /// answer the watcher read before the pane heard this state, landing
+    /// after it, puts the older state back on the row until its next answer
+    /// (at most 10 seconds): left so, since the pane does not repeat a state.
+    pub(super) fn follow_pane_status(&mut self, identifier: &str, status: AgentStatus) {
+        let mut changed = false;
+        for host in self
+            .hosted
+            .iter_mut()
+            .filter(|h| h.identifier.eq_ignore_ascii_case(identifier))
+        {
+            host.status = status;
+            changed = true;
+        }
+        if changed {
+            self.compose_agents();
+        }
     }
 
     /// The agents of every source, as rows show them: see

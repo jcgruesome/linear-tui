@@ -6,6 +6,7 @@
 //! opens a hosted agent's pane inside linear-tui, for a person only. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
+//! [`scroll`] says where a scroll in a hosted agent's pane goes.
 //! [`covering_pane_takes_the_keys`] says when a pane over the whole board
 //! takes the keys, and [`drive`] what an agent may do to a running
 //! linear-tui through its control channel while a pane is open.
@@ -15,7 +16,8 @@ use std::path::Path;
 use super::{Refusal, issue};
 use crate::core::entity::{
     AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, HostStart, Hosted, IssueId, Launch,
-    Notes, ProfileFolder, Show, StateType, WorkflowState, harness, is_identifier, plain_words,
+    Notes, PaneModes, ProfileFolder, Show, StateType, WorkflowState, harness, is_identifier,
+    plain_words,
 };
 use crate::core::store::Store;
 
@@ -165,6 +167,81 @@ pub fn jump(
     Ok(Request::Focus {
         pane: agent.pane.clone(),
     })
+}
+
+/// Whether the agent tracks the mouse in a mode that reports the wheel (not
+/// X10's mode 9 alone, which reports only presses of the three buttons), in
+/// a form the pane can place exactly (not in pixels, mode 1016).
+fn hears_the_wheel(modes: PaneModes) -> bool {
+    modes.mouse_tracking && !modes.mouse_x10_only && !modes.mouse_pixels
+}
+
+/// How many rows a turn of the wheel scrolls.
+pub const WHEEL_ROWS: isize = 3;
+
+/// What a person did to read back an agent's terminal.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrolling {
+    /// A turn of the wheel over the pane.
+    Wheel { up: bool },
+    /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
+    Page { up: bool },
+}
+
+/// Where a scroll goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrolled {
+    /// Encode it for the agent, which tracks the mouse.
+    ToAgent,
+    /// Move the pane's view by this many rows; up is negative.
+    Scrollback(isize),
+    Nothing,
+}
+
+// Above the doc comment, which must open the use case.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
+/// **Read back what an agent printed** (`Shift+PageUp`, `Shift+PageDown`, the wheel over its pane).
+///
+/// The wheel goes to an agent that tracks the mouse, on either screen: the
+/// agent scrolls itself. One that tracks it only in X10's mode 9 hears
+/// presses of the three buttons and never the wheel, so for the wheel it
+/// tracks nothing; so does one that asks for the mouse in pixels (mode
+/// 1016), since the pane knows cells, not the pixels of the person's
+/// terminal, and would tell it a made-up place. Otherwise the wheel scrolls the pane's scrollback by
+/// three rows ([`WHEEL_ROWS`]). The alternate screen, where a full-screen
+/// program draws, has no scrollback: the wheel there does nothing unless the
+/// agent tracks the mouse, and a page key does nothing. A page key scrolls
+/// by a page (`page`, the pane's rows) whatever the agent tracks, since the
+/// keys are linear-tui's. An agent that has exited takes nothing: the wheel
+/// scrolls its scrollback, or does nothing on the alternate screen, so its
+/// last words can still be read.
+///
+/// Scrolling is the pane's own: the agent, its host and any other pane on it
+/// are untouched. Anything sent to the agent (a key, a paste, the notes, a
+/// wheel turn it tracks) returns the view to the bottom, which the pane's
+/// engine carries out (its test `a_key_returns_the_view_to_the_bottom`);
+/// sent while the alternate screen is up, it returns the primary screen's
+/// view to the bottom once the agent is back on it. The
+/// spec's "any key returns to the bottom" is taken as anything sent to the
+/// agent, since a paste or a wheel turn sent while scrolled back would
+/// otherwise land unseen.
+pub fn scroll(how: Scrolling, modes: PaneModes, exited: bool, page: u16) -> Scrolled {
+    let rows = match how {
+        Scrolling::Wheel { .. } if hears_the_wheel(modes) && !exited => return Scrolled::ToAgent,
+        _ if modes.alternate_screen => return Scrolled::Nothing,
+        Scrolling::Wheel { .. } => WHEEL_ROWS,
+        // A u16 always fits an isize on the platforms linear-tui builds for.
+        Scrolling::Page { .. } => page as isize,
+    };
+    let (Scrolling::Wheel { up } | Scrolling::Page { up }) = how;
+    Scrolled::Scrollback(if up { -rows } else { rows })
 }
 
 /// **A pane that covers the board takes the keys.**
@@ -1913,6 +1990,123 @@ mod tests {
         assert!(words.contains("`show`"), "{words}");
     }
 
+    // ------------------------------------------------- reading back a pane
+
+    /// An agent that tracks the mouse or not, on its alternate screen or not,
+    /// and taking bracketed paste either way (it routes no scroll).
+    fn modes(mouse: bool, alternate: bool) -> PaneModes {
+        PaneModes {
+            bracketed_paste: true,
+            mouse_tracking: mouse,
+            alternate_screen: alternate,
+            ..PaneModes::default()
+        }
+    }
+
+    /// An agent that asks for the mouse in pixels (mode 1016) is not sent the
+    /// wheel, as the pane does not know its pixels: the scrollback scrolls.
+    #[test]
+    fn an_agent_that_asks_for_the_mouse_in_pixels_is_not_sent_the_wheel() {
+        let pixels = PaneModes {
+            mouse_pixels: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: false }, pixels, false, 30),
+            Scrolled::Scrollback(3)
+        );
+    }
+
+    /// An agent that tracks the mouse only in X10's mode 9 hears no wheel,
+    /// so the wheel scrolls its scrollback.
+    #[test]
+    fn the_wheel_scrolls_the_scrollback_of_an_agent_that_tracks_the_mouse_only_in_x10_mode() {
+        let x10 = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10, false, 30),
+            Scrolled::Scrollback(-3)
+        );
+        let x10_alternate = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, true)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10_alternate, false, 30),
+            Scrolled::Nothing
+        );
+    }
+
+    /// The wheel goes to an agent that tracks the mouse.
+    #[test]
+    fn the_wheel_goes_to_an_agent_that_tracks_the_mouse() {
+        for alternate in [false, true] {
+            for up in [true, false] {
+                assert_eq!(
+                    scroll(Scrolling::Wheel { up }, modes(true, alternate), false, 30),
+                    Scrolled::ToAgent
+                );
+            }
+        }
+    }
+
+    /// Otherwise the wheel scrolls the pane's scrollback by three rows.
+    #[test]
+    fn otherwise_the_wheel_scrolls_the_scrollback_three_rows() {
+        assert_eq!(
+            scroll(
+                Scrolling::Wheel { up: true },
+                modes(false, false),
+                false,
+                30
+            ),
+            Scrolled::Scrollback(-3)
+        );
+        assert_eq!(
+            scroll(
+                Scrolling::Wheel { up: false },
+                modes(false, false),
+                false,
+                30
+            ),
+            Scrolled::Scrollback(3)
+        );
+        assert_eq!(WHEEL_ROWS, 3);
+    }
+
+    /// The wheel does nothing on the alternate screen of an agent that does not track the mouse.
+    #[test]
+    fn the_wheel_does_nothing_on_the_alternate_screen_of_an_agent_that_does_not_track_the_mouse() {
+        for up in [true, false] {
+            assert_eq!(
+                scroll(Scrolling::Wheel { up }, modes(false, true), false, 30),
+                Scrolled::Nothing
+            );
+        }
+    }
+
+    /// A page key scrolls by a page, even when the agent tracks the mouse.
+    #[test]
+    fn a_page_key_scrolls_by_a_page_whatever_the_agent_tracks() {
+        for mouse in [false, true] {
+            assert_eq!(
+                scroll(Scrolling::Page { up: true }, modes(mouse, false), false, 28),
+                Scrolled::Scrollback(-28)
+            );
+            assert_eq!(
+                scroll(
+                    Scrolling::Page { up: false },
+                    modes(mouse, false),
+                    false,
+                    28
+                ),
+                Scrolled::Scrollback(28)
+            );
+        }
+    }
+
     // ------------------------------------------- g w from the control channel
 
     /// From the control channel, `g w` asks herdr to focus no agent's pane.
@@ -1963,6 +2157,36 @@ mod tests {
                 "{shown:?}"
             );
         }
+    }
+
+    /// A page key does nothing on the alternate screen.
+    #[test]
+    fn a_page_key_does_nothing_on_the_alternate_screen() {
+        for mouse in [false, true] {
+            for up in [true, false] {
+                assert_eq!(
+                    scroll(Scrolling::Page { up }, modes(mouse, true), false, 28),
+                    Scrolled::Nothing
+                );
+            }
+        }
+    }
+
+    /// An agent that has exited takes no wheel: its scrollback scrolls instead.
+    #[test]
+    fn an_exited_agent_takes_no_wheel_and_its_scrollback_scrolls() {
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, modes(true, false), true, 30),
+            Scrolled::Scrollback(-3)
+        );
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, modes(true, true), true, 30),
+            Scrolled::Nothing
+        );
+        assert_eq!(
+            scroll(Scrolling::Page { up: true }, modes(true, false), true, 30),
+            Scrolled::Scrollback(-30)
+        );
     }
 
     /// From the control channel, `g w` closes no pane.

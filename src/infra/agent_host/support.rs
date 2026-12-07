@@ -75,6 +75,12 @@ impl Running {
         self.seen.inputs.load(Ordering::SeqCst)
     }
 
+    /// Wait until the host has taken `count` inputs from its clients, or
+    /// fail at the deadline.
+    pub(crate) async fn until_inputs(&self, count: usize) {
+        until_count(&self.seen.inputs, count, "inputs taken").await;
+    }
+
     /// Wait until `count` attachers wait for a copyable screen, or fail at
     /// the deadline.
     pub(crate) async fn until_waiting(&self, count: usize) {
