@@ -247,6 +247,18 @@ pub enum Refusal {
         "this build has no embedded terminal (install a release binary, or build with `--features agent-terminal`)"
     )]
     NoEmbeddedTerminal,
+    /// Only a person at the keyboard shows an agent's terminal or reaches
+    /// into one; the control channel asked.
+    #[error(
+        "A person does this at the keyboard: the control channel does not show or reach an agent's terminal"
+    )]
+    KeyboardOnly,
+    /// A person is typing in an agent's pane, so the control channel acts on
+    /// nothing on screen.
+    #[error(
+        "A person is using an agent's terminal in linear-tui: the control channel changes nothing on screen until they give the board the keys"
+    )]
+    PersonAtThePane,
     /// No hand-off command is configured.
     #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
     NoHandoffCommand,
@@ -359,6 +371,18 @@ pub enum Refusal {
     /// There are no notes to send.
     #[error("No notes yet")]
     NoNotes,
+    /// The agent in the pane open does not take a paste whole.
+    #[error(
+        "{0}'s agent does not take a paste whole, so the notes were not sent: their lines would be submitted one by one"
+    )]
+    NoBracketedPaste(String),
+    /// The pane open is still opening, so where the notes would go is not
+    /// known yet.
+    #[error("{0}'s terminal is still opening: send the notes once it shows")]
+    PaneOpening(String),
+    /// Notes pasted into the pane's agent are still on their way.
+    #[error("{0}'s agent is still taking the last notes: send these once it has")]
+    NotesOnTheirWay(String),
     /// Switching workspace needs another one signed in.
     #[error("Only one workspace is signed in \u{2014} `linear-tui auth login` adds another")]
     OnlyOneWorkspace,

@@ -56,6 +56,22 @@ pub struct PaneCell {
     pub concealed: bool,
 }
 
+/// The terminal modes of an agent that decide where a paste or the wheel goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PaneModes {
+    /// Mode 2004: the agent takes a paste between markers, whole.
+    pub bracketed_paste: bool,
+    /// Any of modes 9, 1000, 1002, 1003: the agent reads the mouse.
+    pub mouse_tracking: bool,
+    /// Mode 9 is the only tracking mode on: X10's, which reports presses of
+    /// the three buttons and never the wheel.
+    pub mouse_x10_only: bool,
+    /// Mode 1016: the agent asks for the mouse's place in pixels.
+    pub mouse_pixels: bool,
+    /// The alternate screen is the active one: it has no scrollback.
+    pub alternate_screen: bool,
+}
+
 /// What an agent's terminal shows at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PaneScreen {
@@ -65,6 +81,10 @@ pub struct PaneScreen {
     pub cells: Vec<PaneCell>,
     /// `(x, y)`; `None` when hidden or out of the viewport.
     pub cursor: Option<(u16, u16)>,
+    /// The agent's modes as this screen was read.
+    pub modes: PaneModes,
+    /// How many rows the view is above the bottom of the scrollback; 0 when live.
+    pub scrolled_back: usize,
 }
 
 impl PaneScreen {
@@ -356,6 +376,19 @@ pub enum PaneCommand {
         cols: u16,
         rows: u16,
     },
+    /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
+    Page {
+        up: bool,
+    },
+    /// A turn of the wheel over the agent's cell at `col`, `row` (of the
+    /// screen, not the frame).
+    Wheel {
+        up: bool,
+        col: u16,
+        row: u16,
+    },
+    /// The notes' prompt, pasted only as one bracketed paste.
+    Prompt(String),
     Close,
 }
 
@@ -386,6 +419,12 @@ pub enum PaneEvent {
     Exited,
     /// An attach refused or failed, or a connection dropped: the reason.
     Lost(String),
+    /// The engine pasted the oldest `Prompt` not yet answered, whole.
+    PromptPasted,
+    /// The oldest `Prompt` not yet answered was not pasted whole: its text,
+    /// given back. Told by the engine, or by the pane itself when the engine
+    /// ended, or the pane closed, before it answered.
+    PromptNotPasted(String),
 }
 
 #[cfg(test)]
@@ -572,9 +611,19 @@ mod tests {
                 })
                 .collect(),
             cursor: None,
+            ..PaneScreen::default()
         };
         assert_eq!(screen.cell(1, 1), Some(&screen.cells[3]));
         assert_eq!(screen.cell(2, 0), None);
         assert_eq!(screen.cell(0, 2), None);
+    }
+
+    /// A screen is live, at the bottom of its scrollback, and in no mode
+    /// unless the engine says otherwise.
+    #[test]
+    fn a_screen_is_live_by_default() {
+        let screen = PaneScreen::default();
+        assert_eq!(screen.scrolled_back, 0);
+        assert_eq!(screen.modes, PaneModes::default());
     }
 }

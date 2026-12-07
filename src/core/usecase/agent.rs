@@ -4,9 +4,13 @@
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
 //! opens a hosted agent's pane inside linear-tui, or [`dock`]s a cmux agent
-//! beside it. [`hand_off`] starts a new agent on an issue, and
+//! beside it, for a person only. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
+//! [`scroll`] says where a scroll in a hosted agent's pane goes.
+//! [`covering_pane_takes_the_keys`] says when a pane over the whole board
+//! takes the keys, and [`drive`] what an agent may do to a running
+//! linear-tui through its control channel while a pane is open.
 
 use std::path::Path;
 
@@ -15,7 +19,7 @@ use crate::core::entity::cmux::Place as TreePlace;
 use crate::core::entity::{
     AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Cmux, CmuxLaunch, CmuxStep,
     CmuxTree, Dock, Docked, Embedded, GitCheck, HandoffSettings, HostStart, Hosted, Inspect, Issue,
-    IssueId, Launch, Notes, ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal,
+    IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal,
     WorkflowState, WorktreeKind, WorktreePlan, commands, harness, is_branch_name, is_identifier,
     is_issue_worktree, is_surface, plain_words, slug, worktree_path,
 };
@@ -137,6 +141,15 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 /// sends back one already there. With `terminal = "cmux"` and no `show`
 /// command, an agent the `agents` command listed cannot be reached, and the
 /// user is told to set `show` for it.
+///
+/// Only a person shows an agent's terminal. Asked through the control
+/// channel (`control`: `linear-tui tui press` or `run`), `g w` is refused
+/// before anything else, whatever it would have done: it opens, closes or
+/// swaps no pane, asks herdr to focus no pane, docks no cmux agent, and
+/// runs no `show` command, since any of these can put an agent's terminal
+/// where the person's next keys land. It is refused even where it would
+/// only have said why it could not: the control channel is told only that
+/// a person does this.
 pub fn jump(
     agents: &[AgentLink],
     hosted: &[Hosted],
@@ -146,7 +159,11 @@ pub fn jump(
     herdr: bool,
     show: Option<&str>,
     cmux: Option<&Cmux>,
+    control: bool,
 ) -> Result<Request, Refusal> {
+    if control {
+        return Err(Refusal::KeyboardOnly);
+    }
     if shown.is_some_and(|s| s.eq_ignore_ascii_case(identifier)) {
         return Ok(Request::ClosePane);
     }
@@ -305,6 +322,158 @@ pub fn dock(
         },
     ]);
     Ok(steps)
+}
+
+/// Whether the agent tracks the mouse in a mode that reports the wheel (not
+/// X10's mode 9 alone, which reports only presses of the three buttons), in
+/// a form the pane can place exactly (not in pixels, mode 1016).
+fn hears_the_wheel(modes: PaneModes) -> bool {
+    modes.mouse_tracking && !modes.mouse_x10_only && !modes.mouse_pixels
+}
+
+/// How many rows a turn of the wheel scrolls.
+pub const WHEEL_ROWS: isize = 3;
+
+/// What a person did to read back an agent's terminal.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrolling {
+    /// A turn of the wheel over the pane.
+    Wheel { up: bool },
+    /// `Shift+PageUp` (`up`) or `Shift+PageDown`.
+    Page { up: bool },
+}
+
+/// Where a scroll goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scrolled {
+    /// Encode it for the agent, which tracks the mouse.
+    ToAgent,
+    /// Move the pane's view by this many rows; up is negative.
+    Scrollback(isize),
+    Nothing,
+}
+
+// Above the doc comment, which must open the use case.
+#[cfg_attr(
+    all(not(test), not(all(unix, feature = "agent-terminal"))),
+    expect(dead_code, reason = "only the agent-terminal engine scrolls a pane")
+)]
+/// **Read back what an agent printed** (`Shift+PageUp`, `Shift+PageDown`, the wheel over its pane).
+///
+/// The wheel goes to an agent that tracks the mouse, on either screen: the
+/// agent scrolls itself. One that tracks it only in X10's mode 9 hears
+/// presses of the three buttons and never the wheel, so for the wheel it
+/// tracks nothing; so does one that asks for the mouse in pixels (mode
+/// 1016), since the pane knows cells, not the pixels of the person's
+/// terminal, and would tell it a made-up place. Otherwise the wheel scrolls the pane's scrollback by
+/// three rows ([`WHEEL_ROWS`]). The alternate screen, where a full-screen
+/// program draws, has no scrollback: the wheel there does nothing unless the
+/// agent tracks the mouse, and a page key does nothing. A page key scrolls
+/// by a page (`page`, the pane's rows) whatever the agent tracks, since the
+/// keys are linear-tui's. An agent that has exited takes nothing: the wheel
+/// scrolls its scrollback, or does nothing on the alternate screen, so its
+/// last words can still be read.
+///
+/// Scrolling is the pane's own: the agent, its host and any other pane on it
+/// are untouched. Anything sent to the agent (a key, a paste, the notes, a
+/// wheel turn it tracks) returns the view to the bottom, which the pane's
+/// engine carries out (its test `a_key_returns_the_view_to_the_bottom`);
+/// sent while the alternate screen is up, it returns the primary screen's
+/// view to the bottom once the agent is back on it. The
+/// spec's "any key returns to the bottom" is taken as anything sent to the
+/// agent, since a paste or a wheel turn sent while scrolled back would
+/// otherwise land unseen.
+pub fn scroll(how: Scrolling, modes: PaneModes, exited: bool, page: u16) -> Scrolled {
+    let rows = match how {
+        Scrolling::Wheel { .. } if hears_the_wheel(modes) && !exited => return Scrolled::ToAgent,
+        _ if modes.alternate_screen => return Scrolled::Nothing,
+        Scrolling::Wheel { .. } => WHEEL_ROWS,
+        // A u16 always fits an isize on the platforms linear-tui builds for.
+        Scrolling::Page { .. } => page as isize,
+    };
+    let (Scrolling::Wheel { up } | Scrolling::Page { up }) = how;
+    Scrolled::Scrollback(if up { -rows } else { rows })
+}
+
+/// **A pane that covers the board takes the keys.**
+///
+/// When the agent's pane comes to be drawn over the whole board (the
+/// terminal narrowed, or the sidebar was shown), the board cannot be seen,
+/// so a pane whose agent still runs (opening or open) takes the keys. A
+/// pane beside the board does not, and neither does one whose agent has
+/// ended: there is nothing left to type to.
+///
+/// The keys move into a pane only by a person's own action. When the
+/// control channel has acted since the person last did (a key, a click, a
+/// paste, or their terminal resized), a pane that came to cover the board
+/// does not take the keys: the board keeps them, however many frames are
+/// drawn, and the pane waits for the person. Their next key press gives it
+/// the keys and does nothing else, so a key meant for the agent never runs
+/// unseen as one of the board's bindings; the leave key closes the pane
+/// instead, as it closes any pane that covers the board. Their click,
+/// paste or resize ends the wait too, and the pane takes the keys after it.
+pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_last: bool) -> bool {
+    covers && running && !control_acted_last
+}
+
+/// **Drive a running linear-tui through its control channel**
+/// (`linear-tui tui screen`, `press`, `type`, `run`, `open`, `quit`), while
+/// it shows an agent's pane.
+///
+/// Only a person at the keyboard shows or reaches an agent's terminal. The
+/// control channel never opens, closes or focuses a pane, sends it a key or
+/// text, hands the notes to an agent (`notes::send`), or has herdr or the
+/// `show` command bring an agent forward ([`jump`]); each of those is
+/// refused where it is taken, with words saying that a person does it at
+/// the keyboard.
+///
+/// While a pane has the keys, a person is using the agent's terminal, and
+/// the control channel changes nothing on screen: every command that acts
+/// (`press`, `type`, `run`, `open`, `quit`) is refused before it does
+/// anything, even one that would act only on the board, since a picker or
+/// a text field opened over the pane would take the person's next keys.
+/// The pane has the keys under an overlay too (the help, a picker): closing
+/// that overlay would give the person's next keys to the agent. Reading the
+/// screen is never refused. While the board has the keys, every command is
+/// carried out as a person's key would be, but for the refusals above.
+///
+/// A refused command changes nothing, a launch restore included: the view
+/// being reopened stays on its way, and the screen does not move. A batch of
+/// keys stops at the first refused one; the keys before it stand.
+///
+/// A chord (`g` and the key after it) is never finished across the person
+/// and the control channel. A command that acts starts with no chord
+/// pending, so a `g` the person has typed does not take its keys; it may use
+/// a chord within itself (`press "g g"`). When it ends, carried out or
+/// refused, a chord it began is gone and the person's is pending again as
+/// it was, so the person's next key is read as they meant it. Reading the
+/// screen leaves the chord as it is. `persons_chord` is the chord pending
+/// when the command came; the [`Turn`] says what to set before and after.
+pub fn drive(
+    acts: bool,
+    pane_has_the_keys: bool,
+    persons_chord: Option<char>,
+) -> Result<Turn, Refusal> {
+    if acts && pane_has_the_keys {
+        return Err(Refusal::PersonAtThePane);
+    }
+    Ok(Turn {
+        start: if acts { None } else { persons_chord },
+        after: persons_chord,
+    })
+}
+
+/// The chord pending while a control command runs, and once it has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// The chord the command's keys are read with.
+    pub start: Option<char>,
+    /// The chord left for the person when the command ends, however it ends.
+    pub after: Option<char>,
 }
 
 /// The settings that choose the agent, as the config gives them.
@@ -1026,6 +1195,86 @@ mod tests {
         .unwrap()
     }
 
+    /// A running pane drawn over the whole board takes the keys, as the
+    /// board cannot be seen.
+    #[test]
+    fn a_running_pane_over_the_whole_board_takes_the_keys() {
+        assert!(covering_pane_takes_the_keys(true, true, false));
+    }
+
+    /// A pane beside the board leaves the keys where they are.
+    #[test]
+    fn a_pane_beside_the_board_does_not_take_the_keys() {
+        assert!(!covering_pane_takes_the_keys(false, true, false));
+    }
+
+    /// A pane whose agent has ended does not take the keys, even over the
+    /// whole board.
+    #[test]
+    fn a_pane_whose_agent_has_ended_does_not_take_the_keys() {
+        assert!(!covering_pane_takes_the_keys(true, false, false));
+    }
+
+    /// After the control channel acted, a pane that came to cover the board
+    /// waits for the person: it does not take the keys.
+    #[test]
+    fn a_covering_pane_waits_for_the_person_after_the_control_channel_acted() {
+        assert!(!covering_pane_takes_the_keys(true, true, true));
+    }
+
+    /// Reading the screen is never refused, whoever has the keys.
+    #[test]
+    fn reading_the_screen_is_never_refused() {
+        assert!(drive(false, true, None).is_ok());
+        assert!(drive(false, false, None).is_ok());
+    }
+
+    /// While a pane has the keys, a command that acts is refused: a person
+    /// is using the agent's terminal.
+    #[test]
+    fn a_command_that_acts_is_refused_while_a_pane_has_the_keys() {
+        assert_eq!(drive(true, true, None), Err(Refusal::PersonAtThePane));
+    }
+
+    /// While the board has the keys, a command that acts is carried out.
+    #[test]
+    fn a_command_that_acts_is_carried_out_while_the_board_has_the_keys() {
+        assert!(drive(true, false, None).is_ok());
+    }
+
+    /// A command that acts starts with no chord: a `g` the person typed does
+    /// not take its keys.
+    #[test]
+    fn a_command_that_acts_does_not_finish_the_persons_chord() {
+        assert_eq!(drive(true, false, Some('g')).unwrap().start, None);
+    }
+
+    /// When a command that acts ends, the person's chord is pending again
+    /// as it was.
+    #[test]
+    fn the_persons_chord_is_theirs_again_when_a_command_ends() {
+        assert_eq!(drive(true, false, Some('g')).unwrap().after, Some('g'));
+    }
+
+    /// A chord a command began ends with it: the person's next key is read
+    /// on its own.
+    #[test]
+    fn a_chord_a_command_began_ends_with_it() {
+        assert_eq!(drive(true, false, None).unwrap().after, None);
+    }
+
+    /// Reading the screen leaves the chord as it is.
+    #[test]
+    fn reading_the_screen_leaves_the_chord_as_it_is() {
+        assert_eq!(
+            drive(false, false, Some('g')),
+            Ok(Turn {
+                start: Some('g'),
+                after: Some('g'),
+            })
+        );
+    }
+
     /// Of two agents on one issue, the one waiting for the user is shown.
     #[test]
     fn the_agent_waiting_for_you_is_shown_before_the_one_at_work() {
@@ -1042,7 +1291,17 @@ mod tests {
     #[test]
     fn jumping_focuses_that_agents_pane() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None, None),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                true,
+                None,
+                None,
+                false
+            ),
             Ok(Request::Focus {
                 pane: "w2:p1".into()
             })
@@ -1053,7 +1312,7 @@ mod tests {
     #[test]
     fn jumping_to_an_issue_nobody_works_on_says_so() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-7", true, None, None),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, None, false),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
     }
@@ -1063,7 +1322,17 @@ mod tests {
     #[test]
     fn jumping_needs_herdr_or_a_show_command() {
         assert_eq!(
-            jump(&agents(), &[], None, true, "ENG-42", false, None, None),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Err(Refusal::NoShowCommand)
         );
     }
@@ -1081,7 +1350,8 @@ mod tests {
                 "ENG-42",
                 false,
                 Some("dock"),
-                None
+                None,
+                false
             ),
             Ok(Request::Show(Show {
                 command: "dock".into(),
@@ -1103,7 +1373,8 @@ mod tests {
                 "ENG-42",
                 true,
                 Some("dock"),
-                None
+                None,
+                false
             ),
             Ok(Request::Focus { .. })
         ));
@@ -1121,7 +1392,8 @@ mod tests {
                 "ENG-7",
                 false,
                 Some("dock"),
-                None
+                None,
+                false
             ),
             Err(Refusal::NoAgentOn("ENG-7".into()))
         );
@@ -2991,7 +3263,8 @@ mod tests {
                 "ENG-7",
                 false,
                 None,
-                Some(&a_cmux())
+                Some(&a_cmux()),
+                false
             ),
             Ok(Request::Dock(Dock {
                 cmux: a_cmux(),
@@ -3017,7 +3290,8 @@ mod tests {
                 "ENG-7",
                 false,
                 Some("dock"),
-                Some(&a_cmux())
+                Some(&a_cmux()),
+                false
             ),
             Ok(Request::Show(_))
         ));
@@ -3038,6 +3312,7 @@ mod tests {
             false,
             None,
             Some(&a_cmux()),
+            false,
         )
         .unwrap_err();
         assert_eq!(refusal, Refusal::NotACmuxAgent("ENG-7".into()));
@@ -3059,7 +3334,8 @@ mod tests {
                 "ENG-42",
                 false,
                 None,
-                Some(&a_cmux())
+                Some(&a_cmux()),
+                false
             ),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
@@ -3071,7 +3347,18 @@ mod tests {
     /// named, cmux last.
     #[test]
     fn without_herdr_show_or_cmux_every_way_is_named() {
-        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None, None).unwrap_err();
+        let refusal = jump(
+            &agents(),
+            &[],
+            None,
+            true,
+            "ENG-42",
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(refusal, Refusal::NoShowCommand);
         assert!(
             refusal.to_string().ends_with(", or terminal = \"cmux\""),
@@ -3543,7 +3830,7 @@ mod tests {
     fn g_w_on_a_running_hosted_agent_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], None, true, "eng-42", false, None, None),
+            jump(&[], &[h], None, true, "eng-42", false, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -3555,7 +3842,7 @@ mod tests {
     fn g_w_on_an_exited_hosted_agent_still_opens_its_pane() {
         let h = hosted("ENG-42", AgentStatus::Done);
         assert_eq!(
-            jump(&[], &[h], None, true, "ENG-42", false, None, None),
+            jump(&[], &[h], None, true, "ENG-42", false, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -3567,7 +3854,17 @@ mod tests {
     fn g_w_on_the_issue_the_pane_shows_closes_it() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], Some("ENG-42"), true, "eng-42", false, None, None),
+            jump(
+                &[],
+                &[h],
+                Some("ENG-42"),
+                true,
+                "eng-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Ok(Request::ClosePane)
         );
     }
@@ -3576,7 +3873,17 @@ mod tests {
     #[test]
     fn g_w_closes_a_pane_whose_host_has_gone() {
         assert_eq!(
-            jump(&[], &[], Some("ENG-42"), true, "ENG-42", false, None, None),
+            jump(
+                &[],
+                &[],
+                Some("ENG-42"),
+                true,
+                "ENG-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Ok(Request::ClosePane)
         );
     }
@@ -3586,7 +3893,17 @@ mod tests {
     fn g_w_on_another_hosted_agent_swaps_the_pane() {
         let h = hosted("ENG-42", AgentStatus::Working);
         assert_eq!(
-            jump(&[], &[h], Some("ENG-51"), true, "ENG-42", false, None, None),
+            jump(
+                &[],
+                &[h],
+                Some("ENG-51"),
+                true,
+                "ENG-42",
+                false,
+                None,
+                None,
+                false
+            ),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -3598,7 +3915,7 @@ mod tests {
     fn a_hosted_agent_of_another_version_is_refused_and_runs_on() {
         let mut h = hosted("ENG-42", AgentStatus::Working);
         h.showable = false;
-        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None, None).unwrap_err();
+        let refusal = jump(&[], &[h], None, true, "ENG-42", false, None, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
@@ -3611,7 +3928,7 @@ mod tests {
     #[test]
     fn a_build_without_the_embedded_terminal_says_so() {
         let h = hosted("ENG-42", AgentStatus::Working);
-        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None, None).unwrap_err();
+        let refusal = jump(&[], &[h], None, false, "ENG-42", false, None, None, false).unwrap_err();
         assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
         assert_eq!(
             refusal.to_string(),
@@ -3627,7 +3944,7 @@ mod tests {
         let mut links = agents();
         links.push(h.link());
         assert_eq!(
-            jump(&links, &[h], None, true, "ENG-42", true, None, None),
+            jump(&links, &[h], None, true, "ENG-42", true, None, None, false),
             Ok(Request::OpenPane {
                 identifier: "ENG-42".into()
             })
@@ -3638,7 +3955,17 @@ mod tests {
     #[test]
     fn with_no_hosted_agent_g_w_goes_where_it_went() {
         assert!(matches!(
-            jump(&agents(), &[], None, true, "ENG-42", true, None, None),
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                true,
+                None,
+                None,
+                false
+            ),
             Ok(Request::Focus { .. })
         ));
         assert!(matches!(
@@ -3650,7 +3977,8 @@ mod tests {
                 "ENG-42",
                 false,
                 Some("dock"),
-                None
+                None,
+                false
             ),
             Ok(Request::Show(_))
         ));
@@ -3659,10 +3987,300 @@ mod tests {
     /// Without herdr, a show command or a hosted agent, the user is told every way to reach one.
     #[test]
     fn the_refusal_names_both_ways_to_reach_an_agent() {
-        let refusal = jump(&agents(), &[], None, true, "ENG-42", false, None, None).unwrap_err();
+        let refusal = jump(
+            &agents(),
+            &[],
+            None,
+            true,
+            "ENG-42",
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(refusal, Refusal::NoShowCommand);
         let words = refusal.to_string();
         assert!(words.contains("linear-tui agent start"), "{words}");
         assert!(words.contains("`show`"), "{words}");
+    }
+
+    // ------------------------------------------------- reading back a pane
+
+    /// An agent that tracks the mouse or not, on its alternate screen or not,
+    /// and taking bracketed paste either way (it routes no scroll).
+    fn modes(mouse: bool, alternate: bool) -> PaneModes {
+        PaneModes {
+            bracketed_paste: true,
+            mouse_tracking: mouse,
+            alternate_screen: alternate,
+            ..PaneModes::default()
+        }
+    }
+
+    /// An agent that asks for the mouse in pixels (mode 1016) is not sent the
+    /// wheel, as the pane does not know its pixels: the scrollback scrolls.
+    #[test]
+    fn an_agent_that_asks_for_the_mouse_in_pixels_is_not_sent_the_wheel() {
+        let pixels = PaneModes {
+            mouse_pixels: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: false }, pixels, false, 30),
+            Scrolled::Scrollback(3)
+        );
+    }
+
+    /// An agent that tracks the mouse only in X10's mode 9 hears no wheel,
+    /// so the wheel scrolls its scrollback.
+    #[test]
+    fn the_wheel_scrolls_the_scrollback_of_an_agent_that_tracks_the_mouse_only_in_x10_mode() {
+        let x10 = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, false)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10, false, 30),
+            Scrolled::Scrollback(-3)
+        );
+        let x10_alternate = PaneModes {
+            mouse_x10_only: true,
+            ..modes(true, true)
+        };
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, x10_alternate, false, 30),
+            Scrolled::Nothing
+        );
+    }
+
+    /// The wheel goes to an agent that tracks the mouse.
+    #[test]
+    fn the_wheel_goes_to_an_agent_that_tracks_the_mouse() {
+        for alternate in [false, true] {
+            for up in [true, false] {
+                assert_eq!(
+                    scroll(Scrolling::Wheel { up }, modes(true, alternate), false, 30),
+                    Scrolled::ToAgent
+                );
+            }
+        }
+    }
+
+    /// Otherwise the wheel scrolls the pane's scrollback by three rows.
+    #[test]
+    fn otherwise_the_wheel_scrolls_the_scrollback_three_rows() {
+        assert_eq!(
+            scroll(
+                Scrolling::Wheel { up: true },
+                modes(false, false),
+                false,
+                30
+            ),
+            Scrolled::Scrollback(-3)
+        );
+        assert_eq!(
+            scroll(
+                Scrolling::Wheel { up: false },
+                modes(false, false),
+                false,
+                30
+            ),
+            Scrolled::Scrollback(3)
+        );
+        assert_eq!(WHEEL_ROWS, 3);
+    }
+
+    /// The wheel does nothing on the alternate screen of an agent that does not track the mouse.
+    #[test]
+    fn the_wheel_does_nothing_on_the_alternate_screen_of_an_agent_that_does_not_track_the_mouse() {
+        for up in [true, false] {
+            assert_eq!(
+                scroll(Scrolling::Wheel { up }, modes(false, true), false, 30),
+                Scrolled::Nothing
+            );
+        }
+    }
+
+    /// A page key scrolls by a page, even when the agent tracks the mouse.
+    #[test]
+    fn a_page_key_scrolls_by_a_page_whatever_the_agent_tracks() {
+        for mouse in [false, true] {
+            assert_eq!(
+                scroll(Scrolling::Page { up: true }, modes(mouse, false), false, 28),
+                Scrolled::Scrollback(-28)
+            );
+            assert_eq!(
+                scroll(
+                    Scrolling::Page { up: false },
+                    modes(mouse, false),
+                    false,
+                    28
+                ),
+                Scrolled::Scrollback(28)
+            );
+        }
+    }
+
+    /// A page key does nothing on the alternate screen.
+    #[test]
+    fn a_page_key_does_nothing_on_the_alternate_screen() {
+        for mouse in [false, true] {
+            for up in [true, false] {
+                assert_eq!(
+                    scroll(Scrolling::Page { up }, modes(mouse, true), false, 28),
+                    Scrolled::Nothing
+                );
+            }
+        }
+    }
+
+    /// An agent that has exited takes no wheel: its scrollback scrolls instead.
+    #[test]
+    fn an_exited_agent_takes_no_wheel_and_its_scrollback_scrolls() {
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, modes(true, false), true, 30),
+            Scrolled::Scrollback(-3)
+        );
+        assert_eq!(
+            scroll(Scrolling::Wheel { up: true }, modes(true, true), true, 30),
+            Scrolled::Nothing
+        );
+        assert_eq!(
+            scroll(Scrolling::Page { up: true }, modes(true, false), true, 30),
+            Scrolled::Scrollback(-30)
+        );
+    }
+
+    // ------------------------------------------- g w from the control channel
+
+    /// From the control channel, `g w` asks herdr to focus no agent's pane.
+    #[test]
+    fn g_w_from_the_control_channel_asks_herdr_to_focus_nothing() {
+        assert_eq!(
+            jump(&agents(), &[], None, true, "ENG-42", true, None, None, true),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` runs no `show` command.
+    #[test]
+    fn g_w_from_the_control_channel_runs_no_show_command() {
+        assert_eq!(
+            jump(
+                &agents(),
+                &[],
+                None,
+                true,
+                "ENG-42",
+                false,
+                Some("dock"),
+                None,
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` opens no hosted agent's pane, and
+    /// swaps none for it.
+    #[test]
+    fn g_w_from_the_control_channel_opens_no_pane() {
+        let h = hosted("ENG-42", AgentStatus::Working);
+        for shown in [None, Some("ENG-51")] {
+            assert_eq!(
+                jump(
+                    &[],
+                    std::slice::from_ref(&h),
+                    shown,
+                    true,
+                    "ENG-42",
+                    false,
+                    None,
+                    None,
+                    true
+                ),
+                Err(Refusal::KeyboardOnly),
+                "{shown:?}"
+            );
+        }
+    }
+
+    /// From the control channel, `g w` closes no pane.
+    #[test]
+    fn g_w_from_the_control_channel_closes_no_pane() {
+        assert_eq!(
+            jump(
+                &[],
+                &[],
+                Some("ENG-42"),
+                true,
+                "ENG-42",
+                true,
+                Some("dock"),
+                None,
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
+    }
+
+    /// From the control channel, `g w` is refused even where it would only
+    /// have said why it could not reach an agent.
+    #[test]
+    fn g_w_from_the_control_channel_is_refused_before_any_other_answer() {
+        let mut stale = hosted("ENG-42", AgentStatus::Working);
+        stale.showable = false;
+        let fresh = hosted("ENG-42", AgentStatus::Working);
+        let cases = [
+            jump(&[], &[], None, true, "ENG-42", false, None, None, true),
+            jump(&agents(), &[], None, true, "ENG-7", true, None, None, true),
+            jump(
+                &[],
+                &[fresh],
+                None,
+                false,
+                "ENG-42",
+                false,
+                None,
+                None,
+                true,
+            ),
+            jump(&[], &[stale], None, true, "ENG-42", false, None, None, true),
+        ];
+        for (n, outcome) in cases.into_iter().enumerate() {
+            assert_eq!(outcome, Err(Refusal::KeyboardOnly), "case {n}");
+        }
+    }
+
+    /// The refusal says a person does this, and that the control channel
+    /// neither shows nor reaches an agent's terminal.
+    #[test]
+    fn the_control_channels_refusal_says_a_person_does_this() {
+        assert_eq!(
+            Refusal::KeyboardOnly.to_string(),
+            "A person does this at the keyboard: the control channel does not show or reach an \
+             agent's terminal"
+        );
+    }
+
+    /// From the control channel, `g w` docks no cmux agent beside linear-tui.
+    #[test]
+    fn g_w_from_the_control_channel_docks_no_cmux_agent() {
+        let agents = [found_on("ENG-7", "surface:7", AgentSource::Cmux)];
+        assert_eq!(
+            jump(
+                &agents,
+                &[],
+                None,
+                true,
+                "ENG-7",
+                false,
+                None,
+                Some(&a_cmux()),
+                true
+            ),
+            Err(Refusal::KeyboardOnly)
+        );
     }
 }

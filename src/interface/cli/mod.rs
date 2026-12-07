@@ -36,11 +36,17 @@
 //! - `team::context_failed` — lets the TUI ask again; a command reports the
 //!   failure
 //! - `notes::add`, `notes::prompt`, `notes::send`, `notes::discard`,
-//!   `notes::salvage` — notes are what a person writes for the agent in the
+//!   `notes::salvage`, `notes::not_taken` — notes are what a person writes for the agent in the
 //!   TUI; the command line is the agent's side of them
-//! - `agent::agent_for`, `agent::jump`: agents in terminals on the person's desktop, or in a pane of the TUI
+//! - `agent::agent_for`, `agent::jump`: agents in terminals on the person's desktop, or in a pane of the TUI,
+//!   shown only at the person's own keyboard (`linear-tui tui` is refused)
 //! - `agent::dock`: moves terminals on the person's desktop beside a running
-//!   TUI
+//!   TUI, at the person's own keyboard only
+//! - `agent::scroll`: reading back an agent's terminal in a pane of the TUI; the command line has no pane
+//! - `agent::covering_pane_takes_the_keys`, `agent::drive`: who has the keys
+//!   of an agent's pane in the TUI, and what the control channel
+//!   (`linear-tui tui …`) may do while one is open; there is no pane without
+//!   the TUI
 //! - `instance::to_reopen` — which view a TUI launch reopens
 //! - `workspace::leave`, `workspace::view_on_return` — which page the TUI
 //!   comes back to after a workspace switch

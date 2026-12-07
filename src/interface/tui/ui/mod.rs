@@ -524,12 +524,18 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// The status bar's words while the pane holds the keys, or while an ended
-/// pane covers the board; `None` when the board's own hints apply.
+/// The status bar's words while the pane holds the keys, waits for the
+/// person, or has ended over the board; `None` when the board's own hints
+/// apply.
 fn pane_status(app: &App) -> Option<String> {
     let pane = app.pane.as_ref()?;
     let leave = app.leave_key.label();
     let covers = app.pane_covers_board();
+    if app.pane_waits() {
+        return Some(format!(
+            "the agent's terminal waits for you \u{b7} any key gives it the keys \u{b7} {leave} closes the pane"
+        ));
+    }
     if app.pane_has_keys() {
         return Some(if pane.phase == PanePhase::Opening && covers {
             format!("opening the agent's terminal \u{b7} {leave} closes the pane")

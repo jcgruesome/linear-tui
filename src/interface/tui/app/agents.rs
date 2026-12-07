@@ -2,7 +2,7 @@
 //! The rules are `usecase::agent`; this resolves which issue is meant.
 
 use super::*;
-use crate::core::entity::{AgentLink, Cmux, Hosted, Terminal, commands};
+use crate::core::entity::{AgentLink, AgentStatus, Cmux, Hosted, Terminal, commands};
 
 impl App {
     /// Take the latest list of agents from herdr or the `agents` command.
@@ -35,6 +35,29 @@ impl App {
     pub fn set_hosted(&mut self, hosted: Vec<Hosted>) {
         self.hosted = hosted;
         self.compose_agents();
+    }
+
+    /// The open pane heard its agent's state: the host of `identifier` (in
+    /// any case) takes it at once, so its row and the pane say the same
+    /// thing without waiting for the watcher. The watcher's next answer
+    /// replaces the whole list as ever. A host the watcher has not listed is
+    /// not added: the watcher alone says which hosts exist, and whose. An
+    /// answer the watcher read before the pane heard this state, landing
+    /// after it, puts the older state back on the row until its next answer
+    /// (at most 10 seconds): left so, since the pane does not repeat a state.
+    pub(super) fn follow_pane_status(&mut self, identifier: &str, status: AgentStatus) {
+        let mut changed = false;
+        for host in self
+            .hosted
+            .iter_mut()
+            .filter(|h| h.identifier.eq_ignore_ascii_case(identifier))
+        {
+            host.status = status;
+            changed = true;
+        }
+        if changed {
+            self.compose_agents();
+        }
     }
 
     /// The agents of every source, as rows show them: see
@@ -81,14 +104,13 @@ impl App {
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
     /// pane to the front; in cmux it is docked beside linear-tui, or sent
-    /// back; elsewhere the show command does that. The control channel
-    /// neither opens nor closes an agent's pane, nor docks one.
+    /// back; elsewhere the show command does that. From the control channel
+    /// it is refused before anything changes: only a person shows an agent's
+    /// terminal, so it neither opens nor closes a pane, nor docks one.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
-        // The agent may have moved, or the hosts changed since the last look.
-        self.outbox.agents_changed = true;
         let outcome = usecase::agent::jump(
             &self.agents,
             &self.hosted_here,
@@ -98,16 +120,14 @@ impl App {
             self.herdr,
             self.show.as_deref(),
             self.cmux_place().as_ref(),
+            self.hands == Hands::Control,
         );
-        let pane = matches!(
-            outcome,
-            Ok(usecase::agent::Request::OpenPane { .. }
-                | usecase::agent::Request::ClosePane
-                | usecase::agent::Request::Dock(_))
-        );
-        if pane && self.refuse_control() {
+        if outcome == Err(usecase::Refusal::KeyboardOnly) {
+            self.refuse_control();
             return;
         }
+        // The agent may have moved, or the hosts changed since the last look.
+        self.outbox.agents_changed = true;
         // A dock sends back only what this linear-tui docked last.
         let outcome = outcome.map(|request| match request {
             usecase::agent::Request::Dock(dock) => {

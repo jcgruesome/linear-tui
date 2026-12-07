@@ -55,6 +55,13 @@ impl Notes {
         });
     }
 
+    /// Put `earlier` back in front, in their order: notes taken out before
+    /// any of these were written.
+    pub fn put_back(&mut self, earlier: Notes) {
+        let later = std::mem::replace(&mut self.0, earlier.0);
+        self.0.extend(later);
+    }
+
     pub fn push(&mut self, note: Note) {
         self.0.push(note);
     }

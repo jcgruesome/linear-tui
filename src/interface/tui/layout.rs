@@ -59,6 +59,12 @@ pub fn inner(pane: Rect, beside_board: bool) -> Rect {
     }
 }
 
+/// The first row of a screen of `screen_rows` shown in `area_rows`: its
+/// bottom rows when taller, its top when shorter.
+pub fn first_row(screen_rows: u16, area_rows: u16) -> u16 {
+    screen_rows.saturating_sub(area_rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +129,13 @@ mod tests {
             inner(Rect::new(26, 0, 119, 39), false),
             Rect::new(26, 1, 119, 38)
         );
+    }
+
+    /// A screen taller than the area shows its bottom rows; a shorter one
+    /// starts at its top.
+    #[test]
+    fn the_first_row_shows_the_bottom_of_a_taller_screen() {
+        assert_eq!(first_row(48, 38), 10);
+        assert_eq!(first_row(20, 38), 0);
     }
 }

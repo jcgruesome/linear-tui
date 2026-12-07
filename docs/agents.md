@@ -65,6 +65,15 @@ developing linear-tui, to check a change by working the real program. With
 no terminal to spare — in CI, or a sandbox — `linear-tui --headless` runs an
 instance that only agents see. The contract is [cli.md](cli.md#linear-tui-tui-command---json---workspace-path).
 
+What the agent cannot do this way is bring an agent's terminal forward:
+`g` `w` (and its palette entry) through `linear-tui tui press` or `run` is
+refused, whether it would open a pane inside linear-tui, have herdr focus an
+agent's pane, or run your `show` command. Each of those could put an agent's
+terminal where your next keys land, so only you do them, at the keyboard.
+Nor can it hand your notes to an agent (section 5), or finish a `g` chord you
+began: a `g` it presses is dropped when its command ends, and yours waits for
+your next key.
+
 ## 4. The agent learns the commands
 
 Install the agent plugin once:
@@ -111,6 +120,10 @@ My notes on what I am looking at in linear-tui (Engineering › Issues):
 
 Outside herdr the prompt is copied to the clipboard, to paste into whichever
 agent you use. Inside herdr it goes to the agent in the same workspace.
+Handing the notes to an agent is yours alone: through `linear-tui tui press`
+or `run`, `Ctrl+S` is refused inside herdr and while an agent's pane is open,
+and the notes are kept. An agent may still write notes on the board, and copy
+them to the clipboard outside herdr.
 
 ## 6. You hand an issue to an agent
 
@@ -249,8 +262,10 @@ show = "path/to/cmux-show.sh"
   back to a workspace of its own, and showing another agent sends the first
   back. The agent keeps running throughout, and outlives linear-tui.
 
-Without `show`, `g` `w` says which setting to add. A `linear-tui --headless`
-instance holds it: nothing is moved. The recipes are in
+Without `show`, `g` `w` says which setting to add. `g` `w` is yours alone:
+sent through `linear-tui tui press` or `run` it is refused and the `show`
+command is not run (so a `linear-tui --headless` instance moves nothing
+either). The recipes are in
 [examples/handoff](../examples/handoff/README.md); the settings are in
 [configuration.md](configuration.md).
 
@@ -271,9 +286,11 @@ it runs and its state, and `linear-tui agent stop ENG-42` ends it
 The [herdr plugin](herdr.md) puts linear-tui in a pane next to your agents, and
 adds what only a workspace manager can:
 
-- `Ctrl+S` delivers your notes to the agent beside linear-tui;
+- `Ctrl+S` delivers your notes to the agent beside linear-tui (when you press
+  it: from `linear-tui tui press` or `run` it is refused);
 - issue rows show the state of the agent working on them (`▲` waiting for you,
-  `●` working), and `g w` jumps to that agent's pane;
+  `●` working), and `g w` jumps to that agent's pane (when you press it: from
+  `linear-tui tui press` or `run` it is refused, and herdr is asked nothing);
 - Ctrl+click on a Linear issue URL in any pane opens it in linear-tui;
 - after herdr restarts, linear-tui comes back in its panes, on the page it was
   showing.
