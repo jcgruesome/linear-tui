@@ -91,6 +91,19 @@ const NORMAL: &[Ctx] = &[
     ViewList,
     Sidebar,
 ];
+/// Everywhere nothing is being typed: every screen, the sidebar, and the
+/// settings screen. The palette and the help open here.
+const PAGES: &[Ctx] = &[
+    IssueList,
+    IssueDetail,
+    ProjectList,
+    ProjectDetail,
+    CycleList,
+    CycleDetail,
+    ViewList,
+    Sidebar,
+    Settings,
+];
 /// Screens with a cursor over rows.
 const LISTS: &[Ctx] = &[
     IssueList,
@@ -287,6 +300,8 @@ pub enum Section {
     SearchFilter,
     /// Handing work to a coding agent.
     Agent,
+    /// The settings screen's own keys.
+    Settings,
     Mouse,
     Other,
     Scrolling,
@@ -294,7 +309,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Self::Navigation,
         Self::Sidebar,
         Self::GoTo,
@@ -303,6 +318,7 @@ impl Section {
         Self::CopyOpen,
         Self::SearchFilter,
         Self::Agent,
+        Self::Settings,
         Self::Mouse,
         Self::Other,
         Self::Scrolling,
@@ -313,7 +329,9 @@ impl Section {
     /// first, as Linear's command menu does, and moving around last.
     fn palette_rank(self) -> u8 {
         match self {
-            Self::IssueActions => 0,
+            // Offered on the settings screen only, where they are what is
+            // at hand.
+            Self::IssueActions | Self::Settings => 0,
             Self::CopyOpen => 1,
             Self::SearchFilter => 2,
             Self::Agent => 2,
@@ -336,6 +354,7 @@ impl Section {
             Self::CopyOpen => "Copy & open",
             Self::SearchFilter => "Search & filter",
             Self::Agent => "Agent",
+            Self::Settings => "Settings (g s)",
             Self::Mouse => "Mouse",
             Self::Other => "Other",
             Self::Scrolling => "Scrolling",
@@ -510,7 +529,7 @@ pub static BINDINGS: &[Binding] = &[
     // --- Navigation ---
     // Linear's command menu — Cmd/Ctrl+K. Inside a text field Ctrl+K keeps
     // its readline meaning.
-    bind(&[ctrl('k')], NORMAL, App::open_palette)
+    bind(&[ctrl('k')], PAGES, App::open_palette)
         .help(Section::Navigation, "C-k", "Command palette")
         .hint_on(SCREENS, 11, "^K", "commands"),
     bind(&[plain('j'), code(KeyCode::Down)], NORMAL, down)
@@ -885,26 +904,43 @@ pub static BINDINGS: &[Binding] = &[
         &[Settings],
         App::change_setting_under_cursor,
     )
-    .hint(2, "enter", "change"),
+    .help(
+        Section::Settings,
+        "Enter",
+        "Change: flip, pick, or type a value",
+    )
+    .hint(2, "enter", "change")
+    .command("Change setting", &["edit", "set", "value", "flip"]),
     bind(
         &[plain('x'), code(KeyCode::Backspace)],
         &[Settings],
         App::unset_setting_under_cursor,
     )
-    .hint(3, "x", "unset"),
+    .help(Section::Settings, "x", "Unset, back to the default")
+    .hint(3, "x", "unset")
+    .command("Unset setting", &["default", "reset", "remove"]),
     bind(&[code(KeyCode::Tab)], &[Settings], |app| {
         app.next_settings_section(1)
     })
-    .hint(4, "tab", "section"),
+    .help(Section::Settings, "Tab/S-Tab", "Next/previous section")
+    .hint(4, "tab", "section")
+    .command(
+        "Next settings section",
+        &["tab", "general", "appearance", "agents", "directory"],
+    ),
     bind(&[code(KeyCode::BackTab)], &[Settings], |app| {
         app.next_settings_section(-1)
-    }),
+    })
+    .command("Previous settings section", &["tab"])
+    .in_section(Section::Settings),
     bind(
         &[code(KeyCode::Esc), plain('q')],
         &[Settings],
         App::leave_settings,
     )
-    .hint(5, "esc", "back"),
+    .help(Section::Settings, "Esc/q", "Back to where you were")
+    .hint(5, "esc", "back")
+    .command("Leave settings", &["back", "close", "exit"]),
     // A value is one line: Enter submits it.
     bind(&[bare(KeyCode::Enter)], &[Setting], App::submit_setting),
     // --- Mouse, routed by `App::click` ---
@@ -925,7 +961,7 @@ pub static BINDINGS: &[Binding] = &[
         .help(Section::Other, "F5/C-r", "Refresh")
         .hint_on(&[ViewList, ProjectList, CycleList], 90, "^R", "refresh")
         .command("Refresh", &["reload", "sync"]),
-    bind(&[plain('?')], NORMAL, App::open_help)
+    bind(&[plain('?')], PAGES, App::open_help)
         .help(Section::Other, "?", "Toggle this help")
         .hint(99, "?", "help")
         .command("Show keyboard shortcuts", &["help", "keys"]),
@@ -1710,6 +1746,47 @@ mod tests {
         ));
     }
 
+    /// On the settings screen `?` opens the help, as on every other screen.
+    #[test]
+    fn question_mark_opens_the_help_on_the_settings_screen() {
+        let mut app = team_app();
+        app.open_settings();
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.view.show_help);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!app.view.show_help);
+        assert_eq!(app.nav.screen, Screen::Settings, "the key only closed it");
+    }
+
+    /// On the settings screen Ctrl+K opens the palette, which offers the
+    /// screen's own actions and the help; running one acts on the row under
+    /// the cursor.
+    #[test]
+    fn ctrl_k_opens_the_palette_on_the_settings_screen() {
+        let mut app = team_app();
+        app.open_settings();
+        app.outbox.requests.clear();
+        app.settings_busy = false;
+        press_with(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert_eq!(app.view.popup, Popup::Palette);
+        let titles: Vec<&str> = commands(Settings, false)
+            .iter()
+            .filter_map(|b| b.command.map(|c| c.title))
+            .collect();
+        for title in [
+            "Change setting",
+            "Unset setting",
+            "Next settings section",
+            "Leave settings",
+            "Show keyboard shortcuts",
+        ] {
+            assert!(titles.contains(&title), "{title} not in {titles:?}");
+        }
+        app.close_popup();
+        crate::interface::tui::palette::run_command(&mut app, "Next settings section").unwrap();
+        assert_eq!(app.view.settings_section, 1);
+    }
+
     #[test]
     fn the_help_overlay_closes_on_any_other_key() {
         let mut app = team_app();
@@ -1831,7 +1908,7 @@ mod table_tests {
     /// Two entries with one title in one place could not be told apart.
     #[test]
     fn no_two_commands_share_a_title_in_a_context() {
-        for ctx in NORMAL.iter().chain(&[GoTo]) {
+        for ctx in PAGES.iter().chain(&[GoTo]) {
             let titles: Vec<&str> = commands(*ctx, true)
                 .iter()
                 .filter_map(|b| b.command.map(|c| c.title))
@@ -1848,7 +1925,7 @@ mod table_tests {
         for binding in BINDINGS {
             if let Some(command) = binding.command {
                 assert!(
-                    command.on.iter().all(|c| NORMAL.contains(c)),
+                    command.on.iter().all(|c| PAGES.contains(c)),
                     "{} offered in a text field",
                     command.title
                 );

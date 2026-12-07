@@ -10,12 +10,12 @@
 //! takes the keys, and [`drive`] what an agent may do to a running
 //! linear-tui through its control channel while a pane is open.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{Refusal, issue};
 use crate::core::entity::{
     AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, HostStart, Hosted, IssueId, Launch,
-    Notes, Show, StateType, WorkflowState, harness, is_identifier, plain_words,
+    Notes, ProfileFolder, Show, StateType, WorkflowState, harness, is_identifier, plain_words,
 };
 use crate::core::store::Store;
 
@@ -251,8 +251,8 @@ pub struct Chosen<'a> {
     pub harness: Option<&'a str>,
     /// `agent.harness_command`.
     pub command: Option<&'a str>,
-    /// `agent.harness_profile`, with the home folder already expanded.
-    pub profile: Option<&'a Path>,
+    /// `agent.harness_profile`: the folder, and how the user reads it.
+    pub profile: Option<&'a ProfileFolder>,
 }
 
 /// **Hand an issue off to a coding agent** (`g h`, or `linear-tui issue
@@ -278,9 +278,10 @@ pub struct Chosen<'a> {
 ///
 /// When the settings choose a coding agent, the launch names how to start
 /// it; with none chosen, the launch names none. An agent in the table starts
-/// with its program and its words. `custom` starts with the words of
-/// `harness_command`; that command is ignored for any other agent. A profile
-/// folder goes in the variable that names it for the chosen agent.
+/// with its program and its words, and is named as the table names it
+/// (Claude Code). `custom` starts with the words of `harness_command`, and is
+/// named by its first word; that command is ignored for any other agent. A
+/// profile folder goes in the variable that names it for the chosen agent.
 ///
 /// Some choices are refused. They come after the refusals above, and in this
 /// order: a `custom` agent with no command, or a blank one (the user is told
@@ -359,6 +360,7 @@ fn start_of(chosen: &Chosen) -> Result<Option<AgentStart>, Refusal> {
             return Err(Refusal::NoProfileFor("A custom agent".into()));
         }
         return Ok(Some(AgentStart {
+            name: words[0].to_string(),
             command: words.into_iter().map(str::to_string).collect(),
             profile: None,
         }));
@@ -367,12 +369,16 @@ fn start_of(chosen: &Chosen) -> Result<Option<AgentStart>, Refusal> {
     let harness = harness(id).expect("the config holds only known agents");
     let profile = match (chosen.profile, harness.profile_var) {
         (None, _) => None,
-        (Some(folder), Some(var)) => Some((var, PathBuf::from(folder))),
+        (Some(folder), Some(var)) => Some((var, folder.clone())),
         (Some(_), None) => return Err(Refusal::NoProfileFor(harness.name.to_string())),
     };
     let mut command = vec![harness.command.to_string()];
     command.extend(harness.words.iter().map(|w| w.to_string()));
-    Ok(Some(AgentStart { command, profile }))
+    Ok(Some(AgentStart {
+        name: harness.name.to_string(),
+        command,
+        profile,
+    }))
 }
 
 /// **Start a hosted agent** (`linear-tui agent start`).
@@ -455,13 +461,26 @@ pub struct PickedUp {
     /// Whether the state was kept only because its team's states were not
     /// known yet, though the issue had not started.
     pub states_unknown: bool,
+    /// The agent linear-tui started, as the user knows it, or `None` when
+    /// the settings chose none and the recipe decided.
+    pub agent: Option<String>,
+    /// The profile folder the agent ran under, as the user reads it, when
+    /// one is set.
+    pub profile: Option<String>,
 }
 
 impl PickedUp {
     /// The line that says what the hand-off did, the same in the TUI and on
-    /// the command line: `ENG-42: handed off (assigned to me, Todo → In
-    /// Progress)`.
+    /// the command line: `ENG-42: handed off to Claude Code under
+    /// ~/.claude-acme (assigned to me, Todo → In Progress)`.
     pub fn summary(&self) -> String {
+        let mut handed = format!("{}: handed off", self.identifier);
+        if let Some(agent) = &self.agent {
+            handed.push_str(&format!(" to {agent}"));
+        }
+        if let Some(profile) = &self.profile {
+            handed.push_str(&format!(" under {profile}"));
+        }
         let mut what = Vec::new();
         if self.assigned {
             what.push("assigned to me".to_string());
@@ -476,8 +495,8 @@ impl PickedUp {
             ));
         }
         match what.is_empty() {
-            true => format!("{}: handed off", self.identifier),
-            false => format!("{}: handed off ({})", self.identifier, what.join(", ")),
+            true => handed,
+            false => format!("{handed} ({})", what.join(", ")),
         }
     }
 }
@@ -495,6 +514,11 @@ impl PickedUp {
 ///
 /// What was done comes back as one value, the changes to send to Linear
 /// and the words that say what happened, so every caller reports it alike.
+/// The words name the agent linear-tui started and, when one is set, the
+/// profile folder it ran under, the home directory written as `~`, so a
+/// hand-off under the wrong account shows at once. With no agent chosen in
+/// the settings, the recipe chose it, so the words name none. A hand-off
+/// that changed nothing in Linear still names its agent.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -545,6 +569,7 @@ pub fn handed_off(
         to = state.name.clone();
         requests.push(issue::set_status(store, &launch.issue_id, state).into());
     }
+    let agent = launch.agent.as_ref();
     Ok(PickedUp {
         identifier: launch.identifier.clone(),
         requests,
@@ -552,6 +577,10 @@ pub fn handed_off(
         from,
         to,
         states_unknown,
+        agent: agent.map(|a| a.name.clone()),
+        profile: agent
+            .and_then(|a| a.profile.as_ref())
+            .map(|(_, folder)| folder.shown.clone()),
     })
 }
 
@@ -889,6 +918,14 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// A profile folder at `path`, shown as written.
+    fn folder(path: &str) -> ProfileFolder {
+        ProfileFolder {
+            path: PathBuf::from(path),
+            shown: path.into(),
+        }
+    }
+
     /// With no agent chosen, the launch names none, and the user's command
     /// is all there is.
     #[test]
@@ -906,6 +943,7 @@ mod tests {
         assert_eq!(
             started_by(&chosen),
             Some(AgentStart {
+                name: "Goose".into(),
                 command: words(&["goose", "run", "-s", "-t"]),
                 profile: None,
             })
@@ -923,6 +961,7 @@ mod tests {
         assert_eq!(
             started_by(&chosen),
             Some(AgentStart {
+                name: "mytool".into(),
                 command: words(&["mytool", "--chat"]),
                 profile: None,
             })
@@ -950,10 +989,11 @@ mod tests {
     /// of a custom agent is not looked at first.
     #[test]
     fn a_custom_agent_with_no_command_is_refused_before_its_profile() {
+        let p = folder("/p");
         let chosen = Chosen {
             harness: Some("custom"),
             command: None,
-            profile: Some(Path::new("/p")),
+            profile: Some(&p),
         };
         assert_eq!(hand_off_with(&chosen), Err(Refusal::NoHarnessCommand));
     }
@@ -969,6 +1009,7 @@ mod tests {
         assert_eq!(
             started_by(&chosen),
             Some(AgentStart {
+                name: "pi".into(),
                 command: words(&["pi"]),
                 profile: None,
             })
@@ -978,22 +1019,24 @@ mod tests {
     /// A profile folder goes in the variable the agent reads it from.
     #[test]
     fn a_profile_goes_in_the_agents_own_variable() {
+        let p = folder("/p");
         for (id, var) in [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")] {
             let chosen = Chosen {
                 harness: Some(id),
-                profile: Some(Path::new("/p")),
+                profile: Some(&p),
                 ..Chosen::default()
             };
             let start = started_by(&chosen).unwrap();
-            assert_eq!(start.profile, Some((var, PathBuf::from("/p"))), "{id}");
+            assert_eq!(start.profile, Some((var, p.clone())), "{id}");
         }
     }
 
     /// A profile folder says nothing without an agent to read it.
     #[test]
     fn a_profile_without_an_agent_is_refused() {
+        let p = folder("/p");
         let chosen = Chosen {
-            profile: Some(Path::new("/p")),
+            profile: Some(&p),
             ..Chosen::default()
         };
         assert_eq!(hand_off_with(&chosen), Err(Refusal::ProfileNeedsHarness));
@@ -1002,9 +1045,10 @@ mod tests {
     /// An agent with no profile variable cannot be given a profile folder.
     #[test]
     fn a_profile_for_an_agent_with_no_variable_is_refused() {
+        let p = folder("/p");
         let droid = Chosen {
             harness: Some("droid"),
-            profile: Some(Path::new("/p")),
+            profile: Some(&p),
             ..Chosen::default()
         };
         assert_eq!(
@@ -1014,7 +1058,7 @@ mod tests {
         let custom = Chosen {
             harness: Some("custom"),
             command: Some("mytool"),
-            profile: Some(Path::new("/p")),
+            profile: Some(&p),
         };
         assert_eq!(
             hand_off_with(&custom),
@@ -1344,6 +1388,114 @@ mod tests {
             i.state.as_mut().unwrap().state_type = Some(StateType::Started)
         });
         assert!(!picked_up(&mut store, &mut Notes::default()).states_unknown);
+    }
+
+    /// What `handed_off` did, after handing ENG-42 off with `chosen`.
+    fn picked_up_with(chosen: &Chosen) -> PickedUp {
+        let mut store = store_with_eng_42();
+        let launch = match hand_off_with(chosen) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("expected a launch, got {other:?}"),
+        };
+        handed_off(&mut store, &mut Notes::default(), &launch).unwrap()
+    }
+
+    /// An agent in the table is named as the table names it.
+    #[test]
+    fn a_chosen_agent_is_named_as_the_table_names_it() {
+        let chosen = Chosen {
+            harness: Some("claude"),
+            ..Chosen::default()
+        };
+        assert_eq!(started_by(&chosen).unwrap().name, "Claude Code");
+    }
+
+    /// A custom agent is named by the first word of its command, as written.
+    #[test]
+    fn a_custom_agent_is_named_by_its_first_word() {
+        let chosen = Chosen {
+            harness: Some("custom"),
+            command: Some("  /opt/bin/mytool-chat --title x"),
+            ..Chosen::default()
+        };
+        assert_eq!(started_by(&chosen).unwrap().name, "/opt/bin/mytool-chat");
+    }
+
+    /// The words name the agent linear-tui started and the profile folder it
+    /// ran under, as the user reads it.
+    #[test]
+    fn the_words_name_the_agent_and_its_profile_folder() {
+        let p = ProfileFolder {
+            path: PathBuf::from("/home/me/.claude-acme"),
+            shown: "~/.claude-acme".into(),
+        };
+        let done = picked_up_with(&Chosen {
+            harness: Some("claude"),
+            profile: Some(&p),
+            ..Chosen::default()
+        });
+        assert_eq!(done.agent.as_deref(), Some("Claude Code"));
+        assert_eq!(done.profile.as_deref(), Some("~/.claude-acme"));
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+             Todo → In Progress)"
+        );
+    }
+
+    /// With no profile folder set, the words name the agent alone.
+    #[test]
+    fn without_a_profile_folder_the_words_name_the_agent_alone() {
+        let done = picked_up_with(&Chosen {
+            harness: Some("custom"),
+            command: Some("mytool --chat"),
+            ..Chosen::default()
+        });
+        assert_eq!(done.profile, None);
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off to mytool (assigned to me, Todo → In Progress)"
+        );
+    }
+
+    /// With no agent chosen in the settings, the recipe chose it, so the
+    /// words name none.
+    #[test]
+    fn with_no_agent_chosen_the_words_name_none() {
+        let done = picked_up_with(&Chosen::default());
+        assert_eq!(
+            done.summary(),
+            "ENG-42: handed off (assigned to me, Todo → In Progress)"
+        );
+        assert_eq!((done.agent, done.profile), (None, None));
+    }
+
+    /// A hand-off that changed nothing in Linear still names its agent.
+    #[test]
+    fn a_hand_off_that_changed_nothing_still_names_its_agent() {
+        let mut store = store_with_eng_42();
+        let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
+        store.patch_issue(&eng_42(), |i| {
+            i.assignee = Some(them.clone());
+            i.state.as_mut().unwrap().state_type = Some(StateType::Started);
+        });
+        let chosen = Chosen {
+            harness: Some("codex"),
+            ..Chosen::default()
+        };
+        let launch = match hand_off(
+            &store,
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            Some("run"),
+            &chosen,
+        ) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("expected a launch, got {other:?}"),
+        };
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.summary(), "ENG-42: handed off to Codex");
     }
 
     /// Only the notes that went into the prompt are cleared; notes about

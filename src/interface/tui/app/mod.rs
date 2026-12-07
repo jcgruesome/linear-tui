@@ -242,7 +242,7 @@ pub struct App {
     /// The words of the custom agent, if set.
     pub harness_command: Option<String>,
     /// The folder the agent reads its profile from, if one is set.
-    pub harness_profile: Option<std::path::PathBuf>,
+    pub harness_profile: Option<crate::core::entity::ProfileFolder>,
     /// The command that lists the agents at work, outside herdr.
     pub agents_command: Option<String>,
     /// The command that brings an agent beside linear-tui or sends it back,
@@ -302,7 +302,7 @@ struct Applied {
     handoff: Option<String>,
     harness: Option<String>,
     harness_command: Option<String>,
-    harness_profile: Option<std::path::PathBuf>,
+    harness_profile: Option<crate::core::entity::ProfileFolder>,
     agents_command: Option<String>,
     show: Option<String>,
     leave_key: PaneKey,

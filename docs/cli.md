@@ -206,16 +206,35 @@ not fit (a number out of range, a choice not among its choices), is an error
 and changes nothing. A switch takes `on`, `off`, `true`, or `false`. A key takes
 Ctrl or Alt and a key, or a function key (`ctrl+]`, `alt+x`, `f12`), kept in
 lower case, and the refusal says what a key looks like ([configuration.md](configuration.md#agent)). A change
-is refused if `config.toml` was edited since the command read it.
+is refused if `config.toml` was edited since the command read it. Two
+programs changing `config.toml` at once take turns, through a lock on
+`config.toml.lock` beside it; a change that cannot take its turn within two
+seconds fails, says so, and writes nothing. Only the
+key's own line changes, and no comment is lost: `unset` removes the line, and a
+comment beside the value stays where the line was, as a line of its own.
 
 A directory, in `--directory <path>` or in a `workspaces."<path>".*` key, is
-filed the way the Settings screen files it, so one directory never gets two
-entries. `~` is the home directory and a relative path (`.`) is taken from the
-current directory; then the key is the spelling `config.toml` already has for
-that directory, else the path from `~` when it is under the home directory,
-else the absolute path. `set` and `unset` print the key they used:
-`linear-tui config set 'workspaces.".".team' WEB` run in `~/dev/storefront`
-prints `workspaces."~/dev/storefront".team = WEB`.
+resolved first: `~` is the home directory and a relative path (`.`) is taken
+from the current directory, and a path that exists is followed to the real
+folder, so one directory never gets two entries.
+
+- `list --directory`, `get`, and a change to `.` use the entry that applies to
+  that directory, as the Settings screen does: its own, else the nearest folder
+  above it up to its repository's root
+  ([configuration.md](configuration.md#workspacespath)). With none, a change
+  to `.` makes an entry for the repository's root.
+- `set` and `unset` of any other path change exactly that folder's entry,
+  never the entry of a folder above it. `set` makes the entry when there is
+  none; `unset` of a folder with no entry of its own changes nothing.
+
+The key is spelled as `config.toml` already spells that entry, else from `~`
+when it is under the home directory, else as an absolute path. `set` and
+`unset` print the key they used. With an entry for the repository
+`~/dev/storefront`, `linear-tui config set 'workspaces.".".team' WEB` run in
+`~/dev/storefront/web` prints
+`workspaces."~/dev/storefront".team = WEB`, and
+`linear-tui config set 'workspaces."~/dev/storefront/web".team' DOCS` prints
+`workspaces."~/dev/storefront/web".team = DOCS`.
 
 ## `linear-tui context [--json] [--workspace <path>]`
 
@@ -452,9 +471,16 @@ that goes into the agent's first message, as a note written in the TUI would;
 rules are judged against the issue as read just before the command runs, and
 the command line always holds that issue, so they apply every time. Prints
 `ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
-changed, or `ENG-42: handed off` when nothing did; `--json` prints
-`{ "issue": "ENG-42", "assigned": true, "from": "Todo", "to": "In Progress" }`,
-where `from` and `to` are the same name when the state was kept.
+changed, or `ENG-42: handed off` when nothing did. When the settings choose
+the agent, the line names it and, when one is set, the profile folder it ran
+under, the home directory written as `~`: `ENG-42: handed off to Claude Code
+under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
+is named as its makers write it, a custom one by the first word of
+`harness_command`. With no agent chosen the recipe decides, and none is
+named. `--json` prints `{ "issue": "ENG-42", "assigned": true, "from":
+"Todo", "to": "In Progress", "agent": "Claude Code", "profile":
+"~/.claude-acme" }`, where `from` and `to` are the same name when the state
+was kept, and `agent` and `profile` are `null` when not set.
 
 It fails, with nothing changed in Linear, when no command is set (the message
 names the setting), when an agent already works on the issue (one herdr
