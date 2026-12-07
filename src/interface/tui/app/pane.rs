@@ -86,8 +86,14 @@ pub struct PaneView {
     pub phase: PanePhase,
     /// Who has the keys.
     pub keys: Side,
-    /// The size last asked of the host.
+    /// The agent's size as last known: the size last asked of the host, or
+    /// the one it reported since, which another attacher (a second
+    /// linear-tui on the same agent) may have given it.
     pub size: (u16, u16),
+    /// The inner size the pane was last fitted to: drawn at that size, with
+    /// the agent asked for it when it had another. `None` until the first
+    /// fit after the attach.
+    pub fitted: Option<(u16, u16)>,
 }
 
 impl PaneView {
@@ -146,6 +152,7 @@ impl App {
             phase: PanePhase::Opening,
             keys: Side::Board,
             size,
+            fitted: None,
         });
         self.hand_the_pane_the_keys();
     }
@@ -182,7 +189,9 @@ impl App {
             PaneEvent::Opened { cols, rows } => {
                 pane.phase = PanePhase::Open;
                 pane.size = (cols, rows);
+                pane.fitted = None;
             }
+            PaneEvent::Resized { cols, rows } => pane.size = (cols, rows),
             PaneEvent::Screen(screen) => pane.screen = screen,
             PaneEvent::Title(title) => pane.title = title,
             PaneEvent::Status(status) => pane.status = status,
@@ -190,6 +199,8 @@ impl App {
                 pane.phase = PanePhase::Exited;
                 let had_keys = pane.take_keys();
                 self.guard_keys(had_keys, now);
+                // Its row marks it done as soon as the hosts answer.
+                self.outbox.agents_changed = true;
             }
             PaneEvent::Lost(reason) => match pane.phase {
                 PanePhase::Open => {
@@ -224,37 +235,59 @@ impl App {
 
     /// Run after every frame; whether it changed anything, so the frame is
     /// drawn again. A live pane that the frame drew over the whole
-    /// board takes the keys, as the board cannot be seen. An open pane whose
-    /// inner size is not the size last asked for asks for a resize; one still
+    /// board takes the keys, as the board cannot be seen. An open pane drawn
+    /// at a new inner size (its first frame after the attach, or a changed
+    /// layout) asks for it when the agent has another size; one still
     /// opening asks nothing, and a frame too small to draw the pane asks
     /// nothing, so the agent keeps its size.
+    ///
+    /// A size another attacher gives the agent is not fought here: two
+    /// linear-tui on one agent would take turns resizing it for ever. The
+    /// pane takes the size back when the person acts on it: a key or a
+    /// paste sent to it, or the pane taking the keys.
     pub fn fit_pane(&mut self) -> bool {
         let covers = self.pane_covers_board();
         let drawn = self.frame.pane_inner;
         let Some(pane) = self.pane.as_ref() else {
             return false;
         };
+        let take_keys = covers && pane.is_live() && pane.keys == Side::Board;
         let mut changed = false;
-        if covers && pane.is_live() && pane.keys == Side::Board {
+        // The new size first, so the keys taken after it ask for no other.
+        let size = (drawn.width, drawn.height);
+        if let Some(pane) = self.pane.as_mut()
+            && pane.phase == PanePhase::Open
+            && !drawn.is_empty()
+            && pane.fitted != Some(size)
+        {
+            pane.fitted = Some(size);
+            changed = self.reclaim_size();
+        }
+        if take_keys {
             self.hand_the_pane_the_keys();
             changed = true;
         }
-        let Some(pane) = self.pane.as_mut() else {
-            return changed;
-        };
-        if pane.phase != PanePhase::Open || drawn.is_empty() {
-            return changed;
-        }
-        let size = (drawn.width, drawn.height);
-        if size != pane.size {
-            pane.size = size;
-            self.outbox.pane.push(PaneCommand::Resize {
-                cols: size.0,
-                rows: size.1,
-            });
-            changed = true;
-        }
         changed
+    }
+
+    /// Ask the agent for the size the pane was last fitted to, when it has
+    /// another; whether it asked. Only an open pane asks.
+    fn reclaim_size(&mut self) -> bool {
+        let Some(pane) = self.pane.as_mut() else {
+            return false;
+        };
+        let Some(size) = pane.fitted.filter(|_| pane.phase == PanePhase::Open) else {
+            return false;
+        };
+        if size == pane.size {
+            return false;
+        }
+        pane.size = size;
+        self.outbox.pane.push(PaneCommand::Resize {
+            cols: size.0,
+            rows: size.1,
+        });
+        true
     }
 
     /// The size to attach at, from the last frame's content area; `None` when
@@ -363,6 +396,7 @@ impl App {
             .as_ref()
             .is_some_and(|pane| pane.phase == PanePhase::Open)
         {
+            self.reclaim_size();
             self.outbox.pane.push(PaneCommand::Key(pressed));
         }
     }
@@ -392,8 +426,11 @@ impl App {
     ///   nothing, as the board never runs a paste as bindings.
     ///
     /// Everywhere a tab and every other control character are dropped, so
-    /// a paste never moves the focus between the fields of a form.
+    /// a paste never moves the focus between the fields of a form. A chord
+    /// begun on the board (`g`) ends with any paste, wherever it goes: the
+    /// key typed after it starts afresh.
     pub fn paste(&mut self, text: String) {
+        self.end_chord();
         let guarded = self.pane_guard.is_some_and(|until| Instant::now() < until);
         if guarded {
             return;
@@ -404,6 +441,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|pane| pane.phase == PanePhase::Open)
             {
+                self.reclaim_size();
                 self.outbox.pane.push(PaneCommand::Paste(text));
             }
             return;
@@ -513,6 +551,7 @@ impl App {
         if let Some(pane) = self.pane.as_mut() {
             pane.keys = Side::Pane;
             self.end_chord();
+            self.reclaim_size();
         }
     }
 
@@ -937,6 +976,17 @@ mod tests {
         assert_eq!(pane(&app).screen, screen("a"));
     }
 
+    /// When the agent exits, the hosts are asked again, so its row marks it
+    /// done without waiting for the next look.
+    #[test]
+    fn when_the_agent_exits_its_row_follows() {
+        let mut app = app();
+        opened(&mut app);
+        app.outbox.agents_changed = false;
+        app.pane_event(PaneEvent::Exited, Instant::now());
+        assert!(app.outbox.agents_changed);
+    }
+
     /// Keys typed for the agent just after it exits are swallowed, not run
     /// as bindings; once the guard has passed they are bindings again.
     #[test]
@@ -1087,6 +1137,74 @@ mod tests {
         assert_eq!(pane(&app).size, (86, 38));
     }
 
+    /// Another attacher (a second linear-tui on the same agent) that gives
+    /// the agent its size is learned, and not fought: no resize is asked
+    /// for back, so two linear-tui never take turns resizing the agent.
+    #[test]
+    fn a_size_another_attacher_gives_the_agent_is_learned_not_fought() {
+        let mut app = app();
+        opened(&mut app);
+        assert!(!app.fit_pane());
+        app.pane_event(PaneEvent::Resized { cols: 80, rows: 24 }, Instant::now());
+        assert_eq!(pane(&app).size, (80, 24));
+        assert!(!app.fit_pane());
+        assert!(sent(&app).is_empty());
+    }
+
+    /// Once another attacher has resized the agent, a key typed in this
+    /// pane takes the size back first, so the agent draws for this pane.
+    #[test]
+    fn a_key_takes_the_size_back_from_another_attacher() {
+        let mut app = app();
+        opened(&mut app);
+        app.fit_pane();
+        app.pane_event(PaneEvent::Resized { cols: 80, rows: 24 }, Instant::now());
+        press(&mut app, plain('x'));
+        assert_eq!(
+            sent(&app),
+            [
+                PaneCommand::Resize { cols: 86, rows: 38 },
+                PaneCommand::Key(key_of(plain('x')))
+            ]
+        );
+        assert_eq!(pane(&app).size, (86, 38));
+    }
+
+    /// A paste, or the pane taking the keys, takes the size back too.
+    #[test]
+    fn a_paste_or_taking_the_keys_takes_the_size_back() {
+        let mut app = app();
+        opened(&mut app);
+        app.fit_pane();
+        app.pane_event(PaneEvent::Resized { cols: 80, rows: 24 }, Instant::now());
+        app.paste("p".into());
+        assert_eq!(
+            sent(&app),
+            [
+                PaneCommand::Resize { cols: 86, rows: 38 },
+                PaneCommand::Paste("p".into())
+            ]
+        );
+        app.outbox.pane.clear();
+        press(&mut app, leave());
+        app.pane_event(PaneEvent::Resized { cols: 80, rows: 24 }, Instant::now());
+        press(&mut app, leave());
+        assert_eq!(sent(&app), [PaneCommand::Resize { cols: 86, rows: 38 }]);
+    }
+
+    /// The pane's own layout changing after another attacher resized the
+    /// agent asks for the new size.
+    #[test]
+    fn a_layout_change_after_another_attacher_asks_for_the_new_size() {
+        let mut app = app();
+        opened(&mut app);
+        app.fit_pane();
+        app.pane_event(PaneEvent::Resized { cols: 80, rows: 24 }, Instant::now());
+        app.frame.pane_inner = Rect::new(114, 1, 70, 30);
+        assert!(app.fit_pane());
+        assert_eq!(sent(&app), [PaneCommand::Resize { cols: 70, rows: 30 }]);
+    }
+
     /// A frame too small to draw the pane leaves the agent at its size.
     #[test]
     fn a_frame_too_small_to_draw_sends_no_resize() {
@@ -1216,6 +1334,19 @@ mod tests {
             app.view.status_message.as_deref(),
             Some("ENG-42's agent is gone: g w closes its pane")
         );
+    }
+
+    /// A paste ends a chord begun on the board: the key typed after it
+    /// starts afresh, so `g`, a paste, then `w` opens no pane.
+    #[test]
+    fn a_paste_ends_a_pending_chord() {
+        let mut app = app();
+        press(&mut app, plain('g'));
+        assert!(app.view.pending_chord.is_some());
+        app.paste("x".into());
+        assert_eq!(app.view.pending_chord, None);
+        press(&mut app, plain('w'));
+        assert!(app.outbox.requests.is_empty());
     }
 
     /// A paste while the pane has the keys goes to the agent whole, as one

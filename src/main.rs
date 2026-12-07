@@ -394,37 +394,105 @@ impl Switcher {
     }
 }
 
+/// A mode linear-tui turns on in the terminal it runs in. `TerminalGuard`
+/// turns them on in this order, and off in the reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalMode {
+    Raw,
+    AlternateScreen,
+    MouseCapture,
+    /// A paste comes as one event, not as key presses: an agent's pane takes
+    /// it as one paste, and the board never runs it as bindings.
+    BracketedPaste,
+    /// The kitty keyboard protocol. Linear binds actions to Ctrl+punctuation
+    /// (copy ID, copy branch name) and to Ctrl+M, none of which a legacy
+    /// terminal can distinguish; terminals without it fall back to the
+    /// plain-key aliases in `keys.rs`.
+    EnhancedKeys,
+}
+
+/// The terminal's modes, as `TerminalGuard` sets them.
+trait Modes {
+    fn turn_on(&self, mode: TerminalMode) -> io::Result<()>;
+    /// Never fails: on the way out each mode is turned off whatever became
+    /// of the one before.
+    fn turn_off(&self, mode: TerminalMode);
+    fn supports_enhanced_keys(&self) -> bool;
+}
+
+/// The terminal linear-tui runs in, through crossterm.
+struct Crossterm;
+
+impl Modes for Crossterm {
+    fn turn_on(&self, mode: TerminalMode) -> io::Result<()> {
+        let mut out = io::stdout();
+        match mode {
+            TerminalMode::Raw => enable_raw_mode(),
+            TerminalMode::AlternateScreen => execute!(out, EnterAlternateScreen),
+            TerminalMode::MouseCapture => execute!(out, EnableMouseCapture),
+            TerminalMode::BracketedPaste => execute!(out, EnableBracketedPaste),
+            TerminalMode::EnhancedKeys => execute!(
+                out,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            ),
+        }
+    }
+
+    fn turn_off(&self, mode: TerminalMode) {
+        let mut out = io::stdout();
+        // On the way out there is nobody to tell: the next mode is tried.
+        let _ = match mode {
+            TerminalMode::Raw => disable_raw_mode(),
+            TerminalMode::AlternateScreen => execute!(out, LeaveAlternateScreen),
+            TerminalMode::MouseCapture => execute!(out, DisableMouseCapture),
+            TerminalMode::BracketedPaste => execute!(out, DisableBracketedPaste),
+            TerminalMode::EnhancedKeys => execute!(out, PopKeyboardEnhancementFlags),
+        };
+    }
+
+    fn supports_enhanced_keys(&self) -> bool {
+        supports_keyboard_enhancement().unwrap_or(false)
+    }
+}
+
 /// RAII guard so the terminal is restored even if the loop returns an error.
-struct TerminalGuard {
-    /// Whether the kitty keyboard protocol was successfully enabled.
-    enhanced_keys: bool,
+struct TerminalGuard<M: Modes = Crossterm> {
+    modes: M,
+    /// The modes this terminal takes, in the order they are turned on: the
+    /// kitty keyboard protocol only where the terminal has it.
+    taken: Vec<TerminalMode>,
+    /// Those on now, in the order they were turned on: all of `taken` but
+    /// after a suspend, or a resume that failed partway. Only these are
+    /// ever turned off.
+    on: std::cell::RefCell<Vec<TerminalMode>>,
 }
 
 impl TerminalGuard {
     fn enter() -> Result<Self> {
-        enable_raw_mode()?;
-        // A paste comes as one event, not as key presses: an agent's pane
-        // takes it as one paste, and the board never runs it as bindings.
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste
-        )?;
+        Ok(Self::enter_with(Crossterm)?)
+    }
+}
 
-        // Linear binds actions to Ctrl+punctuation (copy ID, copy branch name)
-        // and to Ctrl+M, none of which a legacy terminal can distinguish. The
-        // kitty keyboard protocol reports them as distinct events; terminals
-        // without it fall back to the plain-key aliases in `keys.rs`.
-        let enhanced_keys = supports_keyboard_enhancement().unwrap_or(false);
-        if enhanced_keys {
-            execute!(
-                io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            )?;
+impl<M: Modes> TerminalGuard<M> {
+    /// Turn on every mode, in order. One that fails turns off, in the
+    /// reverse order, those already on, so a failed enter leaves the
+    /// terminal as it found it (bracketed paste, raw mode and the rest).
+    fn enter_with(modes: M) -> io::Result<Self> {
+        let mut taken = Vec::new();
+        for mode in [
+            TerminalMode::Raw,
+            TerminalMode::AlternateScreen,
+            TerminalMode::MouseCapture,
+            TerminalMode::BracketedPaste,
+        ] {
+            turn_on(&modes, &mut taken, mode)?;
         }
-
-        Ok(Self { enhanced_keys })
+        // Asked once raw mode is on, as the query's answer must not echo.
+        if modes.supports_enhanced_keys() {
+            turn_on(&modes, &mut taken, TerminalMode::EnhancedKeys)?;
+        }
+        let on = std::cell::RefCell::new(taken.clone());
+        Ok(Self { modes, taken, on })
     }
 
     /// Hand the terminal back as it was, for a program of the user's, or
@@ -432,38 +500,36 @@ impl TerminalGuard {
     /// panic). Bracketed paste is turned off with the mouse: a terminal left
     /// in it wraps everything pasted into the shell in its markers.
     fn suspend(&self) {
-        if self.enhanced_keys {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        for mode in self.on.take().iter().rev() {
+            self.modes.turn_off(*mode);
         }
-        let _ = execute!(
-            io::stdout(),
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        );
-        let _ = disable_raw_mode();
     }
 
-    /// Take the terminal again after [`Self::suspend`].
+    /// Take the terminal again after [`Self::suspend`]. A failure here
+    /// leaves on what was turned on again, which the drop turns off.
     fn resume(&self) -> Result<()> {
-        enable_raw_mode()?;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste
-        )?;
-        if self.enhanced_keys {
-            execute!(
-                io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            )?;
+        for mode in &self.taken {
+            self.modes.turn_on(*mode)?;
+            self.on.borrow_mut().push(*mode);
         }
         Ok(())
     }
 }
 
-impl Drop for TerminalGuard {
+/// Turn `mode` on and note it, or turn off what `on` holds, newest first,
+/// and give the error.
+fn turn_on(modes: &impl Modes, on: &mut Vec<TerminalMode>, mode: TerminalMode) -> io::Result<()> {
+    if let Err(error) = modes.turn_on(mode) {
+        for done in on.iter().rev() {
+            modes.turn_off(*done);
+        }
+        return Err(error);
+    }
+    on.push(mode);
+    Ok(())
+}
+
+impl<M: Modes> Drop for TerminalGuard<M> {
     fn drop(&mut self) {
         self.suspend();
     }
@@ -546,6 +612,24 @@ fn draw_whole_frames(
 /// The TUI in this terminal, until the user quits.
 async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Result<()> {
     let guard = TerminalGuard::enter()?;
+    // Asked once, in raw mode and before anything reads the terminal's input:
+    // an agent's pane answers the agent's colour queries with them. Only from
+    // a terminal on stdin, which is where crossterm reads keys from too.
+    // An answer the wait did not see may come later, read as key presses:
+    // dropped for a few seconds (`LateAnswer`).
+    let mut late = event::LateAnswer::default();
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    if io::IsTerminal::is_terminal(&io::stdin()) {
+        let colours = infra::terminal::ask_outer_colours(
+            io::stdin(),
+            &mut io::stdout(),
+            Duration::from_secs(1),
+        );
+        if colours.fg.is_none() || colours.bg.is_none() {
+            late.arm(Instant::now() + event::LATE_ANSWER_WINDOW);
+        }
+        runtime.set_outer_colours(colours);
+    }
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.hide_cursor()?;
 
@@ -578,7 +662,7 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
             handing_off = now_handing_off;
             tell_terminal(&signals, progress)?;
 
-            moved |= event::poll_and_handle(&mut runtime.app)?;
+            moved |= event::poll_and_handle(&mut runtime.app, &mut late)?;
             moved |= runtime.serve_control();
             if let Some(job) = runtime.app.outbox.editor.take() {
                 edit_in_editor(runtime, &guard, &mut terminal, job)?;
@@ -675,6 +759,123 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal that records what was turned on and off, and fails to
+    /// turn on `fails` when it is asked to.
+    struct Recorded {
+        fails: std::cell::Cell<Option<TerminalMode>>,
+        enhanced: bool,
+        log: std::cell::RefCell<Vec<(bool, TerminalMode)>>,
+    }
+
+    impl Recorded {
+        fn new(fails: Option<TerminalMode>, enhanced: bool) -> Self {
+            Self {
+                fails: std::cell::Cell::new(fails),
+                enhanced,
+                log: std::cell::RefCell::default(),
+            }
+        }
+
+        fn log(&self) -> Vec<(bool, TerminalMode)> {
+            self.log.borrow().clone()
+        }
+    }
+
+    impl Modes for &Recorded {
+        fn turn_on(&self, mode: TerminalMode) -> io::Result<()> {
+            if self.fails.get() == Some(mode) {
+                return Err(io::Error::other("refused"));
+            }
+            self.log.borrow_mut().push((true, mode));
+            Ok(())
+        }
+
+        fn turn_off(&self, mode: TerminalMode) {
+            self.log.borrow_mut().push((false, mode));
+        }
+
+        fn supports_enhanced_keys(&self) -> bool {
+            self.enhanced
+        }
+    }
+
+    /// A terminal that turns on every mode is handed back with all of them
+    /// off, in the reverse order.
+    #[test]
+    fn the_terminal_is_handed_back_with_every_mode_off_in_reverse() {
+        let terminal = Recorded::new(None, true);
+        drop(TerminalGuard::enter_with(&terminal).unwrap());
+        let on = [
+            TerminalMode::Raw,
+            TerminalMode::AlternateScreen,
+            TerminalMode::MouseCapture,
+            TerminalMode::BracketedPaste,
+            TerminalMode::EnhancedKeys,
+        ];
+        let expected: Vec<(bool, TerminalMode)> = on
+            .iter()
+            .map(|mode| (true, *mode))
+            .chain(on.iter().rev().map(|mode| (false, *mode)))
+            .collect();
+        assert_eq!(terminal.log(), expected);
+    }
+
+    /// A resume that fails partway leaves only what it turned on again to
+    /// be turned off: no mode it did not get back to is turned off twice,
+    /// so no unmatched pop of the keyboard flags reaches the terminal.
+    #[test]
+    fn a_resume_that_fails_partway_turns_off_only_what_it_turned_on() {
+        let terminal = Recorded::new(None, true);
+        let guard = TerminalGuard::enter_with(&terminal).unwrap();
+        guard.suspend();
+        let before = terminal.log().len();
+        terminal.fails.set(Some(TerminalMode::MouseCapture));
+        assert!(guard.resume().is_err());
+        drop(guard);
+        assert_eq!(
+            terminal.log()[before..],
+            [
+                (true, TerminalMode::Raw),
+                (true, TerminalMode::AlternateScreen),
+                (false, TerminalMode::AlternateScreen),
+                (false, TerminalMode::Raw),
+            ]
+        );
+    }
+
+    /// An enter that fails partway turns off what it had turned on, in the
+    /// reverse order, and nothing it had not.
+    #[test]
+    fn an_enter_that_fails_partway_undoes_what_it_turned_on() {
+        let terminal = Recorded::new(Some(TerminalMode::BracketedPaste), true);
+        assert!(TerminalGuard::enter_with(&terminal).is_err());
+        assert_eq!(
+            terminal.log(),
+            [
+                (true, TerminalMode::Raw),
+                (true, TerminalMode::AlternateScreen),
+                (true, TerminalMode::MouseCapture),
+                (false, TerminalMode::MouseCapture),
+                (false, TerminalMode::AlternateScreen),
+                (false, TerminalMode::Raw),
+            ]
+        );
+    }
+
+    /// A terminal without the kitty keyboard protocol is never asked for it,
+    /// on the way in or out.
+    #[test]
+    fn enhanced_keys_are_left_alone_where_the_terminal_lacks_them() {
+        let terminal = Recorded::new(None, false);
+        drop(TerminalGuard::enter_with(&terminal).unwrap());
+        assert!(
+            !terminal
+                .log()
+                .iter()
+                .any(|(_, mode)| *mode == TerminalMode::EnhancedKeys)
+        );
+    }
 
     /// A config file path inside a fresh temporary directory, holding `text`.
     fn config_file(name: &str, text: &str) -> PathBuf {

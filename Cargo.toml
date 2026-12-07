@@ -88,8 +88,13 @@ ghostty-vt = { version = "=0.9.0", default-features = false, optional = true }
 portable-pty = { version = "0.9", optional = true }
 # Process groups and signals: to stop a command along with what it started,
 # and for the agent host, where portable-pty does not expose them.
-rustix = { version = "1", features = ["process"] }
+# `event`: polling the terminal for its answer to a colour query.
+rustix = { version = "1", features = ["process", "event"] }
 
 [dev-dependencies]
 wiremock = "0.6.5"
 proptest = "1"
+
+# A pseudo-terminal pair, to test asking a terminal for its colours.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios", "fs"] }

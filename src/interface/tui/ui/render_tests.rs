@@ -248,6 +248,7 @@ fn with_pane(app: &mut App, text: &str) {
         phase: PanePhase::Open,
         keys: Side::Board,
         size: (cols, rows),
+        fitted: None,
     });
 }
 

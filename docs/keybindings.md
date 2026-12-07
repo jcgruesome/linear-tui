@@ -155,9 +155,34 @@ every key goes to the agent.
   the leave key closes the pane, `Ctrl+C` still quits, and any other key
   only shows a status; an error, the help or a picker open over it takes the
   keys first. Beside the board, `g` `w` on its issue closes it.
+- An agent linear-tui hosts marks its issue's row with its state, as herdr's
+  agents do, and once it has exited with `✓` for as long as its host keeps its
+  last screen (10 minutes). An exited agent does not count as working on the
+  issue: it can be handed off again.
 - `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.
+- The agent draws for the size of the last pane that asked. With a second
+  linear-tui showing the same agent at another size, the agent takes that
+  size and this pane shows its screen at it, cut or with room to spare, until
+  you act on this pane: a key or a paste sent to it, or the pane taking the
+  keys, gives the agent this pane's size again first, and so does this pane
+  changing size (the terminal resized, or the board beside it shown or
+  hidden). A size the other linear-tui gives is never answered with a resize,
+  so the two never take turns.
+- An agent that asks for the terminal's colours (OSC 10 and 11, as agents do to
+  tell a light theme from a dark one) hears your terminal's foreground and
+  background, which linear-tui asks your terminal for once at launch (keys
+  typed in the moment it waits for the answer, at most a second, are lost).
+  It does not ask again, so a theme you switch to while linear-tui runs is
+  heard by agents only after you restart linear-tui. A
+  terminal that does not answer within a second leaves the agent hearing light
+  text on a dark ground. Its answer may still come later (over a slow link,
+  or through a multiplexer): for 5 seconds after launch linear-tui then drops
+  such an answer rather than read it as key presses, and holds an `Alt+]` you
+  type until the next key shows it is not one. Palette queries (OSC 4) are answered with the
+  emulator's standard palette, not yours: linear-tui does not pass the palette
+  to the agent's host.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
   sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
   also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a
@@ -220,7 +245,9 @@ field, line breaks inside the text become one space; in a multi-line field they
 stay line breaks. Tabs and other control characters are dropped. In the
 palette or a picker, a paste goes into the filter and never picks. With an
 error or the help in front, a paste does nothing, and they stay open. While an
-agent's pane has the keys, a paste goes to the agent instead.
+agent's pane has the keys, a paste goes to the agent instead. A paste also
+ends a key sequence begun before it (such as `g`), so the key typed next starts
+afresh.
 
 ## Differences from Linear
 

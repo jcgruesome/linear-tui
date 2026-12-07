@@ -26,11 +26,15 @@ use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
 use crate::infra::agent_host::HostWatch;
 #[cfg(all(unix, feature = "agent-terminal"))]
 use crate::infra::agent_host::pane::Pane;
+#[cfg(all(unix, feature = "agent-terminal"))]
+use crate::infra::agent_host::protocol::Rgb;
 use crate::infra::agents::CommandWatch;
 use crate::infra::disk::snapshot::{Recorder, timestamp_now};
 use crate::infra::dispatch;
 use crate::infra::herdr::AgentWatch;
 use crate::infra::linear::client::LinearClient;
+#[cfg(all(unix, feature = "agent-terminal"))]
+use crate::infra::terminal::OuterColours;
 use crate::interface::control::{Asked, Command, Reply};
 use crate::interface::control::{notation, screen};
 use crate::interface::tui::app::{App, Hands, KEYBOARD_ONLY, Redaction, Side};
@@ -70,6 +74,11 @@ pub struct Runtime {
     /// Where the hosts are, for a pane to attach to; set by `watch_hosts`.
     #[cfg(all(unix, feature = "agent-terminal"))]
     state_dir: Option<PathBuf>,
+    /// The terminal linear-tui runs in's default colours, for a pane to
+    /// attach with, so the agent's colour queries are answered with them.
+    /// None known until `set_outer_colours`: headless there are none.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    outer_colours: OuterColours,
     last_tick: Instant,
     /// Whether the next [`Runtime::draw`] has anything new to show.
     dirty: bool,
@@ -120,6 +129,8 @@ impl Runtime {
             pane: None,
             #[cfg(all(unix, feature = "agent-terminal"))]
             state_dir: None,
+            #[cfg(all(unix, feature = "agent-terminal"))]
+            outer_colours: OuterColours::default(),
             last_tick: Instant::now(),
             dirty: true,
             pane_dirty: false,
@@ -164,6 +175,12 @@ impl Runtime {
     pub fn watch_hosts(&mut self, state_dir: PathBuf) {
         self.hosts = Some(HostWatch::start(state_dir.clone()));
         self.state_dir = Some(state_dir);
+    }
+
+    /// The terminal linear-tui runs in's default colours, as it answered.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    pub fn set_outer_colours(&mut self, colours: OuterColours) {
+        self.outer_colours = colours;
     }
 
     /// Take commands from agents.
@@ -572,7 +589,16 @@ impl Runtime {
             .state_dir
             .as_deref()
             .expect("a pane is asked for only for a listed host, and hosts are listed only once `watch_hosts` has set the state directory");
-        self.pane = Some(Pane::open(state_dir, &identifier, cols, rows, None, None));
+        let rgb = |colour: Option<(u8, u8, u8)>| colour.map(|(r, g, b)| Rgb(r, g, b));
+        let OuterColours { fg, bg } = self.outer_colours;
+        self.pane = Some(Pane::open(
+            state_dir,
+            &identifier,
+            cols,
+            rows,
+            rgb(fg),
+            rgb(bg),
+        ));
         self.app.pane_opening(identifier, (cols, rows));
         if let Some(watch) = &self.hosts {
             watch.ask();
@@ -2339,6 +2365,36 @@ mod tests {
                 text.contains("38 86")
             })
             .await;
+        }
+
+        /// An agent that asks for the background colour hears the outer
+        /// terminal's, once linear-tui has learned it. The stub asks once a
+        /// key comes, which is after the attach, and `cat -v` shows the
+        /// answer the host wrote to it, whole once canonical mode is off.
+        #[tokio::test]
+        async fn an_agent_hears_the_outer_terminals_colours() {
+            let (_running, mut runtime, mut terminal) = shown(
+                "rt-colours",
+                "read x; stty -echo -icanon; printf '\\033]11;?\\007'; cat -v",
+            )
+            .await;
+            runtime.set_outer_colours(crate::infra::terminal::OuterColours {
+                fg: Some((1, 2, 3)),
+                bg: Some((0x10, 0x20, 0xff)),
+            });
+            open(&mut runtime, &mut terminal, "ENG-42").await;
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            event::handle(&mut runtime.app, Event::Key(enter));
+            runtime.touch();
+            until(&mut runtime, &mut terminal, "the answer", |_, text| {
+                text.contains("]11;rgb:")
+            })
+            .await;
+            let shown = text(&terminal);
+            assert!(
+                shown.contains("]11;rgb:1010/2020/ffff") || shown.contains("]11;rgb:10/20/ff"),
+                "{shown}"
+            );
         }
 
         /// A terminal resized resizes the agent to the pane's new inside.

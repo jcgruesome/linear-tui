@@ -59,6 +59,10 @@ const HELLO_LIMIT: Duration = Duration::from_secs(5);
 /// wait for it to read them (see `Inputs`).
 const ANSWER_BUDGET: usize = 64 * 1024;
 
+/// How long an ending host waits for its connections to write out their
+/// last frames, the exit among them.
+const FLUSH_LIMIT: Duration = Duration::from_secs(1);
+
 /// Chunks the reader may get ahead of the loop before it waits for it.
 const AGENT_BACKLOG: usize = 64;
 /// Requests from clients the loop may have waiting.
@@ -169,9 +173,10 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Result<(), String>)) -> Resu
     match Host::start(config) {
         Ok((runtime, host)) => {
             ready(Ok(()));
-            // The host returns, and drops its claim, before the runtime
-            // drops the connections: a client that sees its connection
-            // close knows the socket and lock are gone.
+            // The host drops its claim before any connection closes (see
+            // `Host::finish`; the runtime drops the rest after it): a client
+            // that sees its connection close knows the socket and lock are
+            // gone.
             runtime.block_on(host.run())
         }
         Err(error) => {
@@ -440,8 +445,9 @@ struct Host {
     signals: Option<Signals>,
     #[cfg(test)]
     seen: std::sync::Arc<Seen>,
-    /// Last, so it drops last: it removes the socket and the lock.
-    _claim: Claim,
+    /// It removes the socket and the lock. Let go of in `finish`, before
+    /// the connections close, and otherwise last, as the host drops.
+    claim: Option<Claim>,
 }
 
 impl Host {
@@ -521,7 +527,7 @@ impl Host {
             signals,
             #[cfg(test)]
             seen,
-            _claim: claim,
+            claim: Some(claim),
         };
         Ok((runtime, host))
     }
@@ -543,6 +549,7 @@ impl Host {
                 () = sleep_until(wake) => Event::Tick,
             };
             if self.handle(event, Instant::now())? == Flow::End {
+                self.finish().await;
                 return Ok(());
             }
             // One event per turn of the runtime. Left to tokio's budget, the
@@ -554,6 +561,42 @@ impl Host {
             // behind. Yielding here lets the writers and the I/O driver run
             // between chunks; the agent waits on the PTY meanwhile.
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// The host ends. Clients not yet told the agent exited are told now,
+    /// whatever its output still owes (a stop can end the host before the
+    /// PTY's end of file arrives, which on macOS comes late), so a pane ends
+    /// as exited, not as lost. Then the socket and lock go, and each
+    /// attached connection has up to `FLUSH_LIMIT` to write what is queued
+    /// to it and close: a client that sees its connection close still knows
+    /// the socket and lock are gone, and one that stopped reading does not
+    /// hold the host.
+    async fn finish(&mut self) {
+        if self.exit.exited_at.is_some() && !self.exited {
+            self.exited = true;
+            self.tracker.exited();
+            self.announce(Instant::now());
+            self.broadcast(&Frame::Exited);
+        }
+        drop(self.claim.take());
+        // Dropping a queue ends its connection once it has written the
+        // queue out; its `kill` closes as the connection ends.
+        let mut ends: Vec<oneshot::Sender<()>> = std::mem::take(&mut self.clients)
+            .into_values()
+            .map(|client| client.kill)
+            .collect();
+        let flushed = tokio::time::timeout(FLUSH_LIMIT, async {
+            for end in &mut ends {
+                end.closed().await;
+            }
+        })
+        .await;
+        if flushed.is_err() {
+            tracing::info!(
+                "the host of {} ended before every client had read its last frames",
+                self.start.identifier
+            );
         }
     }
 
