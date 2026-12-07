@@ -4,6 +4,7 @@ mod core;
 mod infra;
 mod interface;
 mod logging;
+mod name;
 mod private_file;
 mod runtime;
 

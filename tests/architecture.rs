@@ -15,8 +15,9 @@
 //! subcommands' `Host`), filled at the root. `control` reads what `tui`
 //! draws. The core stays clear of the crates that draw, read the
 //! terminal, or do I/O. `config`, `logging`, and `private_file` sit at the
-//! root, beside `main`, for every layer outside the core. See AGENTS.md
-//! ("Architecture").
+//! root, beside `main`, for every layer outside the core. `name` sits there
+//! too, for every layer the core included: the app's names, as constants
+//! that name nothing else. See AGENTS.md ("Architecture").
 
 use std::path::{Path, PathBuf};
 
@@ -44,27 +45,27 @@ const OUTER_CRATES: &[&str] = &[
 const LAYERS: &[Layer] = &[
     Layer {
         path: "core/entity",
-        allowed: &["core::entity"],
+        allowed: &["core::entity", "name"],
         forbidden_crates: OUTER_CRATES,
     },
     Layer {
         path: "core/store",
-        allowed: &["core::entity", "core::store"],
+        allowed: &["core::entity", "core::store", "name"],
         forbidden_crates: OUTER_CRATES,
     },
     Layer {
         path: "core/usecase",
-        allowed: &["core::entity", "core::store", "core::usecase"],
+        allowed: &["core::entity", "core::store", "core::usecase", "name"],
         forbidden_crates: OUTER_CRATES,
     },
     Layer {
         path: "core/message.rs",
-        allowed: &["core::entity", "core::usecase", "core::message"],
+        allowed: &["core::entity", "core::usecase", "core::message", "name"],
         forbidden_crates: OUTER_CRATES,
     },
     Layer {
         path: "interface/tui",
-        allowed: &["core", "interface::tui", "config"],
+        allowed: &["core", "interface::tui", "config", "name"],
         forbidden_crates: &["reqwest", "tokio", "open"],
     },
     Layer {
@@ -75,18 +76,32 @@ const LAYERS: &[Layer] = &[
             "interface::control",
             "config",
             "private_file",
+            "name",
         ],
         forbidden_crates: &["reqwest"],
     },
     Layer {
         path: "interface/cli",
-        allowed: &["core", "interface::cli", "interface::control", "config"],
+        allowed: &[
+            "core",
+            "interface::cli",
+            "interface::control",
+            "config",
+            "name",
+        ],
         forbidden_crates: &[],
     },
     Layer {
         path: "infra",
-        allowed: &["core", "infra", "config", "private_file"],
+        allowed: &["core", "infra", "config", "private_file", "name"],
         forbidden_crates: &["ratatui", "crossterm"],
+    },
+    // The app's names, which every layer may read, the core included: so
+    // `name.rs` itself names no other module and uses no outer crate.
+    Layer {
+        path: "name.rs",
+        allowed: &["name"],
+        forbidden_crates: OUTER_CRATES,
     },
 ];
 
