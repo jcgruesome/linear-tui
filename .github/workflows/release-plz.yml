@@ -64,11 +64,26 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
+      # The embedded terminal (`agent-terminal`) links ghostty-vt: Linux builds
+      # it from source with Zig, the Apple targets download a prebuilt library
+      # for the target (so x86_64-apple-darwin on an arm64 runner needs no
+      # cross toolchain). ci.yml's agent-terminal job builds these same three
+      # targets with the feature. Windows has no embedded terminal.
+      - if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: ${{ matrix.target }}
 
-      - name: Build
+      - name: Build (Unix, with the embedded terminal)
+        if: runner.os != 'Windows'
+        run: cargo build --release --features agent-terminal --target ${{ matrix.target }}
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package (Unix)

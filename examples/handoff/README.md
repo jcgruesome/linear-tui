@@ -153,13 +153,14 @@ For any terminal, with no terminal multiplexer: makes a git worktree on
 The agent runs in a host process of linear-tui's own, which outlives
 linear-tui and the terminal. It refuses when that worktree or branch exists,
 and removes what it made when git or the start fails. It needs a linear-tui
-built with the embedded terminal (`--features agent-terminal`, or a release
-binary that has it) on PATH.
+built with the embedded terminal (`--features agent-terminal`, see
+[agents.md](../../docs/agents.md#install-with-the-embedded-terminal)) on PATH.
 
-- The agent cannot be seen yet: `linear-tui agent list` shows that it runs
-  and its state, and `linear-tui agent stop <issue>` ends it. An agent that
-  stops to ask (a trust or permission prompt) waits there unseen, with the
-  issue already picked up. linear-tui adds no flag to skip those prompts, so
+- `g` `w` in linear-tui shows the agent's terminal in a pane,
+  `linear-tui agent list` shows that it runs and its state, and
+  `linear-tui agent stop <issue>` ends it. No pane opens by itself, so an
+  agent that stops to ask (a trust or permission prompt) waits unseen until
+  you open it, with the issue already picked up. linear-tui adds no flag to skip those prompts, so
   settle them before a hand-off: open the agent once in the repository to
   trust it, or set the agent's own option in its own configuration.
 - The agent is chosen as with `cmux.sh`: `LINEAR_TUI_AGENT_COMMAND` when the

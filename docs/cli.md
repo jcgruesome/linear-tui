@@ -105,13 +105,13 @@ and discarding notes are never refused, and neither is a hand-off (`g` `h`):
 it starts a new agent with its notes, as `linear-tui issue handoff --note`
 does.
 `g` `w` and its palette entry (`Go to the agent working on this issue`) fail
-the same way whatever they would do: they ask herdr to focus no agent's pane
-and run no `show` command, and they are refused even where `g` `w` would only
+the same way whatever they would do: they ask herdr to focus no agent's pane,
+dock no cmux agent beside linear-tui, and run no `show` command, and they are refused even where `g` `w` would only
 have said why it could not reach an agent. A batch of keys stops at the first
 such key, and the keys before it stay pressed (in `tui press "g w"`, the `g`).
 Should anything else put a key in front of the agent, ask to open or close a
-pane, ask herdr to focus an agent's pane, run the `show` command, hand the
-notes to herdr, or give the pane the keys, that is undone and refused the
+pane, ask herdr to focus an agent's pane, run the `show` command, dock a cmux
+agent, hand the notes to herdr, or give the pane the keys, that is undone and refused the
 same way.
 
 A chord is never finished across you and the control channel. A command
@@ -159,7 +159,7 @@ running instance does (so `linear-tui context` reads it), opens nothing in a
 browser and copies nothing (see `- Held:`), and runs until `tui quit` or an
 interrupt. It needs credentials already set up, and its control channel on.
 It shows no agent: `g` `w` is refused like any other key that would show an
-agent's terminal (a pane, herdr's focus, the `show` command), before anything
+agent's terminal (a pane, herdr's focus, a cmux dock, the `show` command), before anything
 is held.
 
 ## `linear-tui paths [--json]`
@@ -606,8 +606,11 @@ linear-tui's own use: a hosted agent's host, and the launcher a built-in
 hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
-each fails with: ``this build has no embedded terminal (install a release
-binary, or build with `--features agent-terminal`)``.
+each fails with: ``this build has no embedded terminal, which needs Linux or
+macOS: install a Linux or macOS release binary newer than 0.13.1, or build
+with `--features agent-terminal` ``. The Linux and macOS archives of a release
+after 0.13.1 are built with it; the Windows one, and a plain `cargo install`,
+are not ([agents.md](agents.md#install-with-the-embedded-terminal)).
 
 ## `linear-tui project list (--team <key> | --view <name>) [--json]`
 

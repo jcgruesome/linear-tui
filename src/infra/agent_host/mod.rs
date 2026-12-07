@@ -12,8 +12,9 @@ use crate::core::entity::{HostStart, Hosted};
 
 /// What every agent command, and an embedded hand-off, says in a build
 /// without the feature.
-pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a release binary, \
-     or build with `--features agent-terminal`)";
+pub const NO_TERMINAL: &str = "this build has no embedded terminal, which needs Linux or macOS: \
+     install a Linux or macOS release binary newer than 0.13.1, or build with \
+     `--features agent-terminal`";
 
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub mod protocol;
@@ -102,8 +103,9 @@ mod tests {
     fn a_build_without_the_feature_says_how_to_get_one() {
         assert_eq!(
             NO_TERMINAL,
-            "this build has no embedded terminal (install a release binary, \
-             or build with `--features agent-terminal`)"
+            "this build has no embedded terminal, which needs Linux or macOS: \
+             install a Linux or macOS release binary newer than 0.13.1, or build with \
+             `--features agent-terminal`"
         );
     }
 

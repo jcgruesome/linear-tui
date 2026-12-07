@@ -13,7 +13,7 @@
 
 | | |
 | --- | --- |
-| [Working with coding agents](agents.md) | What an agent can see and do, how it works the TUI, and how you hand it notes |
+| [Working with coding agents](agents.md) | What an agent can see and do, how you hand it notes and issues, the agent's pane, hosted agents, and installing with the embedded terminal |
 | [Headless commands](cli.md) | `context`, `issue show / create / comment / status`, `tui` (working a running TUI), `--headless`, `open`, `paths`, and the output contract |
 | [Agent plugin](agent-plugin.md) | Teaching Claude Code and Codex about linear-tui through a SessionStart hook |
 | [herdr plugin](herdr.md) | linear-tui in a herdr pane: notes to the agent, agent states on issues, links, restarts |

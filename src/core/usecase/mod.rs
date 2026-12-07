@@ -244,7 +244,7 @@ pub enum Refusal {
     NotShowable(String),
     /// This build has no embedded terminal to show a hosted agent in.
     #[error(
-        "this build has no embedded terminal (install a release binary, or build with `--features agent-terminal`)"
+        "this build has no embedded terminal, which needs Linux or macOS: install a Linux or macOS release binary newer than 0.13.1, or build with `--features agent-terminal`"
     )]
     NoEmbeddedTerminal,
     /// Only a person at the keyboard shows an agent's terminal or reaches
