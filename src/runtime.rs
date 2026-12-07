@@ -78,6 +78,10 @@ pub struct Runtime {
     /// The engine of the agent's pane that is open, if any.
     #[cfg(all(unix, feature = "agent-terminal"))]
     pane: Option<Pane>,
+    /// Panes closed with a prompt not yet answered, kept until it is: the
+    /// engine finishes a paste under way before it ends, and says so.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    closing: Vec<Pane>,
     /// Where the hosts are, for a pane to attach to; set by `watch_hosts`.
     #[cfg(all(unix, feature = "agent-terminal"))]
     state_dir: Option<PathBuf>,
@@ -139,6 +143,8 @@ impl Runtime {
             #[cfg(all(unix, feature = "agent-terminal"))]
             pane: None,
             #[cfg(all(unix, feature = "agent-terminal"))]
+            closing: Vec::new(),
+            #[cfg(all(unix, feature = "agent-terminal"))]
             state_dir: None,
             #[cfg(all(unix, feature = "agent-terminal"))]
             outer_colours: OuterColours::default(),
@@ -168,15 +174,14 @@ impl Runtime {
         // A prompt still on its way is answered in the new session: given
         // back, it lands on the clipboard there.
         #[cfg(all(unix, feature = "agent-terminal"))]
-        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
+        if let Some(mut pane) = self.pane.take() {
+            pane.close();
+            self.closing.push(pane);
+        }
         self.listed = command_watch(&app, &self.origin);
         self.cmux = cmux_watch(&app, &self.start_cmux);
         app.set_hosted(self.hosted.clone());
         self.app = app;
-        #[cfg(all(unix, feature = "agent-terminal"))]
-        for answer in answers {
-            self.app.pane_event(answer, Instant::now());
-        }
         self.client = Arc::new(client);
         self.tx = tx;
         self.rx = rx;
@@ -691,14 +696,34 @@ impl Runtime {
         self.pane_dirty = true;
     }
 
-    /// Close the pane open, if any, and tell the app, with the answer to
-    /// every prompt it had not yet answered: none is left unanswered.
+    /// Close the pane open, if any, and tell the app. Its engine finishes
+    /// a paste under way; the answers to its prompts come later
+    /// (`serve_closing`), so none is left unanswered and none is wrong.
     #[cfg(all(unix, feature = "agent-terminal"))]
     fn close_pane(&mut self) {
-        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
+        if let Some(mut pane) = self.pane.take() {
+            pane.close();
+            self.closing.push(pane);
+        }
         self.app.pane_closed();
-        for answer in answers {
-            self.app.pane_event(answer, Instant::now());
+    }
+
+    /// Give the app the answers closed panes told, and let go of each once
+    /// its every prompt is answered.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    fn serve_closing(&mut self, now: Instant) {
+        let mut answered_any = false;
+        let app = &mut self.app;
+        self.closing.retain_mut(|pane| {
+            let (answers, done) = pane.closing_answers();
+            for answer in answers {
+                answered_any = true;
+                app.pane_event(answer, now);
+            }
+            !done
+        });
+        if answered_any {
+            self.dirty = true;
         }
     }
 
@@ -708,6 +733,7 @@ impl Runtime {
     /// was queued for one is dropped, but for a prompt, which is given back.
     #[cfg(all(unix, feature = "agent-terminal"))]
     fn serve_pane(&mut self, now: Instant) {
+        self.serve_closing(now);
         let commands = std::mem::take(&mut self.app.outbox.pane);
         let Some(pane) = &mut self.pane else {
             for command in commands {
@@ -4431,10 +4457,14 @@ mod tests {
             ctrl_s(&mut runtime);
             leave(&mut runtime);
             press(&mut runtime, "gw");
-            runtime.send_queued(Instant::now());
-            runtime.settle(false, Instant::now());
+            until(
+                &mut runtime,
+                &mut terminal,
+                "the notes answered",
+                |runtime, _| runtime.app.notes_pasting.is_none(),
+            )
+            .await;
             assert!(runtime.pane.is_none());
-            assert!(runtime.app.notes_pasting.is_none());
             let status = runtime.app.view.status_message.clone().unwrap_or_default();
             if status.starts_with("Notes pasted") {
                 assert!(runtime.app.notes.is_empty());
