@@ -6,6 +6,9 @@
 //! opens a hosted agent's pane inside linear-tui. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
+//! [`covering_pane_takes_the_keys`] says when a pane over the whole board
+//! takes the keys, and [`drive`] what an agent may do to a running
+//! linear-tui through its control channel while a pane is open.
 
 use std::path::Path;
 
@@ -149,6 +152,56 @@ pub fn jump(
     Ok(Request::Focus {
         pane: agent.pane.clone(),
     })
+}
+
+/// **A pane that covers the board takes the keys.**
+///
+/// When the agent's pane comes to be drawn over the whole board (the
+/// terminal narrowed, or the sidebar was shown), the board cannot be seen,
+/// so a pane whose agent still runs (opening or open) takes the keys. A
+/// pane beside the board does not, and neither does one whose agent has
+/// ended: there is nothing left to type to.
+///
+/// The keys move into a pane only by a person's own action. When the
+/// control channel has acted since the person last did (a key, a click, a
+/// paste, or their terminal resized), a pane that came to cover the board
+/// does not take the keys: the board keeps them, however many frames are
+/// drawn, and the pane waits for the person. Their next key press gives it
+/// the keys and does nothing else, so a key meant for the agent never runs
+/// unseen as one of the board's bindings; the leave key closes the pane
+/// instead, as it closes any pane that covers the board. Their click,
+/// paste or resize ends the wait too, and the pane takes the keys after it.
+pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_last: bool) -> bool {
+    covers && running && !control_acted_last
+}
+
+/// **Drive a running linear-tui through its control channel**
+/// (`linear-tui tui screen`, `press`, `type`, `run`, `open`, `quit`), while
+/// it shows an agent's pane.
+///
+/// Only a person at the keyboard reaches an agent's terminal. The control
+/// channel never opens, closes or focuses a pane, sends it a key or text,
+/// or sends the notes while a pane is open; each of those is refused where
+/// it is taken, with words saying that a person does it at the keyboard.
+///
+/// While a pane has the keys, a person is using the agent's terminal, and
+/// the control channel changes nothing on screen: every command that acts
+/// (`press`, `type`, `run`, `open`, `quit`) is refused before it does
+/// anything, even one that would act only on the board, since a picker or
+/// a text field opened over the pane would take the person's next keys.
+/// The pane has the keys under an overlay too (the help, a picker): closing
+/// that overlay would give the person's next keys to the agent. Reading the
+/// screen is never refused. While the board has the keys, every command is
+/// carried out as a person's key would be, but for the refusals above.
+///
+/// A refused command changes nothing, a launch restore included: the view
+/// being reopened stays on its way, and the screen does not move. A batch of
+/// keys stops at the first refused one; the keys before it stand.
+pub fn drive(acts: bool, pane_has_the_keys: bool) -> Result<(), Refusal> {
+    if acts && pane_has_the_keys {
+        return Err(Refusal::PersonAtThePane);
+    }
+    Ok(())
 }
 
 /// The settings that choose the agent, as the config gives them.
@@ -510,6 +563,53 @@ mod tests {
             {"pane":"w3:p1","agent":"claude","status":"idle"}]"#,
         )
         .unwrap()
+    }
+
+    /// A running pane drawn over the whole board takes the keys, as the
+    /// board cannot be seen.
+    #[test]
+    fn a_running_pane_over_the_whole_board_takes_the_keys() {
+        assert!(covering_pane_takes_the_keys(true, true, false));
+    }
+
+    /// A pane beside the board leaves the keys where they are.
+    #[test]
+    fn a_pane_beside_the_board_does_not_take_the_keys() {
+        assert!(!covering_pane_takes_the_keys(false, true, false));
+    }
+
+    /// A pane whose agent has ended does not take the keys, even over the
+    /// whole board.
+    #[test]
+    fn a_pane_whose_agent_has_ended_does_not_take_the_keys() {
+        assert!(!covering_pane_takes_the_keys(true, false, false));
+    }
+
+    /// After the control channel acted, a pane that came to cover the board
+    /// waits for the person: it does not take the keys.
+    #[test]
+    fn a_covering_pane_waits_for_the_person_after_the_control_channel_acted() {
+        assert!(!covering_pane_takes_the_keys(true, true, true));
+    }
+
+    /// Reading the screen is never refused, whoever has the keys.
+    #[test]
+    fn reading_the_screen_is_never_refused() {
+        assert_eq!(drive(false, true), Ok(()));
+        assert_eq!(drive(false, false), Ok(()));
+    }
+
+    /// While a pane has the keys, a command that acts is refused: a person
+    /// is using the agent's terminal.
+    #[test]
+    fn a_command_that_acts_is_refused_while_a_pane_has_the_keys() {
+        assert_eq!(drive(true, true), Err(Refusal::PersonAtThePane));
+    }
+
+    /// While the board has the keys, a command that acts is carried out.
+    #[test]
+    fn a_command_that_acts_is_carried_out_while_the_board_has_the_keys() {
+        assert_eq!(drive(true, false), Ok(()));
     }
 
     /// Of two agents on one issue, the one waiting for the user is shown.

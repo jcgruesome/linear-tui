@@ -221,6 +221,12 @@ pub enum Refusal {
         "this build has no embedded terminal (install a release binary, or build with `--features agent-terminal`)"
     )]
     NoEmbeddedTerminal,
+    /// A person is typing in an agent's pane, so the control channel acts on
+    /// nothing on screen.
+    #[error(
+        "A person is using an agent's terminal in linear-tui: the control channel changes nothing on screen until they give the board the keys"
+    )]
+    PersonAtThePane,
     /// No hand-off command is configured.
     #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
     NoHandoffCommand,

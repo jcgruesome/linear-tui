@@ -39,6 +39,10 @@
 //!   `notes::salvage` — notes are what a person writes for the agent in the
 //!   TUI; the command line is the agent's side of them
 //! - `agent::agent_for`, `agent::jump`: agents in terminals on the person's desktop, or in a pane of the TUI
+//! - `agent::covering_pane_takes_the_keys`, `agent::drive`: who has the keys
+//!   of an agent's pane in the TUI, and what the control channel
+//!   (`linear-tui tui …`) may do while one is open; there is no pane without
+//!   the TUI
 //! - `instance::to_reopen` — which view a TUI launch reopens
 //! - `workspace::leave`, `workspace::view_on_return` — which page the TUI
 //!   comes back to after a workspace switch

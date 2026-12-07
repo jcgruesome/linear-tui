@@ -227,6 +227,11 @@ pub struct App {
     /// Whether the control channel was refused during the command it is
     /// carrying out; the runtime takes it after each key.
     pub control_refused: bool,
+    /// Whether the control channel has acted since the person last did: a
+    /// pane that comes to cover the board then waits for the person rather
+    /// than take the keys. Only the person's own input (`event::handle` with
+    /// the keyboard's hands) ends it.
+    pub control_acted_last: bool,
     /// Notes written for the agent and not yet sent.
     pub notes: Notes,
     /// The command that hands an issue off to a coding agent in this
@@ -369,6 +374,7 @@ impl App {
             pane_guard: None,
             hands: Hands::Keyboard,
             control_refused: false,
+            control_acted_last: false,
             notes: Default::default(),
             handoff: None,
             harness: None,
