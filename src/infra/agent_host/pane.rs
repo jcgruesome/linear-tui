@@ -80,6 +80,9 @@ pub struct Pane {
     /// Whether the engine's thread has ended, as `poll` saw it.
     #[cfg(test)]
     engine_gone: bool,
+    /// See `Engine::pastes_begun`.
+    #[cfg(test)]
+    pastes_begun: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Pane {
@@ -157,9 +160,13 @@ impl Pane {
             hold_limit,
             close_grace,
         };
+        #[cfg(test)]
+        let pastes_begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let engine = Engine {
             events: events_tx.clone(),
             slot: Arc::clone(&screen),
+            #[cfg(test)]
+            pastes_begun: Arc::clone(&pastes_begun),
         };
         let spawned = std::thread::Builder::new()
             .name(format!("pane {identifier}"))
@@ -180,6 +187,8 @@ impl Pane {
             unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
+            #[cfg(test)]
+            pastes_begun,
         }
     }
 
@@ -199,22 +208,30 @@ impl Pane {
         let _ = self.commands.send(command);
     }
 
-    /// Close the pane, and answer every prompt not yet answered: pasted,
-    /// when the engine said so before the close, or given back. Never waits.
-    pub fn close(mut self) -> Vec<PaneEvent> {
+    /// Close the pane. Never waits: the engine ends on its own, but first
+    /// finishes a paste under way (see [`CLOSE_GRACE`]), so a prompt is
+    /// answered truthfully later, by [`Pane::closing_answers`].
+    pub fn close(&mut self) {
         self.send(PaneCommand::Close);
-        let mut answers = Vec::new();
-        while let Ok(event) = self.events.try_recv() {
-            if matches!(
-                event,
-                PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
-            ) {
-                self.unanswered.pop_front();
-                answers.push(event);
-            }
-        }
-        answers.extend(self.give_back_unanswered());
-        answers
+    }
+
+    /// For a closed pane: the answers to its prompts told since the last
+    /// call, and whether every prompt is now answered, after which the pane
+    /// can be dropped. A prompt the engine wrote whole before it ended is
+    /// answered pasted; one it never wrote, given back once the engine has
+    /// ended. Never waits.
+    pub fn closing_answers(&mut self) -> (Vec<PaneEvent>, bool) {
+        let answers = self
+            .poll()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    PaneEvent::PromptPasted | PaneEvent::PromptNotPasted(_)
+                )
+            })
+            .collect();
+        (answers, self.unanswered.is_empty())
     }
 
     /// Every prompt not yet answered, given back.
@@ -294,6 +311,8 @@ impl Pane {
             unanswered: VecDeque::new(),
             #[cfg(test)]
             engine_gone: false,
+            #[cfg(test)]
+            pastes_begun: Arc::default(),
         }
     }
 }
@@ -322,6 +341,10 @@ struct Start {
 struct Engine {
     events: mpsc::Sender<PaneEvent>,
     slot: Slot,
+    /// How many pastes have had their first frame handed to the
+    /// connection: a test closes the pane once one is under way.
+    #[cfg(test)]
+    pastes_begun: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Engine {

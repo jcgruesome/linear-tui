@@ -784,10 +784,14 @@ async fn ctrl_s_then_closing_at_once_loses_no_notes() {
     ctrl_s(&mut runtime);
     leave(&mut runtime);
     press(&mut runtime, "gw");
-    runtime.send_queued(Instant::now());
-    runtime.settle(false, Instant::now());
+    until(
+        &mut runtime,
+        &mut terminal,
+        "the notes answered",
+        |runtime, _| runtime.app.notes_pasting.is_none(),
+    )
+    .await;
     assert!(runtime.pane.is_none());
-    assert!(runtime.app.notes_pasting.is_none());
     let status = runtime.app.view.status_message.clone().unwrap_or_default();
     if status.starts_with("Notes pasted") {
         assert!(runtime.app.notes.is_empty());

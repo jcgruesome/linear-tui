@@ -70,14 +70,34 @@ impl Runtime {
         self.pane_dirty = true;
     }
 
-    /// Close the pane open, if any, and tell the app, with the answer to
-    /// every prompt it had not yet answered: none is left unanswered.
+    /// Close the pane open, if any, and tell the app. Its engine finishes
+    /// a paste under way; the answers to its prompts come later
+    /// (`serve_closing`), so none is left unanswered and none is wrong.
     #[cfg(all(unix, feature = "agent-terminal"))]
     pub(super) fn close_pane(&mut self) {
-        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
+        if let Some(mut pane) = self.pane.take() {
+            pane.close();
+            self.closing.push(pane);
+        }
         self.app.pane_closed();
-        for answer in answers {
-            self.app.pane_event(answer, Instant::now());
+    }
+
+    /// Give the app the answers closed panes told, and let go of each once
+    /// its every prompt is answered.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    pub(super) fn serve_closing(&mut self, now: Instant) {
+        let mut answered_any = false;
+        let app = &mut self.app;
+        self.closing.retain_mut(|pane| {
+            let (answers, done) = pane.closing_answers();
+            for answer in answers {
+                answered_any = true;
+                app.pane_event(answer, now);
+            }
+            !done
+        });
+        if answered_any {
+            self.dirty = true;
         }
     }
 
@@ -87,6 +107,7 @@ impl Runtime {
     /// was queued for one is dropped, but for a prompt, which is given back.
     #[cfg(all(unix, feature = "agent-terminal"))]
     pub(super) fn serve_pane(&mut self, now: Instant) {
+        self.serve_closing(now);
         let commands = std::mem::take(&mut self.app.outbox.pane);
         let Some(pane) = &mut self.pane else {
             for command in commands {

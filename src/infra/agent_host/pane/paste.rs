@@ -57,6 +57,10 @@ impl Mirror<'_> {
         if *self.closed.borrow() {
             return Sent::Closed;
         }
+        #[cfg(test)]
+        self.engine
+            .pastes_begun
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for frame in input_frames(bytes, INPUT_MAX) {
             let grace = self.close_grace;
             let send = self.attached.send(&frame);

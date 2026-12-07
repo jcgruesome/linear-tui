@@ -73,6 +73,10 @@ pub struct Runtime {
     /// The engine of the agent's pane that is open, if any.
     #[cfg(all(unix, feature = "agent-terminal"))]
     pane: Option<Pane>,
+    /// Panes closed with a prompt not yet answered, kept until it is: the
+    /// engine finishes a paste under way before it ends, and says so.
+    #[cfg(all(unix, feature = "agent-terminal"))]
+    closing: Vec<Pane>,
     /// Where the hosts are, for a pane to attach to; set by `watch_hosts`.
     #[cfg(all(unix, feature = "agent-terminal"))]
     state_dir: Option<PathBuf>,
@@ -134,6 +138,8 @@ impl Runtime {
             #[cfg(all(unix, feature = "agent-terminal"))]
             pane: None,
             #[cfg(all(unix, feature = "agent-terminal"))]
+            closing: Vec::new(),
+            #[cfg(all(unix, feature = "agent-terminal"))]
             state_dir: None,
             #[cfg(all(unix, feature = "agent-terminal"))]
             outer_colours: OuterColours::default(),
@@ -163,15 +169,14 @@ impl Runtime {
         // A prompt still on its way is answered in the new session: given
         // back, it lands on the clipboard there.
         #[cfg(all(unix, feature = "agent-terminal"))]
-        let answers = self.pane.take().map(Pane::close).unwrap_or_default();
+        if let Some(mut pane) = self.pane.take() {
+            pane.close();
+            self.closing.push(pane);
+        }
         self.listed = command_watch(&app, &self.origin);
         self.cmux = cmux_watch(&app, &self.start_cmux);
         app.set_hosted(self.hosted.clone());
         self.app = app;
-        #[cfg(all(unix, feature = "agent-terminal"))]
-        for answer in answers {
-            self.app.pane_event(answer, Instant::now());
-        }
         self.client = Arc::new(client);
         self.tx = tx;
         self.rx = rx;
