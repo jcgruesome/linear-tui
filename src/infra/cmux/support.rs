@@ -5,7 +5,8 @@
 //! scratch `bin/`, first on a `PATH` that otherwise holds only `/usr/bin`,
 //! `/bin` and git's folder, each checked to hold no `cmux`, no agent and no
 //! `linear-tui`. The `cmux` stub records each call and answers `tree` from
-//! `tree.json`; `tree-after-<n>.json`, when there is one, becomes
+//! `tree.json`; `tree-after-tree-<k>.json` becomes `tree.json` once `tree`
+//! has answered for the k-th time; `tree-after-<n>.json`, when there is one, becomes
 //! `tree.json` after the stub's n-th call, so a move shows at once.
 
 use std::fs;
@@ -113,13 +114,16 @@ impl Lab {
             "d='{d}'\n\
              n=$(( $(cat \"$d/out/count\" 2>/dev/null || echo 0) + 1 ))\n\
              echo \"$n\" > \"$d/out/count\"\n\
+             k=$(( $(cat \"$d/out/count-$1\" 2>/dev/null || echo 0) + 1 ))\n\
+             echo \"$k\" > \"$d/out/count-$1\"\n\
              {{ for a in \"$@\"; do printf '%s\\000' \"$a\"; done; printf '\\n'; }} >> \"$d/out/calls\"\n\
              printf '%s\\n' \"${{CMUX_QUIET-unset}}\" >> \"$d/out/quiet\"\n\
              if [ -f \"$d/fail-$1\" ]; then cat \"$d/fail-$1\" >&2; exit 1; fi\n\
-             if [ -f \"$d/fail-after-$n-$1\" ]; then cat \"$d/fail-after-$n-$1\" >&2; exit 1; fi\n\
+             if [ -f \"$d/fail-on-$1-$k\" ]; then cat \"$d/fail-on-$1-$k\" >&2; exit 1; fi\n\
              if [ -f \"$d/tree-after-$n.json\" ]; then mv \"$d/tree-after-$n.json\" \"$d/tree.json\"; fi\n\
              if [ -f \"$d/hang-$1\" ]; then exec sleep 30; fi\n\
              if [ \"$1\" = tree ]; then cat \"$d/tree.json\"; fi\n\
+             if [ \"$1\" = tree ] && [ -f \"$d/tree-after-tree-$k.json\" ]; then mv \"$d/tree-after-tree-$k.json\" \"$d/tree.json\"; fi\n\
              exit 0\n"
         )
     }
@@ -132,19 +136,22 @@ impl Lab {
         )
     }
 
-    /// Each name resolves to the stub in `bin/` on the lab's `PATH`.
+    /// Each name resolves to the stub in `bin/` on the lab's `PATH`, by the
+    /// rule a program is started by (`posix_spawnp`, as linear-tui's own
+    /// `Command::new` uses): the first folder holding an executable regular
+    /// file of that name. Resolved here rather than by a shell, so no
+    /// second process can fail unseen; a failure says what each folder of
+    /// `PATH` holds for the name.
     pub fn assert_stubs_win(&self, names: &[&str]) {
         for name in names {
-            let found = Command::new("sh")
-                .args(["-c", &format!("command -v {name}")])
-                .env_clear()
-                .env("PATH", &self.path)
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(found.stdout).unwrap().trim(),
-                self.dir.join("bin").join(name).to_str().unwrap(),
-                "{name} must resolve to the stub"
+            let stub = self.dir.join("bin").join(name);
+            let resolved = resolve_on_path(name, &self.path);
+            assert!(
+                resolved.as_deref() == Some(stub.as_path()),
+                "{name} must resolve to the stub {}, but resolves to {:?}; on PATH: {}",
+                stub.display(),
+                resolved,
+                path_report(name, &self.path)
             );
         }
     }
@@ -154,10 +161,19 @@ impl Lab {
         fs::write(self.dir.join(format!("fail-{subcommand}")), said).unwrap();
     }
 
-    /// Make cmux's `subcommand` fail when it is the stub's `n`-th call
-    /// (counting from 1), printing `said`.
-    pub fn fail_after(&self, n: usize, subcommand: &str, said: &str) {
-        fs::write(self.dir.join(format!("fail-after-{n}-{subcommand}")), said).unwrap();
+    /// Make the `k`-th call of cmux's `subcommand` (counting from 1) fail,
+    /// printing `said`. Counted per subcommand, so a call stopped at its
+    /// limit before the stub counted it (a hang killed under load) cannot
+    /// shift which call fails.
+    pub fn fail_on(&self, subcommand: &str, k: usize, said: &str) {
+        fs::write(self.dir.join(format!("fail-on-{subcommand}-{k}")), said).unwrap();
+    }
+
+    /// What `cmux tree` prints from just after its `k`-th call on, counted
+    /// as [`Lab::fail_on`] counts, for a change made by a call that may be
+    /// killed (a hanging `new-workspace`).
+    pub fn tree_after_tree_call(&self, k: usize, json: &str) {
+        fs::write(self.dir.join(format!("tree-after-tree-{k}.json")), json).unwrap();
     }
 
     /// Make cmux's `subcommand` hang.
@@ -351,6 +367,38 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The first file named `name` in a folder of `path` that is a regular
+/// file someone may execute, as `posix_spawnp` finds a program.
+fn resolve_on_path(name: &str, path: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// What each folder of `path` holds for `name`: missing, or its kind,
+/// mode and size, for a failure to say.
+fn path_report(name: &str, path: &str) -> String {
+    std::env::split_paths(path)
+        .map(|dir| {
+            let file = dir.join(name);
+            match fs::metadata(&file) {
+                Ok(meta) => format!(
+                    "{}: {}, mode {:o}, {} bytes",
+                    file.display(),
+                    if meta.is_file() { "file" } else { "not a file" },
+                    meta.permissions().mode() & 0o777,
+                    meta.len()
+                ),
+                Err(error) => format!("{}: {error}", file.display()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The scratch `bin/`, then `/usr/bin`, `/bin` and wherever `git` lives,
