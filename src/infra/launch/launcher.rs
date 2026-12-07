@@ -243,10 +243,10 @@ mod unix {
 
     pub(super) fn run(launch: &LaunchFile, words: &[String]) -> Failure {
         let vars: IssueVars = [
-            ("LINEAR_TUI_ISSUE", launch.identifier.clone()),
-            ("LINEAR_TUI_BRANCH", launch.branch.clone()),
-            ("LINEAR_TUI_TITLE", launch.title.clone()),
-            ("LINEAR_TUI_SLUG", slug(&launch.branch)),
+            (crate::name::env::ISSUE, launch.identifier.clone()),
+            (crate::name::env::BRANCH, launch.branch.clone()),
+            (crate::name::env::TITLE, launch.title.clone()),
+            (crate::name::env::SLUG, slug(&launch.branch)),
         ];
         let plan = WorktreePlan::from(launch.worktree.clone());
         let (worktree, made) = match make_worktree(&launch.repository, &plan, &vars) {

@@ -26,7 +26,7 @@ use crate::name;
 
 /// Overrides the state directory, for tests and for tools that want to read
 /// the snapshots without knowing the platform's conventions.
-pub const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
+pub const STATE_DIR_ENV: &str = name::env::STATE_DIR;
 
 /// How long the view must rest before it is written, so holding `j` down
 /// writes once rather than once per row.
