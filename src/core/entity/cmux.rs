@@ -456,7 +456,7 @@ pub enum CmuxStep {
         title: String,
         window: String,
     },
-    JoinPane {
+    MoveSurface {
         target_pane: String,
         surface: String,
         workspace: String,
@@ -503,14 +503,14 @@ impl CmuxStep {
                 "--",
                 title,
             ],
-            Self::JoinPane {
+            Self::MoveSurface {
                 target_pane,
                 surface,
                 workspace,
                 window,
             } => vec![
-                "join-pane",
-                "--target-pane",
+                "move-surface",
+                "--pane",
                 target_pane,
                 "--surface",
                 surface,
@@ -518,7 +518,8 @@ impl CmuxStep {
                 workspace,
                 "--window",
                 window,
-                "--no-focus",
+                "--focus",
+                "false",
             ],
             Self::SplitOff {
                 surface,
@@ -842,24 +843,25 @@ mod tests {
             ])
         );
         assert_eq!(
-            CmuxStep::JoinPane {
+            CmuxStep::MoveSurface {
                 target_pane: "pane:1".into(),
                 surface: "surface:7".into(),
-                workspace: "workspace:3".into(),
+                workspace: "workspace:1".into(),
                 window: w(),
             }
             .args(None),
             s(&[
-                "join-pane",
-                "--target-pane",
+                "move-surface",
+                "--pane",
                 "pane:1",
                 "--surface",
                 "surface:7",
                 "--workspace",
-                "workspace:3",
+                "workspace:1",
                 "--window",
                 "window:1",
-                "--no-focus"
+                "--focus",
+                "false"
             ])
         );
         assert_eq!(

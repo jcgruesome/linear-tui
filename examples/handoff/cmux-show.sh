@@ -97,7 +97,7 @@ if [ -r "$state" ]; then
   rm -f "$state"
 fi
 
-out="$(cmux join-pane --target-pane "$me" --surface "$agent" --workspace "$agent_ws" --no-focus 2>&1)" ||
+out="$(cmux move-surface --pane "$me" --surface "$agent" --workspace "$here" --focus false 2>&1)" ||
   fail "cmux could not bring the agent here: $out"
 out="$(cmux split-off --surface "$agent" right --workspace "$here" \
   --focus "${LINEAR_TUI_DOCK_FOCUS:-false}" 2>&1)" ||

@@ -140,7 +140,7 @@ show = "/path/to/cmux-show.sh"
 
 Both need `jq`, and `cmux-show.sh` must be run from a terminal cmux owns,
 which is the case when linear-tui runs in one. They use `cmux tree`,
-`join-pane`, `split-off`, `break-pane`, and `rename-workspace`.
+`move-surface`, `split-off`, `break-pane`, and `rename-workspace`.
 
 Check them with `shellcheck examples/handoff/cmux-agents.sh
 examples/handoff/cmux-show.sh`.
