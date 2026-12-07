@@ -562,6 +562,11 @@ where
 }
 
 /// Whether a session is over: the user quit, or picked another workspace.
+/// Not while a settings change is being written or waits its turn: the
+/// session ends once every one is answered, so a change asked for just
+/// before is never dropped with the app that held it; meanwhile the status
+/// line says the settings are being saved. Every settings request is
+/// answered, even by a task that dies (`runtime::settings_answer`).
 /// A switch is drawn first, so "Switching to …" shows while the next session
 /// is prepared.
 fn session_over<B>(runtime: &mut Runtime, terminal: &mut Terminal<B>) -> Result<bool>
@@ -569,6 +574,15 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
 {
+    let ending = runtime.app.switch_to.is_some() || runtime.app.should_quit;
+    if ending && !runtime.app.settings_settled() {
+        const SAVING: &str = "Saving settings\u{2026}";
+        if runtime.app.view.status_message.as_deref() != Some(SAVING) {
+            runtime.app.set_status(SAVING);
+            runtime.touch();
+        }
+        return Ok(false);
+    }
     if runtime.app.switch_to.is_some() {
         runtime.touch();
         runtime.draw(terminal)?;
@@ -907,5 +921,102 @@ mod tests {
             saved.values[&entity::Key::parse("ui.theme").unwrap()],
             entity::Value::Text("light".into())
         );
+    }
+
+    /// A runtime on the settings screen over the config file at `path`, its
+    /// settings as read from it.
+    fn on_settings(path: &Path) -> Runtime {
+        let mut app = App::new(&Config::load_from(path).unwrap());
+        app.settings = infra::settings::read(path).unwrap();
+        app.outbox.requests.clear();
+        app.nav.screen = app::Screen::Settings;
+        let origin = entity::Origin {
+            workspace: "/repo".into(),
+            cwd: "/repo".into(),
+            pid: 1,
+            herdr_pane: None,
+        };
+        let client = LinearClient::with_header("unused".into());
+        Runtime::new(app, client, path.to_path_buf(), origin, None)
+    }
+
+    /// Ask for `ending` to end the session, then run the main loop's steps
+    /// until it says the session is over. Returns how many passes that took.
+    async fn end_session(runtime: &mut Runtime, ending: impl FnOnce(&mut App)) -> usize {
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        ending(&mut runtime.app);
+        for pass in 0..300 {
+            runtime.send_queued(Instant::now());
+            runtime.receive();
+            if session_over(runtime, &mut terminal).unwrap() {
+                return pass;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the session never ended");
+    }
+
+    /// Settings changes asked for while one is still being written are all
+    /// written before the session moves to another workspace or quits:
+    /// none is dropped.
+    #[tokio::test]
+    async fn queued_settings_changes_are_written_before_the_session_ends() {
+        /// A way to end a session.
+        type Ending = fn(&mut App);
+        let endings: [(&str, Ending); 2] = [
+            ("switch", |app| app.switch_to = Some("o2".into())),
+            ("quit", App::quit),
+        ];
+        for (name, ending) in endings {
+            let path = config_file(
+                &format!("queued-{name}"),
+                "[ui]\ntheme = \"ocean\"\nsidebar = true\n",
+            );
+            let mut runtime = on_settings(&path);
+            // Appearance: theme, sidebar, sidebar width.
+            runtime.app.view.settings_section = 1;
+            runtime.app.view.settings_row = 1;
+            runtime.app.change_setting_under_cursor();
+            runtime.app.view.settings_row = 0;
+            runtime.app.unset_setting_under_cursor();
+            assert!(!runtime.app.settings_held.is_empty(), "{name}");
+
+            end_session(&mut runtime, ending).await;
+            assert!(runtime.app.settings_held.is_empty(), "{name}");
+            assert!(!runtime.app.settings_busy, "{name}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "[ui]\nsidebar = false\n",
+                "{name}"
+            );
+        }
+    }
+
+    /// While the session waits for a settings change to be written, the
+    /// status line says so.
+    #[tokio::test]
+    async fn a_session_waiting_on_settings_says_so() {
+        let path = config_file("saying", "[ui]\ntheme = \"ocean\"\nsidebar = true\n");
+        let mut runtime = on_settings(&path);
+        runtime.app.view.settings_section = 1;
+        runtime.app.view.settings_row = 1;
+        runtime.app.change_setting_under_cursor();
+        runtime.app.quit();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        assert!(!session_over(&mut runtime, &mut terminal).unwrap());
+        assert_eq!(
+            runtime.app.view.status_message.as_deref(),
+            Some("Saving settings\u{2026}")
+        );
+        end_session(&mut runtime, |_| {}).await;
+    }
+
+    /// With nothing being written, the session ends at once.
+    #[tokio::test]
+    async fn with_no_settings_change_under_way_the_session_ends_at_once() {
+        let path = config_file("nothing-queued", "[ui]\ntheme = \"ocean\"\n");
+        let mut runtime = on_settings(&path);
+        let passes = end_session(&mut runtime, |app| app.switch_to = Some("o2".into())).await;
+        assert_eq!(passes, 0);
     }
 }

@@ -243,6 +243,17 @@ impl Runtime {
             let config_path = Arc::clone(&self.config_path);
             let tx = self.tx.clone();
             let per_page = self.app.items_per_page;
+            if matches!(req, Request::Settings(_)) {
+                // The app waits on every settings answer before a session
+                // may end, so one must come even if the task dies.
+                tokio::spawn(async move {
+                    let work = tokio::spawn(async move {
+                        dispatch::execute_request(&client, req, per_page, &config_path).await
+                    });
+                    let _ = tx.send(settings_answer(work.await));
+                });
+                continue;
+            }
             tokio::spawn(async move {
                 let msg = dispatch::execute_request(&client, req, per_page, &config_path).await;
                 let _ = tx.send(msg);
@@ -867,6 +878,21 @@ fn redact(buffer: &Buffer, hidden: &Redaction) -> Buffer {
     out
 }
 
+/// The answer to a settings request from its task: what it answered, or,
+/// when the task panicked or was cancelled before answering, the settings
+/// refused with why.
+fn settings_answer(outcome: Result<Message, tokio::task::JoinError>) -> Message {
+    match outcome {
+        Ok(message) => message,
+        Err(e) if e.is_panic() => Message::SettingsRefused(
+            "The settings could not be read or written: the work failed midway".to_string(),
+        ),
+        Err(_) => Message::SettingsRefused(
+            "The settings could not be read or written: the work was cancelled".to_string(),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1317,6 +1343,27 @@ mod tests {
         );
         let row = runtime.app.setting_under_cursor().unwrap();
         assert_eq!(row.value, Some(crate::core::entity::Value::Switch(false)));
+    }
+
+    /// A settings task that panics, or is cancelled, still answers: with
+    /// the settings refused and why, so nothing waits on it for ever.
+    #[tokio::test]
+    async fn a_settings_task_that_dies_answers_refused() {
+        let died = tokio::spawn(async { panic!("boom") }).await;
+        match settings_answer(died) {
+            Message::SettingsRefused(reason) => {
+                assert!(reason.contains("settings"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let pending = tokio::spawn(std::future::pending::<Message>());
+        pending.abort();
+        match settings_answer(pending.await) {
+            Message::SettingsRefused(reason) => assert!(reason.contains("cancelled"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        let fine = tokio::spawn(async { Message::SettingsRead(Default::default()) }).await;
+        assert!(matches!(settings_answer(fine), Message::SettingsRead(_)));
     }
 
     /// A test terminal the runtime can draw on.

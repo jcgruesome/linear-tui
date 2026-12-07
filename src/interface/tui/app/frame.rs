@@ -60,4 +60,6 @@ pub struct Offsets {
     pub view_projects: usize,
     pub projects: usize,
     pub cycles: usize,
+    /// The first row of the settings screen's section on screen.
+    pub settings: usize,
 }
