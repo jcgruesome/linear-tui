@@ -80,14 +80,12 @@ impl App {
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
     /// pane to the front; elsewhere the show command brings it beside
-    /// linear-tui, or sends it back. The control channel neither opens nor
-    /// closes an agent's pane.
+    /// linear-tui, or sends it back. From the control channel it is refused
+    /// before anything changes: only a person shows an agent's terminal.
     pub fn jump_to_agent(&mut self) {
         let Some(identifier) = self.focused_issue().map(|i| i.identifier.clone()) else {
             return;
         };
-        // The agent may have moved, or the hosts changed since the last look.
-        self.outbox.agents_changed = true;
         let outcome = usecase::agent::jump(
             &self.agents,
             &self.hosted_here,
@@ -96,14 +94,14 @@ impl App {
             &identifier,
             self.herdr,
             self.show.as_deref(),
+            self.hands == Hands::Control,
         );
-        let pane = matches!(
-            outcome,
-            Ok(usecase::agent::Request::OpenPane { .. } | usecase::agent::Request::ClosePane)
-        );
-        if pane && self.refuse_control() {
+        if outcome == Err(usecase::Refusal::KeyboardOnly) {
+            self.refuse_control();
             return;
         }
+        // The agent may have moved, or the hosts changed since the last look.
+        self.outbox.agents_changed = true;
         self.run(outcome);
     }
 
