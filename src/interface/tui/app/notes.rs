@@ -48,13 +48,22 @@ impl App {
     }
 
     /// `Ctrl+S`: send the notes as one prompt. Not from the control channel
-    /// while an agent's pane is open, as they would reach its terminal.
+    /// wherever they would reach an agent (`notes::send`).
     pub fn send_notes(&mut self) {
-        if self.pane.is_some() && self.refuse_control() {
+        let view = self.view_label();
+        let control = self.hands == Hands::Control;
+        let sent = notes::send(
+            &mut self.notes,
+            view,
+            self.herdr,
+            control,
+            self.pane.is_some(),
+        );
+        if sent == Err(crate::core::usecase::Refusal::KeyboardOnly) {
+            self.refuse_control();
             return;
         }
-        let view = self.view_label();
-        match notes::send(&mut self.notes, view, self.herdr) {
+        match sent {
             Ok(Delivery::Herdr(request)) => self.request(request),
             Ok(Delivery::Clipboard(text)) => {
                 self.outbox.clipboard = Some(text);
