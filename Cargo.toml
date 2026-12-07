@@ -20,6 +20,9 @@ exclude = [
     "agent-plugin/",
     ".claude-plugin/",
     ".agents/",
+    ".claude/",
+    "docs/superpowers/",
+    "skills-lock.json",
 ]
 
 [features]
