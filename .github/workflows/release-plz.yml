@@ -1,3 +1,6 @@
+# This workflow publishes to crates.io and attaches release binaries, so only
+# the renamed repository (jcgruesome/lineup) may run it. Every job is skipped
+# anywhere else, including this fork under its current name.
 name: Release-plz
 
 permissions:
@@ -19,6 +22,7 @@ concurrency:
 jobs:
   release-plz:
     name: Release-plz
+    if: github.repository == 'jcgruesome/lineup'
     runs-on: ubuntu-latest
     outputs:
       releases_created: ${{ steps.release-plz.outputs.releases_created }}
@@ -41,7 +45,7 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     needs: release-plz
-    if: needs.release-plz.outputs.releases_created == 'true'
+    if: github.repository == 'jcgruesome/lineup' && needs.release-plz.outputs.releases_created == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
