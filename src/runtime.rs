@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::core::entity::{Hosted, Origin};
+use crate::core::entity::{Hosted, Origin, PaneCommand};
 use crate::core::message::Message;
 use crate::core::usecase::{Request, agent, favorite, issue, notes, project};
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -617,12 +617,15 @@ impl Runtime {
 }
 
 /// How far the app reaches into an agent's pane, noted before an action of
-/// the control channel so that whatever the action added can be undone.
+/// the control channel so that whatever the action changed can be undone.
+/// A snapshot, not a count, so an action that took one thing out and put
+/// another in is caught too.
 struct Reach {
     /// What was queued for the pane's engine.
-    sent: usize,
-    /// The `OpenPane` and `ClosePane` requests queued.
-    asked: usize,
+    sent: Vec<PaneCommand>,
+    /// The `OpenPane` and `ClosePane` requests queued, each with where it
+    /// stood in the queue.
+    asked: Vec<(usize, Request)>,
     /// Whether the pane had the keys.
     keys: bool,
 }
@@ -630,35 +633,41 @@ struct Reach {
 impl Reach {
     fn of(app: &App) -> Self {
         Self {
-            sent: app.outbox.pane.len(),
+            sent: app.outbox.pane.clone(),
             asked: app
                 .outbox
                 .requests
                 .iter()
-                .filter(|r| is_pane_request(r))
-                .count(),
+                .enumerate()
+                .filter(|(_, request)| is_pane_request(request))
+                .map(|(at, request)| (at, request.clone()))
+                .collect(),
             keys: pane_has_the_keys(app),
         }
     }
 
-    /// Undo what was added to `app` since `self` was noted: what was queued
-    /// for the pane, the pane requests past those there were, and the keys
-    /// given to the pane. Whether there was anything to undo.
+    /// Undo what changed in `app` since `self` was noted: what is queued
+    /// for the pane and the pane requests are put back as they were, each
+    /// request where it stood, and the keys given to the pane are taken
+    /// back. Requests that are not a pane's stay as the action left them.
+    /// Whether there was anything to undo.
     fn undo(&self, app: &mut App) -> bool {
         let mut slipped = false;
-        if app.outbox.pane.len() > self.sent {
-            app.outbox.pane.truncate(self.sent);
+        if app.outbox.pane != self.sent {
+            app.outbox.pane.clone_from(&self.sent);
             slipped = true;
         }
-        let mut seen = 0;
-        app.outbox.requests.retain(|request| {
-            if !is_pane_request(request) {
-                return true;
+        let asked_now = app.outbox.requests.iter().filter(|r| is_pane_request(r));
+        if !asked_now.eq(self.asked.iter().map(|(_, request)| request)) {
+            app.outbox
+                .requests
+                .retain(|request| !is_pane_request(request));
+            for (at, request) in &self.asked {
+                let at = (*at).min(app.outbox.requests.len());
+                app.outbox.requests.insert(at, request.clone());
             }
-            seen += 1;
-            seen <= self.asked
-        });
-        slipped |= seen > self.asked;
+            slipped = true;
+        }
         if !self.keys && pane_has_the_keys(app) {
             if let Some(pane) = app.pane.as_mut() {
                 pane.keys = Side::Board;
@@ -819,6 +828,62 @@ mod tests {
     use crate::core::usecase::settings;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
+
+    fn open_pane(identifier: &str) -> Request {
+        Request::Agent(agent::Request::OpenPane {
+            identifier: identifier.into(),
+        })
+    }
+
+    fn key(c: char) -> crate::core::entity::PaneCommand {
+        crate::core::entity::PaneCommand::Key(crate::core::entity::PaneKey {
+            code: crate::core::entity::PaneKeyCode::Char(c),
+            ctrl: false,
+            alt: false,
+            shift: false,
+            text: Some(c.to_string()),
+        })
+    }
+
+    /// An action that took a pane request out and put another in, as many
+    /// as there were, is caught and undone: the requests are put back as
+    /// they were, and a board request it added stays.
+    #[test]
+    fn undo_catches_a_pane_request_swapped_for_another() {
+        let mut app = App::new(&Config::default());
+        let board = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
+        app.outbox.requests = [open_pane("ENG-1")].into();
+        let before = Reach::of(&app);
+        app.outbox.requests = [open_pane("ENG-2"), board.clone()].into();
+        assert!(before.undo(&mut app));
+        assert_eq!(app.outbox.requests, [open_pane("ENG-1"), board]);
+    }
+
+    /// An action that took a key queued for the pane out and put another
+    /// in is caught and undone: the queue is put back as it was.
+    #[test]
+    fn undo_catches_a_key_for_the_pane_swapped_for_another() {
+        let mut app = App::new(&Config::default());
+        app.outbox.pane = vec![key('a')];
+        let before = Reach::of(&app);
+        app.outbox.pane = vec![key('b')];
+        assert!(before.undo(&mut app));
+        assert_eq!(app.outbox.pane, [key('a')]);
+    }
+
+    /// An action that reached nothing of the pane has nothing undone.
+    #[test]
+    fn undo_leaves_an_action_that_reached_nothing_of_the_pane() {
+        let mut app = App::new(&Config::default());
+        let board = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
+        app.outbox.requests = [open_pane("ENG-1")].into();
+        app.outbox.pane = vec![key('a')];
+        let before = Reach::of(&app);
+        app.outbox.requests.push_back(board.clone());
+        assert!(!before.undo(&mut app));
+        assert_eq!(app.outbox.requests, [open_pane("ENG-1"), board]);
+        assert_eq!(app.outbox.pane, [key('a')]);
+    }
 
     #[test]
     fn a_frame_reads_as_text_with_wide_characters_whole() {
@@ -1665,6 +1730,74 @@ mod tests {
             assert!(!runtime.app.control_refused);
         }
 
+        /// With a pane open, a command the runtime turns down before it acts
+        /// (a palette title that is not there, an issue key that is not one)
+        /// and a quit each leave the keyboard with the hands, no refusal over,
+        /// and the pane as it was.
+        #[tokio::test]
+        async fn the_hands_are_the_keyboards_again_after_quit_and_turned_down_commands() {
+            let (mut runtime, tx, mut terminal) = controlled();
+            opened(&mut runtime, &mut terminal);
+            board_takes_the_keys(&mut runtime);
+            let unknown = Command::Run {
+                title: "No such command".into(),
+            };
+            let bad = Command::Open {
+                issue: "not a key".into(),
+            };
+            for command in [unknown, bad] {
+                let reply = asked(&mut runtime, &tx, &mut terminal, command.clone());
+                assert!(reply.error.is_some(), "{command:?}: {reply:?}");
+                assert!(!refused(&reply), "{command:?}: {reply:?}");
+                assert_eq!(runtime.app.hands, Hands::Keyboard, "{command:?}");
+                assert!(!runtime.app.control_refused, "{command:?}");
+                assert_eq!(keys(&runtime), Side::Board, "{command:?}");
+                assert!(runtime.app.outbox.pane.is_empty(), "{command:?}");
+                assert!(runtime.app.outbox.requests.is_empty(), "{command:?}");
+            }
+            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Quit);
+            assert_eq!(reply.error, None, "{reply:?}");
+            assert!(runtime.app.should_quit);
+            assert_eq!(runtime.app.hands, Hands::Keyboard);
+            assert!(!runtime.app.control_refused);
+            assert_eq!(keys(&runtime), Side::Board);
+            assert!(runtime.app.outbox.pane.is_empty());
+        }
+
+        /// While the pane covers the board, as on a terminal under 120
+        /// columns, the screen an agent reads is the one line in the pane's
+        /// place, and nothing the agent drew.
+        #[tokio::test]
+        async fn a_pane_that_covers_the_board_is_hidden_from_the_screen() {
+            let (mut runtime, tx, _) = controlled();
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            runtime.draw(&mut terminal).unwrap();
+            opened(&mut runtime, &mut terminal);
+            assert!(runtime.app.pane_covers_board());
+            assert!(
+                text_of(terminal.backend().buffer(), None)
+                    .join("\n")
+                    .contains("secret")
+            );
+            let reply = asked(&mut runtime, &tx, &mut terminal, Command::Screen);
+            let lines = lines(&reply);
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| !l.contains("secret") && !l.contains("Claude Code")),
+                "{lines:#?}"
+            );
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|l| l.contains("ENG-42: an agent's terminal"))
+                    .count(),
+                1,
+                "{lines:#?}"
+            );
+            assert_eq!(reply.screen.as_ref().unwrap()["pane"], "ENG-42");
+        }
+
         /// The screen an agent reads names the issue in the pane's place and
         /// shows nothing the agent drew, not even its title; the board is
         /// read as ever.
@@ -1864,6 +1997,13 @@ mod tests {
             PaneHasKeys,
             /// Opening, with the keys.
             Opening,
+            /// Open beside the board showing an issue's detail, which has the
+            /// keys.
+            DetailBeside,
+            /// Open, with the keys, under the help.
+            HelpOverPane,
+            /// Open, with the keys, under a picker.
+            PickerOverPane,
         }
 
         /// An app with ENG-42 hosted and its pane in `state`, nothing
@@ -1887,10 +2027,22 @@ mod tests {
             if !matches!(state, State::Opening) {
                 app.pane_event(PaneEvent::Opened { cols: 86, rows: 38 }, Instant::now());
             }
-            if matches!(state, State::BoardBeside) {
+            if matches!(state, State::BoardBeside | State::DetailBeside) {
                 let leave = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
                 event::handle(&mut app, Event::Key(leave));
                 assert_eq!(app.pane.as_ref().unwrap().keys, Side::Board);
+            }
+            match state {
+                State::DetailBeside => {
+                    app.open_issue_detail();
+                    assert_eq!(
+                        crate::interface::tui::keys::context(&app),
+                        crate::interface::tui::keys::Ctx::IssueDetail
+                    );
+                }
+                State::HelpOverPane => app.open_help(),
+                State::PickerOverPane => app.open_group_by(),
+                State::BoardBeside | State::PaneHasKeys | State::Opening => {}
             }
             app.outbox.pane.clear();
             app.outbox.requests.clear();
@@ -1972,7 +2124,14 @@ mod tests {
             let mut runtime = runtime_on(app_with_issues());
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
-            for state in [State::BoardBeside, State::PaneHasKeys, State::Opening] {
+            for state in [
+                State::BoardBeside,
+                State::PaneHasKeys,
+                State::Opening,
+                State::DetailBeside,
+                State::HelpOverPane,
+                State::PickerOverPane,
+            ] {
                 let titles = offered_titles(state);
                 let commands = titles
                     .iter()

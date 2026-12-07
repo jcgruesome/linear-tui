@@ -263,26 +263,23 @@ async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
         .await;
 }
 
-/// A client that stops reading is dropped, and the agent runs on.
+/// A client that stops reading is dropped, and the agent runs on. The agent
+/// prints without end, so the host's queue for the client fills however
+/// much a PTY read or a socket buffer holds on this machine, and no more
+/// is printed than that takes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
-    // 4 MB, then a file to say so. A PTY read gives at most a few KB, so
-    // what the host has not yet queued (its backlog of 64 chunks, the PTY's
-    // buffer) is some hundreds of KB, and what a client that reads nothing
-    // can hold (four frames, both socket buffers) is under 1 MB on Linux and
-    // macOS alike: by the time the file appears, the queue has overflowed.
-    let host = start_with(
-        "host-slow",
-        "read x; yes | head -c 4000000; touch printed; cat",
-        |config| config.client_queue = 4,
-    );
+    let host = start_with("host-slow", "read x; yes", |config| {
+        config.client_backlog = 64 * 1024;
+    });
     let mut stalled = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
+    host.until_clients(1).await;
     stalled.send(&Frame::Input(b"\n".to_vec())).await.unwrap();
-    // Read only until the agent's output has begun, then no more until it
-    // has printed it all: the host's queue for this client fills and it is
-    // dropped. Meanwhile the host still answers.
+    // Read only until the agent's output has begun, then no more: the
+    // host's queue for this client fills and it is dropped. Meanwhile the
+    // host still answers.
     let deadline = Instant::now() + PATIENCE;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -295,7 +292,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         }
     }
     client::ask(&host.socket, PATIENCE).await.unwrap();
-    appears(&host.scratch, "printed").await;
+    host.until_clients(0).await;
     // The stalled client's stream ends once it reads what was already sent.
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -303,7 +300,7 @@ async fn a_client_that_stops_reading_is_dropped_and_the_agent_runs_on() {
         match tokio::time::timeout(left, stalled.next()).await {
             Ok(Ok(_)) => continue,
             Ok(Err(_)) => break,
-            Err(_) => panic!("the stalled client was not dropped within {PATIENCE:?}"),
+            Err(_) => panic!("the stalled client's stream did not end within {PATIENCE:?}"),
         }
     }
     // And the agent runs on.
@@ -893,6 +890,64 @@ async fn an_attach_that_waits_too_long_is_refused() {
     assert_ne!(hello.status, AgentStatus::Done);
 }
 
+/// An attacher that waited and then left is not registered when the screen
+/// turns copyable before the loop has heard it left: its connection has
+/// dropped its queue (and sends `Gone` after), so the queue takes nothing,
+/// and the host serves on. Built by hand, as the gap between the two is too
+/// short to hit from outside.
+#[test]
+fn a_waiting_attacher_that_left_is_not_registered() {
+    let scratch = scratch("host-leftwaiting");
+    let (_runtime, mut host) = Host::start(config_for(&scratch, "cat")).unwrap();
+    let (queue, frames) = mpsc::channel(host.client_queue);
+    drop(frames);
+    let (kill, _killed) = oneshot::channel();
+    let now = Instant::now();
+    let waiting = Pending {
+        client: Client::new(queue, kill),
+        cols: 100,
+        rows: 30,
+        fg: None,
+        bg: None,
+        since: now,
+    };
+    host.pending.insert(7, waiting);
+    assert!(copyable(&host.term));
+    host.register_pending(now).unwrap();
+    assert!(host.pending.is_empty());
+    assert!(host.clients.is_empty());
+}
+
+/// A client is dropped for how far behind it is in bytes of output, not in
+/// frames: thousands of small frames it has not taken keep it, as does
+/// output up to the backlog; what it takes makes room again; and the frame
+/// that would put it past the backlog drops it. A PTY read gives as little
+/// as 1 KB, so a bound in frames dropped a client that reads, only not as
+/// fast as the agent prints for a moment, after a fraction of a second.
+#[test]
+fn a_client_is_dropped_for_the_bytes_it_is_behind_not_the_frames() {
+    let scratch = scratch("host-behind");
+    let mut config = config_for(&scratch, "cat");
+    config.client_backlog = 10_000;
+    let (_runtime, mut host) = Host::start(config).unwrap();
+    let (queue, mut frames) = mpsc::channel(host.client_queue);
+    let (kill, _killed) = oneshot::channel();
+    host.clients.insert(7, Client::new(queue, kill));
+    for _ in 0..5000 {
+        host.broadcast(&Frame::Output(vec![b'x']));
+    }
+    host.broadcast(&Frame::State(AgentStatus::Working));
+    host.broadcast(&Frame::Output(vec![b'y'; 5000]));
+    assert!(host.clients.contains_key(&7), "dropped at the backlog");
+    for _ in 0..100 {
+        frames.try_recv().unwrap();
+    }
+    host.broadcast(&Frame::Output(vec![b'z'; 100]));
+    assert!(host.clients.contains_key(&7), "what it took made no room");
+    host.broadcast(&Frame::Output(vec![b'z']));
+    assert!(!host.clients.contains_key(&7), "kept past the backlog");
+}
+
 /// Clients are told of the exit once the output has ended, and not before.
 #[test]
 fn the_exit_waits_for_the_output_to_end() {
@@ -1003,6 +1058,47 @@ async fn the_exit_comes_after_the_last_output() {
         );
         drop(host);
     }
+}
+
+/// The loop tells the exit only once output has stopped for the drain,
+/// counted from the later of the exit and the last output, and so never
+/// before output that comes after the exit. Driven through the loop's own
+/// handler, with the events and the times given: with a real PTY no output
+/// comes after the exit, since the agent, its session's leader, hangs up
+/// (Linux) or revokes (macOS) the terminal as it exits, and the output
+/// ends with it. Counted from the exit alone, the drain would tell the exit
+/// at 500 ms, before the output at 600 ms.
+#[test]
+fn the_exit_is_told_after_output_that_follows_it() {
+    let scratch = scratch("host-drainloop");
+    let (_runtime, mut host) = Host::start(config_for(&scratch, "cat")).unwrap();
+    let (queue, mut frames) = mpsc::channel(host.client_queue);
+    let (kill, _killed) = oneshot::channel();
+    host.clients.insert(7, Client::new(queue, kill));
+    let exit = Instant::now();
+    let ms = |n: u64| exit + Duration::from_millis(n);
+    let mut told = Vec::new();
+    let mut take = |frames: &mut mpsc::Receiver<Frame>| {
+        while let Ok(frame) = frames.try_recv() {
+            match frame {
+                Frame::Output(bytes) => told.push(String::from_utf8(bytes).unwrap()),
+                Frame::Exited => told.push("exited".to_owned()),
+                _ => {}
+            }
+        }
+        told.clone()
+    };
+    let exited = Event::Agent(FromAgent::Exited(Ok("exit status: 0".into())));
+    host.handle(exited, exit).unwrap();
+    host.handle(Event::Agent(FromAgent::Output(b"late".to_vec())), ms(300))
+        .unwrap();
+    host.handle(Event::Tick, ms(500)).unwrap();
+    host.handle(Event::Agent(FromAgent::Output(b"last".to_vec())), ms(600))
+        .unwrap();
+    host.handle(Event::Tick, ms(1099)).unwrap();
+    assert_eq!(take(&mut frames), ["late", "last"]);
+    host.handle(Event::Tick, ms(1100)).unwrap();
+    assert_eq!(take(&mut frames), ["late", "last", "exited"]);
 }
 
 proptest! {
