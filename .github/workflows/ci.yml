@@ -115,31 +115,68 @@ jobs:
           rustup target add x86_64-unknown-linux-gnu
           cargo build --locked --features agent-terminal --target x86_64-unknown-linux-gnu
 
-  # Nothing else builds a release binary with the feature (release-plz.yml
-  # builds its binaries without it), so every change proves one builds here.
-  # The binary is kept as a workflow artifact only: this job publishes
-  # nothing.
+  # The release publishes before it builds, so a release build that fails
+  # shows only after publishing. This job builds every target release-plz.yml's
+  # build job builds, with the same runners, setup, and features, so a failure
+  # shows on the pull request. Keep the matrix and steps in step with it. The
+  # binary is kept as a workflow artifact only: this job publishes nothing.
   release-build:
-    name: Release build (${{ matrix.os }})
+    name: Release build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: stable
-      # Linux builds ghostty-vt from source; macOS downloads a prebuilt library.
+          targets: ${{ matrix.target }}
+      # The embedded terminal (`agent-terminal`) links ghostty-vt: Linux builds
+      # it from source with Zig, the Apple targets download a prebuilt library
+      # for the target. Windows has no embedded terminal.
       - if: runner.os == 'Linux'
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo build --release --locked --features agent-terminal
+        with:
+          key: ${{ matrix.target }}
+      - name: Build (Unix, with the embedded terminal)
+        if: runner.os != 'Windows'
+        run: cargo build --release --locked --features agent-terminal --target ${{ matrix.target }}
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linear-tui-agent-terminal-${{ runner.os }}-${{ runner.arch }}
-          path: target/release/linear-tui
+          name: linear-tui-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/linear-tui
+            target/${{ matrix.target }}/release/linear-tui.exe
           if-no-files-found: error
+
+  # release-plz publishes with `cargo publish`, which packages the crate and
+  # builds it from the package. The dry run does the same without a token and
+  # publishes nothing, so a file missing from the package fails here.
+  publish-dry-run:
+    name: Publish dry run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo publish --dry-run --locked
