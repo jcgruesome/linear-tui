@@ -262,7 +262,7 @@ mod tests {
         fn now(&self) -> u64 {
             unreachable!()
         }
-        fn handoff_command(&self, _: &Path) -> Option<String> {
+        fn handoff_command(&self, _: &Path) -> Result<Option<String>> {
             unreachable!()
         }
         fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
