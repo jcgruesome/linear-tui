@@ -16,6 +16,7 @@ mod harness;
 pub mod ids;
 mod instance;
 mod issue;
+mod launch;
 mod note;
 mod page;
 mod pane;
@@ -34,12 +35,16 @@ pub use harness::*;
 pub use ids::*;
 pub use instance::*;
 pub use issue::*;
+pub use launch::*;
 pub use note::*;
 pub use page::*;
 pub use pane::*;
 pub use preset::*;
 pub use project::*;
 // `settings::Origin` is left out: `instance::Origin` already has that name here.
-pub use settings::{DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition};
+pub use settings::{
+    DEFINITIONS, Definition, Key, Kind, Section, Settings, Value, definition, is_full_path,
+    is_team_key,
+};
 pub use team::*;
 pub use view::*;

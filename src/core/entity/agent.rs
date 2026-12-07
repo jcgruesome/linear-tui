@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::IssueId;
+use super::{Embedded, IssueId};
 
 /// Where an agent was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -54,14 +54,45 @@ pub struct Hosted {
     pub title: String,
     /// Whether this linear-tui can show it: same protocol and emulator.
     pub showable: bool,
+    /// Why linear-tui's launcher stopped before the agent started, for a
+    /// host whose launch failed; `None` for any other.
+    pub launch_failed: Option<LaunchFailure>,
+}
+
+/// A step of an embedded hand-off's launcher that failed before the agent
+/// started, as the launcher recorded it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchFailure {
+    /// The step, as the launcher words it: `running setup`.
+    pub step: String,
+    /// Why it failed.
+    pub reason: String,
 }
 
 impl Hosted {
+    /// The agent's own words: those after `--` when the host runs
+    /// linear-tui's launcher (`<program> agent launch <file> -- …`), else the
+    /// whole command.
+    pub fn agent_words(&self) -> &[String] {
+        match self.command.as_slice() {
+            [_, agent, launch, _, dashes, words @ ..]
+                if agent == "agent"
+                    && launch == "launch"
+                    && dashes == "--"
+                    && !words.is_empty() =>
+            {
+                words
+            }
+            whole => whole,
+        }
+    }
+
     /// The agent as the rest of linear-tui sees any agent: its pane is its
-    /// identifier, and it is named by the program it runs.
+    /// identifier, and it is named by the program it runs (the agent, not
+    /// the launcher that became it).
     pub fn link(&self) -> AgentLink {
         let agent = self
-            .command
+            .agent_words()
             .first()
             .and_then(|program| std::path::Path::new(program).file_name())
             .map(|name| name.to_string_lossy().into_owned())
@@ -71,7 +102,10 @@ impl Hosted {
             workspace: None,
             workspace_label: None,
             agent,
-            status: self.status,
+            status: match self.launch_failed {
+                Some(_) => AgentStatus::Failed,
+                None => self.status,
+            },
             cwd: Some(self.cwd.clone()),
             issue: Some(self.identifier.clone()),
             source: AgentSource::Host,
@@ -96,6 +130,9 @@ pub enum AgentStatus {
     Blocked,
     Idle,
     Done,
+    /// linear-tui's launcher stopped before the agent started (the
+    /// worktree, `setup`, or the agent itself failed).
+    Failed,
     #[serde(other)]
     Unknown,
 }
@@ -107,19 +144,21 @@ impl AgentStatus {
             Self::Blocked => "waiting for you",
             Self::Idle => "idle",
             Self::Done => "done",
+            Self::Failed => "launch failed",
             Self::Unknown => "unknown",
         }
     }
 
     /// Which of several agents on one issue to show: the one that needs you,
-    /// then the one at work.
+    /// then one whose launch failed, then the one at work.
     pub fn rank(self) -> u8 {
         match self {
             Self::Blocked => 0,
-            Self::Working => 1,
-            Self::Done => 2,
-            Self::Idle => 3,
-            Self::Unknown => 4,
+            Self::Failed => 1,
+            Self::Working => 2,
+            Self::Done => 3,
+            Self::Idle => 4,
+            Self::Unknown => 5,
         }
     }
 }
@@ -160,12 +199,23 @@ impl Handoff {
     }
 }
 
-/// What starting a coding agent on an issue takes: the command the user
-/// configured, and what it is told about the issue.
+/// How a hand-off starts its agent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Starter {
+    /// The user's `handoff` command, shell text run as before
+    /// (`terminal = "command"`).
+    Command(String),
+    /// linear-tui's own terminal: a hosted agent running linear-tui's
+    /// launcher, which makes the worktree and becomes the agent.
+    Embedded(Box<Embedded>),
+}
+
+/// What starting a coding agent on an issue takes: how it starts, and what
+/// it is told about the issue.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
-    /// The shell command that starts the agent.
-    pub command: String,
+    /// How the agent starts.
+    pub starter: Starter,
     pub issue_id: IssueId,
     /// `ENG-42`.
     pub identifier: String,
@@ -215,6 +265,7 @@ mod tests {
     fn an_agent_waiting_for_you_shows_before_one_at_work() {
         let order = [
             AgentStatus::Blocked,
+            AgentStatus::Failed,
             AgentStatus::Working,
             AgentStatus::Done,
             AgentStatus::Idle,
@@ -232,13 +283,84 @@ mod tests {
             AgentStatus::Blocked,
             AgentStatus::Idle,
             AgentStatus::Done,
+            AgentStatus::Failed,
             AgentStatus::Unknown,
         ]
         .map(AgentStatus::label);
         assert_eq!(
             labels,
-            ["working", "waiting for you", "idle", "done", "unknown"]
+            [
+                "working",
+                "waiting for you",
+                "idle",
+                "done",
+                "launch failed",
+                "unknown"
+            ]
         );
+    }
+
+    /// A host running `command`, on ENG-1.
+    fn host_running(command: &[&str]) -> Hosted {
+        Hosted {
+            identifier: "ENG-1".into(),
+            organization: None,
+            command: command.iter().map(|w| w.to_string()).collect(),
+            cwd: PathBuf::from("/r"),
+            status: AgentStatus::Working,
+            title: String::new(),
+            showable: true,
+            launch_failed: None,
+        }
+    }
+
+    /// A host whose launcher failed is marked as a failed launch, not as an
+    /// agent that finished.
+    #[test]
+    fn a_host_whose_launch_failed_is_marked_so() {
+        let mut host = host_running(&[
+            "/x/linear-tui",
+            "agent",
+            "launch",
+            "/s/f.json",
+            "--",
+            "claude",
+        ]);
+        host.status = AgentStatus::Done;
+        assert_eq!(host.link().status, AgentStatus::Done);
+        host.launch_failed = Some(LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        });
+        assert_eq!(host.link().status, AgentStatus::Failed);
+    }
+
+    /// A host running linear-tui's launcher is named after the agent the
+    /// launcher becomes, by the words after `--`.
+    #[test]
+    fn a_launchers_host_is_named_after_its_agent() {
+        let host = host_running(&[
+            "/x/linear-tui",
+            "agent",
+            "launch",
+            "/s/f.json",
+            "--",
+            "claude",
+            "--x",
+        ]);
+        assert_eq!(host.agent_words(), ["claude", "--x"]);
+        assert_eq!(host.link().agent, "claude");
+    }
+
+    /// Any other host is named by the program it runs, its words all its
+    /// own.
+    #[test]
+    fn any_other_host_is_named_by_its_program() {
+        let host = host_running(&["/usr/bin/claude", "--verbose"]);
+        assert_eq!(host.agent_words(), ["/usr/bin/claude", "--verbose"]);
+        assert_eq!(host.link().agent, "claude");
+        let bare = host_running(&["/x/linear-tui", "agent", "launch", "/s/f.json", "--"]);
+        assert_eq!(bare.agent_words().len(), 5);
     }
 
     /// A hand-off says what it did once herdr took it.

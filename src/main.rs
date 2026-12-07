@@ -59,11 +59,22 @@ enum Mode {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+
+    // An embedded hand-off's launcher becomes the agent, in the agent's
+    // terminal: it logs nothing and starts no runtime, and returns only to
+    // say which step failed.
+    if args.get(1).map(String::as_str) == Some("agent")
+        && args.get(2).map(String::as_str) == Some("launch")
+    {
+        let failure = infra::launch::launcher::launch_from_args(&args[3..]);
+        eprintln!("{failure}");
+        std::process::exit(1);
+    }
+
     // The log goes to a file, so a host (whose stdout carries its one ready
     // line) logs as every other launch does.
     let _log_guard = logging::init();
-
-    let args: Vec<String> = std::env::args().collect();
 
     // A hosted agent's host builds a runtime of its own on the thread that
     // owns its terminal, so it runs outside the one every other launch uses.

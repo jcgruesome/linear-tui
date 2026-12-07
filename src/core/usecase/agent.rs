@@ -15,9 +15,11 @@ use std::path::Path;
 
 use super::{Refusal, issue};
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, HostStart, Hosted, IssueId, Launch,
-    Notes, PaneModes, ProfileFolder, Show, StateType, WorkflowState, harness, is_identifier,
-    plain_words,
+    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Embedded, GitCheck,
+    HandoffSettings, HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, PaneModes,
+    ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal, WorkflowState, WorktreeKind,
+    WorktreePlan, harness, is_branch_name, is_identifier, is_issue_worktree, plain_words, slug,
+    worktree_path,
 };
 use crate::core::store::Store;
 
@@ -26,8 +28,11 @@ use crate::core::store::Store;
 pub enum Request {
     /// Bring an agent's pane to the front.
     Focus { pane: String },
-    /// Run the user's hand-off command, which starts an agent on an issue.
+    /// Start a coding agent on an issue: run the user's hand-off command,
+    /// or linear-tui's launcher in its own terminal.
     Launch(Launch),
+    /// Look at a repository before a hand-off in linear-tui's own terminal.
+    Inspect(Inspect),
     /// Run the user's show command, which brings an agent beside linear-tui
     /// or sends it back.
     Show(Show),
@@ -60,7 +65,10 @@ pub struct HostedRows {
 /// ones still running mark their issue's row and count as working on it. One
 /// that has exited marks its row as done for as long as its host keeps its
 /// last screen, which `g w` shows; it does not count as working, so its issue
-/// can be handed off again.
+/// can be handed off again. One whose launch failed before the agent started
+/// (the worktree, `setup`, or the agent itself, in linear-tui's own
+/// terminal) marks its row as a failed launch, not as done, so it is not
+/// taken for an agent that finished; it counts as exited too.
 pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
     let hosted: Vec<Hosted> = hosted
         .iter()
@@ -73,7 +81,13 @@ pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows 
 
 /// Whether a link is a hosted agent still running.
 fn is_running_hosted(agent: &AgentLink) -> bool {
-    agent.source == AgentSource::Host && agent.status != AgentStatus::Done
+    agent.source == AgentSource::Host && !has_exited(agent.status)
+}
+
+/// Whether a status is that of an agent that has exited: it finished, or
+/// its launch failed before it started.
+fn has_exited(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Done | AgentStatus::Failed)
 }
 
 /// **See which agent works on an issue.**
@@ -323,77 +337,176 @@ pub struct Turn {
 
 /// The settings that choose the agent, as the config gives them.
 #[derive(Debug, Default)]
-pub struct Chosen<'a> {
+struct Chosen<'a> {
     /// `agent.harness`.
-    pub harness: Option<&'a str>,
+    harness: Option<&'a str>,
     /// `agent.harness_command`.
-    pub command: Option<&'a str>,
+    command: Option<&'a str>,
     /// `agent.harness_profile`: the folder, and how the user reads it.
-    pub profile: Option<&'a ProfileFolder>,
+    profile: Option<&'a ProfileFolder>,
 }
+
+/// The longest first message an embedded hand-off gives its agent, in
+/// bytes: it is the agent's last argument, and a system refuses to start a
+/// program whose arguments are too long (about 128 KiB on Linux), which
+/// would only show after the issue moved.
+pub const PROMPT_LIMIT: usize = 96 * 1024;
+
+/// The last line of the prompt when a worktree is made for the agent.
+pub const WORKTREE_LINE: &str =
+    "This worktree is the checkout for this issue. Do not create another.";
 
 /// **Hand an issue off to a coding agent** (`g h`, or `linear-tui issue
 /// handoff`).
 ///
-/// The user's own command starts the agent, in a new terminal pane and its
-/// own checkout; linear-tui only runs it, with the issue's identifier, title,
-/// URL, and branch. Without a configured command the user is told which
-/// setting to add. Until Linear has said who the user is, nothing is handed
-/// off, since the issue is to be assigned to them. An issue linear-tui does
-/// not hold cannot be handed off: there is nothing to tell the agent about
-/// it. An issue an agent already works on is not handed off a second time:
-/// the user is pointed to that agent instead.
+/// Until Linear has said who the user is, nothing is handed off, since the
+/// issue is to be assigned to them. An issue linear-tui does not hold cannot
+/// be handed off: there is nothing to tell the agent about it. An issue an
+/// agent already works on is not handed off a second time: the user is
+/// pointed to that agent instead. A hosted agent that has exited does not
+/// count as working on the issue, so the issue can be handed off again.
 ///
 /// The agent's first message names the issue and its URL, carries every note
 /// the user wrote about the issue in the order written, and says in one
 /// sentence where linear-tui has the description and the comments. Notes
 /// about other issues or about the view stay behind. Nothing changes yet,
-/// neither the issue nor the notes: that waits until the command has run
+/// neither the issue nor the notes: that waits until the agent has started
 /// ([`handed_off`]), so a hand-off that fails to start leaves everything as
-/// it was. A hosted agent that has exited does not count as working on the
-/// issue, so the issue can be handed off again.
+/// it was.
 ///
-/// When the settings choose a coding agent, the launch names how to start
-/// it; with none chosen, the launch names none. An agent in the table starts
-/// with its program and its words, and is named as the table names it
-/// (Claude Code). `custom` starts with the words of `harness_command`, and is
-/// named by its first word; that command is ignored for any other agent. A
-/// profile folder goes in the variable that names it for the chosen agent.
+/// An agent in the table starts with its program and its words, and is
+/// named as the table names it (Claude Code). `custom` starts with the words
+/// of `harness_command`, and is named by its first word; that command is
+/// ignored for any other agent. A profile folder goes in the variable that
+/// names it for the chosen agent. Some choices are refused, in this order: a
+/// `custom` agent with no command, or a blank one (the user is told which
+/// setting to add), before its profile is looked at; then a profile folder
+/// for `custom`, or for an agent that has no such variable; and a profile
+/// folder with no agent chosen.
 ///
-/// Some choices are refused. They come after the refusals above, and in this
-/// order: a `custom` agent with no command, or a blank one (the user is told
-/// which setting to add), before its profile is looked at; then a profile
-/// folder for `custom`, or for an agent that has no such variable; and a
-/// profile folder with no agent chosen.
+/// Where the agent starts is the setting `terminal` of the directory
+/// linear-tui runs in.
+///
+/// With `terminal = "command"`, the user's own hand-off command starts the
+/// agent, in a new terminal pane and its own checkout; linear-tui only runs
+/// it, with the issue's identifier, title, URL, and branch. Without a
+/// configured command the user is told which setting to add, before
+/// anything else. The agent is the one chosen for the directory linear-tui
+/// runs in; with none chosen, the launch names none and the command decides.
+/// Nothing below applies.
+///
+/// With `terminal = "embedded"`, linear-tui starts the agent in its own
+/// terminal. A build without that terminal says how to get one, before
+/// anything else. The repository is the issue's team's: the one linear-tui
+/// runs in when it is one of the team's repositories, else the team's
+/// first; a team with no repositories set works in the one linear-tui runs
+/// in. That repository's own settings apply, each from its own entry, else
+/// `[agent]`: for the repository linear-tui runs in, its own entry is the
+/// one that applies to the folder it runs in, as Settings shows it (a
+/// subfolder's or a worktree's own entry counts); for any other, the entry
+/// of its root. With no coding agent set, the user is told where to choose
+/// one, before the refusals about the agent's command and profile above. A
+/// git worktree needs Linear's branch name for the issue, and one git can
+/// make (by the rules of `git check-ref-format --branch`), so a name git
+/// would refuse is refused before the issue moves; a worktree made by a
+/// command needs that command. Notes so long that the agent's first
+/// message would pass 96 KiB are refused too, as the system would refuse to
+/// start the agent with them. An agent's program given as a relative path
+/// (`./bin/agent`) is refused: it would be looked for from linear-tui's
+/// folder but run from the worktree.
+///
+/// Then the repository is looked at first: the hand-off asks for that, and
+/// is asked again with what was found. What was found about another issue,
+/// another repository, another branch or another agent (the settings
+/// changed in between) is not trusted: the hand-off asks to look again.
+/// With what was found, it is refused when the folder is not a git
+/// repository (naming the team's setting when no list of the team's chose
+/// it), or is a folder inside another git repository rather than one of its
+/// own (naming that repository, where a branch would otherwise be made), is
+/// a bare repository, or is one git will not work in as someone else owns
+/// it (each said as such), when the agent's program is not on `PATH`, and when a worktree of
+/// the issue is already there (one whose path names the identifier between
+/// a `-` or `/` and a `-` or its end; the repository's own folder never
+/// counts). A git worktree is also refused when the issue's branch is
+/// already there, and needs a remote: the only one, else `origin`; none, or
+/// several without `origin`, is refused, and so is a remote whose default
+/// branch is not known locally. A worktree command makes its own branch, so
+/// an existing one is left to it.
+///
+/// The launch then names the repository, the worktree to make (a git one at
+/// `worktree_dir/<slug>`, from the remote's default branch, the slug being
+/// the branch after its last `/`, cut to 48 characters; the command's; or
+/// none), `setup`, and the organisation on screen, which the hosted agent is
+/// listed under. When a worktree is made, the prompt ends by saying it is
+/// the issue's checkout.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
-    command: Option<&str>,
-    chosen: &Chosen,
+    settings: &HandoffSettings,
+    panes: bool,
+    looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
-    let command = command.ok_or(Refusal::NoHandoffCommand)?;
+    match settings.terminal {
+        Terminal::Command => {
+            let command = settings
+                .handoff
+                .as_deref()
+                .ok_or(Refusal::NoHandoffCommand)?;
+            let issue = issue_to_hand_off(store, agents, issue_id)?;
+            let agent = start_of(&Chosen {
+                harness: settings.here_harness.as_deref(),
+                command: settings.harness_command.as_deref(),
+                profile: settings.here_profile.as_ref(),
+            })?;
+            let (prompt, notes) = prompt_for(issue, notes);
+            Ok(Request::Launch(Launch {
+                starter: Starter::Command(command.to_string()),
+                issue_id: issue_id.clone(),
+                identifier: issue.identifier.clone(),
+                title: issue.title.clone(),
+                url: issue.url.clone().unwrap_or_default(),
+                branch: issue.branch_name.clone().unwrap_or_default(),
+                prompt,
+                notes,
+                agent,
+            }))
+        }
+        Terminal::Embedded => embedded(store, agents, notes, issue_id, settings, panes, looked),
+    }
+}
+
+/// The issue to hand off, once the user is known, the issue held, and no
+/// agent at work on it.
+fn issue_to_hand_off<'a>(
+    store: &'a Store,
+    agents: &[AgentLink],
+    issue_id: &IssueId,
+) -> Result<&'a Issue, Refusal> {
     if store.viewer_id.is_none() {
         return Err(Refusal::ViewerNotLoaded);
     }
     let issue = store.issue(issue_id).ok_or(Refusal::IssueNotLoaded)?;
     let working: Vec<AgentLink> = agents
         .iter()
-        .filter(|a| !(a.source == AgentSource::Host && a.status == AgentStatus::Done))
+        .filter(|a| !(a.source == AgentSource::Host && has_exited(a.status)))
         .cloned()
         .collect();
     if agent_for(&working, &issue.identifier).is_some() {
         return Err(Refusal::AgentAlreadyOn(issue.identifier.clone()));
     }
-    let agent = start_of(chosen)?;
-    let url = issue.url.clone().unwrap_or_default();
+    Ok(issue)
+}
+
+/// The agent's first message about `issue`, and how many notes went in.
+fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     let about: Vec<String> = notes
         .about(&issue.identifier)
         .map(|note| format!("- {}", note.body.replace('\n', "\n  ")))
         .collect();
     let mut prompt = format!("Work on {}: {}\n", issue.identifier, issue.title);
-    if !url.is_empty() {
+    if let Some(url) = issue.url.as_deref().filter(|url| !url.is_empty()) {
         prompt.push_str(&format!("{url}\n"));
     }
     prompt.push('\n');
@@ -404,16 +517,163 @@ pub fn hand_off(
         "(`linear-tui issue show {}` has the description and the comments.)",
         issue.identifier
     ));
+    (prompt, about.len())
+}
+
+/// The embedded half of [`hand_off`].
+fn embedded(
+    store: &Store,
+    agents: &[AgentLink],
+    notes: &Notes,
+    issue_id: &IssueId,
+    settings: &HandoffSettings,
+    panes: bool,
+    looked: Option<&Checkout>,
+) -> Result<Request, Refusal> {
+    if !panes {
+        return Err(Refusal::NoEmbeddedTerminal);
+    }
+    let issue = issue_to_hand_off(store, agents, issue_id)?;
+    let identifier = &issue.identifier;
+    let team = identifier
+        .rsplit_once('-')
+        .map_or(identifier.as_str(), |(key, _)| key);
+    let (repository, from) = settings.repository_for(team);
+    let resolved = settings.resolve(&repository);
+    let harness = resolved.harness.as_deref().ok_or(Refusal::NoHarness)?;
+    let agent = start_of(&Chosen {
+        harness: Some(harness),
+        command: settings.harness_command.as_deref(),
+        profile: resolved.harness_profile.as_ref(),
+    })?
+    .expect("an agent is chosen when harness is set");
+    let branch = issue.branch_name.clone().unwrap_or_default();
+    match resolved.worktree {
+        WorktreeKind::Git if branch.is_empty() => {
+            return Err(Refusal::NoBranchName(identifier.clone()));
+        }
+        WorktreeKind::Git if !is_branch_name(&branch) => {
+            return Err(Refusal::BadBranchName {
+                identifier: identifier.clone(),
+                branch,
+            });
+        }
+        WorktreeKind::Command if resolved.worktree_command.is_none() => {
+            return Err(Refusal::NoWorktreeCommand);
+        }
+        _ => {}
+    }
+    let (mut prompt, notes) = prompt_for(issue, notes);
+    // Counted with the worktree line, which most launches end with.
+    if prompt.len() + 2 + WORKTREE_LINE.len() > PROMPT_LIMIT {
+        return Err(Refusal::PromptTooLong(identifier.clone()));
+    }
+    let program = agent.command[0].clone();
+    if program.contains('/') && !program.starts_with('/') {
+        return Err(Refusal::RelativeProgram(program));
+    }
+    let checkout = looked.filter(|c| {
+        c.issue_id == *issue_id
+            && c.repository == repository
+            && c.branch == branch
+            && c.program == program
+    });
+    let Some(checkout) = checkout else {
+        return Ok(Request::Inspect(Inspect {
+            issue_id: issue_id.clone(),
+            repository,
+            branch,
+            program,
+        }));
+    };
+    let shown = repository.display().to_string();
+    match &checkout.git {
+        GitCheck::Repository => {}
+        GitCheck::NotARepository => {
+            return Err(Refusal::NotARepository {
+                path: shown,
+                team: (from == RepoFrom::Here).then(|| team.to_string()),
+            });
+        }
+        GitCheck::Bare => return Err(Refusal::BareRepository(shown)),
+        GitCheck::Untrusted => return Err(Refusal::UntrustedRepository(shown)),
+        GitCheck::Inside(outer) => {
+            return Err(Refusal::NotOwnRepository {
+                path: shown,
+                outer: outer.display().to_string(),
+            });
+        }
+    }
+    if !checkout.program_found {
+        return Err(Refusal::NotOnPath(program));
+    }
+    if let Some(found) = checkout
+        .worktrees
+        .iter()
+        .find(|w| is_issue_worktree(w, identifier))
+    {
+        return Err(Refusal::WorktreeExists {
+            identifier: identifier.clone(),
+            path: found.display().to_string(),
+        });
+    }
+    let worktree = match resolved.worktree {
+        WorktreeKind::Git => {
+            if checkout.branch_exists {
+                return Err(Refusal::BranchExists {
+                    branch,
+                    path: shown,
+                });
+            }
+            let remote = match checkout.remotes.as_slice() {
+                [] => return Err(Refusal::NoRemote(shown)),
+                [one] => one,
+                several => several
+                    .iter()
+                    .find(|r| r.name == "origin")
+                    .ok_or_else(|| Refusal::WhichRemote(shown.clone()))?,
+            };
+            let head = remote
+                .head
+                .clone()
+                .ok_or_else(|| Refusal::NoDefaultBranch {
+                    remote: remote.name.clone(),
+                    path: shown.clone(),
+                })?;
+            WorktreePlan::Git {
+                path: worktree_path(&repository, &resolved.worktree_dir, &slug(&branch)),
+                branch: branch.clone(),
+                remote: remote.name.clone(),
+                head,
+            }
+        }
+        WorktreeKind::Command => WorktreePlan::Command(
+            resolved
+                .worktree_command
+                .clone()
+                .expect("a worktree command was checked to be set"),
+        ),
+        WorktreeKind::None => WorktreePlan::None,
+    };
+    if worktree != WorktreePlan::None {
+        prompt.push_str("\n\n");
+        prompt.push_str(WORKTREE_LINE);
+    }
     Ok(Request::Launch(Launch {
-        command: command.to_string(),
+        starter: Starter::Embedded(Box::new(Embedded {
+            repository,
+            worktree,
+            setup: resolved.setup.clone(),
+            organization: store.organization.as_ref().map(|o| o.id.to_string()),
+        })),
         issue_id: issue_id.clone(),
-        identifier: issue.identifier.clone(),
+        identifier: identifier.clone(),
         title: issue.title.clone(),
-        url,
-        branch: issue.branch_name.clone().unwrap_or_default(),
+        url: issue.url.clone().unwrap_or_default(),
+        branch,
         prompt,
-        notes: about.len(),
-        agent,
+        notes,
+        agent: Some(agent),
     }))
 }
 
@@ -515,7 +775,8 @@ pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
 /// **List hosted agents** (`linear-tui agent list`).
 ///
 /// Every agent the host runs, running or exited, in order of their
-/// identifiers.
+/// identifiers. One whose launch failed before the agent started says so,
+/// with the step that failed, apart from an agent that finished.
 pub fn list(hosted: &[Hosted]) -> Vec<&Hosted> {
     let mut all: Vec<&Hosted> = hosted.iter().collect();
     all.sort_by(|a, b| a.identifier.cmp(&b.identifier));
@@ -544,6 +805,9 @@ pub struct PickedUp {
     /// The profile folder the agent ran under, as the user reads it, when
     /// one is set.
     pub profile: Option<String>,
+    /// The identifier of the agent's pane, for an agent started in
+    /// linear-tui's own terminal; `None` for the user's hand-off command.
+    pub pane: Option<String>,
 }
 
 impl PickedUp {
@@ -578,7 +842,8 @@ impl PickedUp {
     }
 }
 
-/// **A hand-off started.** The command ran, so the issue is picked up.
+/// **A hand-off started.** The command ran, or the agent's host started,
+/// so the issue is picked up.
 ///
 /// An issue with no assignee is assigned to the user; one assigned to
 /// someone else stays theirs. An issue in triage, the backlog, or not yet
@@ -596,6 +861,10 @@ impl PickedUp {
 /// hand-off under the wrong account shows at once. With no agent chosen in
 /// the settings, the recipe chose it, so the words name none. A hand-off
 /// that changed nothing in Linear still names its agent.
+///
+/// An agent started in linear-tui's own terminal has a pane, named by the
+/// issue's identifier, for the caller to open; one the user's command
+/// started has none.
 ///
 /// These rules are judged against the issue as linear-tui holds it when the
 /// command has run; it is not read again from Linear first. When linear-tui
@@ -658,6 +927,7 @@ pub fn handed_off(
         profile: agent
             .and_then(|a| a.profile.as_ref())
             .map(|(_, folder)| folder.shown.clone()),
+        pane: matches!(launch.starter, Starter::Embedded(_)).then(|| launch.identifier.clone()),
     })
 }
 
@@ -865,6 +1135,23 @@ mod tests {
 
     // --------------------------------------------------------- hand off
 
+    /// Settings for `terminal = "command"`: the hand-off command `command`,
+    /// and the agent `chosen` names for the directory linear-tui runs in.
+    fn command_mode(command: Option<&str>, chosen: &Chosen) -> HandoffSettings {
+        HandoffSettings {
+            terminal: Terminal::Command,
+            handoff: command.map(String::from),
+            here_harness: chosen.harness.map(String::from),
+            here_profile: chosen.profile.cloned(),
+            harness_command: chosen.command.map(String::from),
+            here: PathBuf::from("/r/here"),
+            teams: Default::default(),
+            general: Default::default(),
+            here_entry: Default::default(),
+            repositories: Vec::new(),
+        }
+    }
+
     use crate::core::entity::{
         Issue, IssueId, Note, Notes, StateType, Subject, TeamId, User, UserId, WorkflowState,
     };
@@ -933,8 +1220,9 @@ mod tests {
             &[],
             notes,
             &eng_42(),
-            Some("run"),
-            &Chosen::default(),
+            &command_mode(Some("run"), &Chosen::default()),
+            false,
+            None,
         ) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
@@ -946,7 +1234,7 @@ mod tests {
     #[test]
     fn handing_off_asks_for_the_configured_command() {
         let launch = launch(&store_with_eng_42(), &Notes::default());
-        assert_eq!(launch.command, "run");
+        assert_eq!(launch.starter, Starter::Command("run".into()));
         assert_eq!(launch.issue_id, eng_42());
         assert_eq!(launch.identifier, "ENG-42");
         assert_eq!(launch.title, "Checkout fails on empty cart");
@@ -964,8 +1252,9 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
+                &command_mode(None, &Chosen::default()),
+                false,
                 None,
-                &Chosen::default()
             ),
             Err(Refusal::NoHandoffCommand)
         );
@@ -978,8 +1267,9 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            Some("run"),
-            chosen,
+            &command_mode(Some("run"), chosen),
+            false,
+            None,
         )
     }
 
@@ -1157,8 +1447,9 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
+                &command_mode(None, &chosen),
+                false,
                 None,
-                &chosen
             ),
             Err(Refusal::NoHandoffCommand)
         );
@@ -1179,8 +1470,9 @@ mod tests {
                 &agents,
                 &Notes::default(),
                 &eng_42(),
-                Some("run"),
-                &Chosen::default()
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
             ),
             Err(Refusal::AgentAlreadyOn("ENG-42".into()))
         );
@@ -1197,8 +1489,9 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                Some("run"),
-                &Chosen::default()
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
             ),
             Err(Refusal::ViewerNotLoaded)
         );
@@ -1565,8 +1858,9 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            Some("run"),
-            &chosen,
+            &command_mode(Some("run"), &chosen),
+            false,
+            None,
         ) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
@@ -1605,8 +1899,9 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &IssueId::from("elsewhere"),
-                Some("run"),
-                &Chosen::default()
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
             ),
             Err(Refusal::IssueNotLoaded)
         );
@@ -1652,6 +1947,637 @@ mod tests {
         assert_eq!(launch.notes, 2);
     }
 
+    // ------------------------------------------- hand off, own terminal
+
+    use crate::core::entity::{Checkout, Inspect, Remote, RepoSettings};
+
+    /// Settings for linear-tui's own terminal: linear-tui runs in
+    /// `/r/here`, the team ENG works in `/r/acme-app`, the agent is Goose,
+    /// and the worktree is `worktree` (made in the default folder).
+    fn settings(worktree: WorktreeKind) -> HandoffSettings {
+        HandoffSettings {
+            terminal: Terminal::Embedded,
+            handoff: None,
+            here_harness: None,
+            here_profile: None,
+            harness_command: None,
+            here: PathBuf::from("/r/here"),
+            teams: [("ENG".to_string(), vec![PathBuf::from("/r/acme-app")])]
+                .into_iter()
+                .collect(),
+            general: RepoSettings {
+                harness: Some("goose".into()),
+                worktree: Some(worktree),
+                ..RepoSettings::default()
+            },
+            here_entry: Default::default(),
+            repositories: Vec::new(),
+        }
+    }
+
+    /// What looking at `/r/acme-app` for ENG-42 found: a git repository
+    /// with `origin` at `main`, no worktrees, the branch not there yet, and
+    /// Goose on `PATH`.
+    fn checkout() -> Checkout {
+        Checkout {
+            issue_id: eng_42(),
+            repository: PathBuf::from("/r/acme-app"),
+            branch: "me/eng-42-checkout".into(),
+            program: "goose".into(),
+            git: GitCheck::Repository,
+            worktrees: Vec::new(),
+            remotes: vec![Remote {
+                name: "origin".into(),
+                head: Some("main".into()),
+            }],
+            branch_exists: false,
+            program_found: true,
+        }
+    }
+
+    /// ENG-42's store, with the organisation `acme` on screen.
+    fn store_in_acme() -> Store {
+        let mut store = store_with_eng_42();
+        store.organization =
+            Some(serde_json::from_str(r#"{"id":"acme","name":"Acme","urlKey":"acme"}"#).unwrap());
+        store
+    }
+
+    /// A hand-off of ENG-42 in linear-tui's own terminal, with `settings`
+    /// and what was found, if anything.
+    fn embedded_with(
+        settings: &HandoffSettings,
+        looked: Option<&Checkout>,
+    ) -> Result<Request, Refusal> {
+        hand_off(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            settings,
+            true,
+            looked,
+        )
+    }
+
+    /// The launch a hand-off of ENG-42 with `settings` and `looked` makes.
+    fn embedded_launch(settings: &HandoffSettings, looked: &Checkout) -> Launch {
+        match embedded_with(settings, Some(looked)) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    /// What an embedded launch says of how it starts.
+    fn embedded_of(launch: &Launch) -> &Embedded {
+        match &launch.starter {
+            Starter::Embedded(embedded) => embedded,
+            other => panic!("expected an embedded launch, got {other:?}"),
+        }
+    }
+
+    /// Without the embedded terminal, the hand-off is refused first, before
+    /// the user is known.
+    #[test]
+    fn an_embedded_hand_off_without_the_embedded_terminal_is_refused() {
+        let mut store = store_with_eng_42();
+        store.viewer_id = None;
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                &settings(WorktreeKind::Git),
+                false,
+                None
+            ),
+            Err(Refusal::NoEmbeddedTerminal)
+        );
+    }
+
+    /// The hand-off first asks to look at the team's repository, for the
+    /// issue's branch and the agent's program.
+    #[test]
+    fn an_embedded_hand_off_first_asks_to_look_at_the_repository() {
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), None),
+            Ok(Request::Inspect(Inspect {
+                issue_id: eng_42(),
+                repository: PathBuf::from("/r/acme-app"),
+                branch: "me/eng-42-checkout".into(),
+                program: "goose".into(),
+            }))
+        );
+    }
+
+    /// With no coding agent set, the user is told where to choose one.
+    #[test]
+    fn an_embedded_hand_off_without_an_agent_is_refused() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = None;
+        let refusal = embedded_with(&settings, None).unwrap_err();
+        assert_eq!(refusal, Refusal::NoHarness);
+        assert!(refusal.to_string().contains("agent.harness"));
+        assert!(refusal.to_string().contains("(g s)"));
+    }
+
+    /// A custom agent with no command is refused here as in command mode.
+    #[test]
+    fn a_custom_agent_without_a_command_is_refused_in_the_embedded_terminal_too() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = Some("custom".into());
+        assert_eq!(
+            embedded_with(&settings, None),
+            Err(Refusal::NoHarnessCommand)
+        );
+    }
+
+    /// A git worktree needs Linear's branch name for the issue.
+    #[test]
+    fn a_git_worktree_needs_a_branch_name() {
+        let mut store = store_in_acme();
+        store.patch_issue(&eng_42(), |i| i.branch_name = None);
+        assert_eq!(
+            hand_off(
+                &store,
+                &[],
+                &Notes::default(),
+                &eng_42(),
+                &settings(WorktreeKind::Git),
+                true,
+                None
+            ),
+            Err(Refusal::NoBranchName("ENG-42".into()))
+        );
+    }
+
+    /// A git worktree is refused for a branch name git cannot make, before
+    /// anything changes.
+    #[test]
+    fn a_git_worktree_needs_a_branch_name_git_can_make() {
+        for branch in ["me/", "me/..", "a b"] {
+            let mut store = store_in_acme();
+            store.patch_issue(&eng_42(), |i| i.branch_name = Some(branch.into()));
+            assert_eq!(
+                hand_off(
+                    &store,
+                    &[],
+                    &Notes::default(),
+                    &eng_42(),
+                    &settings(WorktreeKind::Git),
+                    true,
+                    None
+                ),
+                Err(Refusal::BadBranchName {
+                    identifier: "ENG-42".into(),
+                    branch: branch.into()
+                }),
+                "{branch}"
+            );
+        }
+    }
+
+    /// Notes too long to pass to the agent are refused before anything
+    /// changes, naming the issue.
+    #[test]
+    fn notes_too_long_for_the_embedded_terminal_are_refused() {
+        let hand = |notes: &Notes| {
+            hand_off(
+                &store_in_acme(),
+                &[],
+                notes,
+                &eng_42(),
+                &settings(WorktreeKind::Git),
+                true,
+                None,
+            )
+        };
+        assert_eq!(
+            hand(&notes_of_size(PROMPT_LIMIT)),
+            Err(Refusal::PromptTooLong("ENG-42".into()))
+        );
+        assert!(matches!(
+            hand(&notes_of_size(1024)),
+            Ok(Request::Inspect(_))
+        ));
+    }
+
+    /// One note about ENG-42 of `size` bytes.
+    fn notes_of_size(size: usize) -> Notes {
+        notes(&[(Some("ENG-42"), "x".repeat(size).as_str())])
+    }
+
+    /// A custom agent whose program is a relative path is refused; a full
+    /// path or a name on `PATH` is not.
+    #[test]
+    fn a_relative_program_is_refused_in_the_embedded_terminal() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = Some("custom".into());
+        settings.harness_command = Some("./bin/agent --chat".into());
+        assert_eq!(
+            embedded_with(&settings, None),
+            Err(Refusal::RelativeProgram("./bin/agent".into()))
+        );
+        for fine in ["/opt/bin/agent", "agent"] {
+            settings.harness_command = Some(fine.into());
+            assert!(
+                matches!(embedded_with(&settings, None), Ok(Request::Inspect(_))),
+                "{fine}"
+            );
+        }
+    }
+
+    /// A worktree made by a command needs that command.
+    #[test]
+    fn a_worktree_command_must_be_set() {
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Command), None),
+            Err(Refusal::NoWorktreeCommand)
+        );
+    }
+
+    /// What was found about another repository than the one chosen now is
+    /// not trusted: the hand-off asks to look again, at the new one.
+    #[test]
+    fn a_look_at_another_repository_asks_to_look_again() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings
+            .teams
+            .insert("ENG".into(), vec![PathBuf::from("/new")]);
+        let old = Checkout {
+            repository: PathBuf::from("/old"),
+            ..checkout()
+        };
+        match embedded_with(&settings, Some(&old)) {
+            Ok(Request::Inspect(inspect)) => {
+                assert_eq!(inspect.repository, PathBuf::from("/new"))
+            }
+            other => panic!("expected to look again, got {other:?}"),
+        }
+    }
+
+    /// What was found for another agent or another issue is not trusted
+    /// either.
+    #[test]
+    fn a_look_for_another_agent_or_issue_asks_to_look_again() {
+        for stale in [
+            Checkout {
+                program: "claude".into(),
+                ..checkout()
+            },
+            Checkout {
+                issue_id: IssueId::from("other"),
+                ..checkout()
+            },
+            Checkout {
+                branch: "me/other".into(),
+                ..checkout()
+            },
+        ] {
+            assert!(matches!(
+                embedded_with(&settings(WorktreeKind::Git), Some(&stale)),
+                Ok(Request::Inspect(_))
+            ));
+        }
+    }
+
+    /// A folder that is not a git repository is refused, naming it.
+    #[test]
+    fn a_folder_that_is_not_git_is_refused() {
+        let found = Checkout {
+            git: GitCheck::NotARepository,
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::NotARepository {
+                path: "/r/acme-app".into(),
+                team: None
+            })
+        );
+    }
+
+    /// A folder inside another git repository is refused, naming that
+    /// repository: a branch and a worktree would be made there.
+    #[test]
+    fn a_folder_inside_another_repository_is_refused() {
+        let found = Checkout {
+            git: GitCheck::Inside(PathBuf::from("/r")),
+            ..checkout()
+        };
+        let refusal = embedded_with(&settings(WorktreeKind::Git), Some(&found)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NotOwnRepository {
+                path: "/r/acme-app".into(),
+                outer: "/r".into()
+            }
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "/r/acme-app is inside the git repository /r, not a git repository of its own"
+        );
+    }
+
+    /// A bare repository, and one git will not work in for its owner, are
+    /// refused, each said as such.
+    #[test]
+    fn a_bare_or_untrusted_repository_is_refused_as_such() {
+        for (git, refusal) in [
+            (
+                GitCheck::Bare,
+                Refusal::BareRepository("/r/acme-app".into()),
+            ),
+            (
+                GitCheck::Untrusted,
+                Refusal::UntrustedRepository("/r/acme-app".into()),
+            ),
+        ] {
+            let found = Checkout { git, ..checkout() };
+            assert_eq!(
+                embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+                Err(refusal)
+            );
+        }
+    }
+
+    /// When the team has no repositories set and linear-tui runs in a folder
+    /// that is not git, the refusal names the team's setting.
+    #[test]
+    fn a_team_with_no_entry_names_its_setting_when_here_is_not_git() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.teams.clear();
+        let found = Checkout {
+            repository: PathBuf::from("/r/here"),
+            git: GitCheck::NotARepository,
+            ..checkout()
+        };
+        let refusal = embedded_with(&settings, Some(&found)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NotARepository {
+                path: "/r/here".into(),
+                team: Some("ENG".into())
+            }
+        );
+        assert!(refusal.to_string().contains("teams.ENG.repositories"));
+    }
+
+    /// An agent whose program is not on `PATH` is refused.
+    #[test]
+    fn an_agent_not_on_path_is_refused() {
+        let found = Checkout {
+            program_found: false,
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::NotOnPath("goose".into()))
+        );
+    }
+
+    /// An issue that already has a worktree in the repository is refused,
+    /// naming it.
+    #[test]
+    fn an_issue_with_a_worktree_is_refused() {
+        let found = Checkout {
+            worktrees: vec![PathBuf::from("/w/eng-42-old")],
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::WorktreeExists {
+                identifier: "ENG-42".into(),
+                path: "/w/eng-42-old".into()
+            })
+        );
+    }
+
+    /// The repository's own folder never counts as the issue's worktree,
+    /// whatever its name.
+    #[test]
+    fn the_repositorys_own_folder_does_not_count() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings
+            .teams
+            .insert("ENG".into(), vec![PathBuf::from("/r/eng-42-app")]);
+        let found = Checkout {
+            repository: PathBuf::from("/r/eng-42-app"),
+            ..checkout()
+        };
+        assert!(matches!(
+            embedded_with(&settings, Some(&found)),
+            Ok(Request::Launch(_))
+        ));
+    }
+
+    /// A git worktree is refused when the issue's branch is already there.
+    #[test]
+    fn an_existing_branch_is_refused_for_a_git_worktree() {
+        let found = Checkout {
+            branch_exists: true,
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::BranchExists {
+                branch: "me/eng-42-checkout".into(),
+                path: "/r/acme-app".into()
+            })
+        );
+    }
+
+    /// A worktree command makes its own branch, so an existing one is left
+    /// to it.
+    #[test]
+    fn an_existing_branch_is_left_to_a_worktree_command() {
+        let mut settings = settings(WorktreeKind::Command);
+        settings.general.worktree_command = Some("make-worktree".into());
+        let found = Checkout {
+            branch_exists: true,
+            remotes: Vec::new(),
+            ..checkout()
+        };
+        let launch = embedded_launch(&settings, &found);
+        assert_eq!(
+            embedded_of(&launch).worktree,
+            WorktreePlan::Command("make-worktree".into())
+        );
+    }
+
+    /// A git worktree needs a remote to be made from.
+    #[test]
+    fn a_repository_with_no_remote_is_refused() {
+        let found = Checkout {
+            remotes: Vec::new(),
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::NoRemote("/r/acme-app".into()))
+        );
+    }
+
+    /// Of several remotes, `origin` is the one.
+    #[test]
+    fn of_several_remotes_origin_is_used() {
+        let found = Checkout {
+            remotes: vec![
+                Remote {
+                    name: "fork".into(),
+                    head: Some("dev".into()),
+                },
+                Remote {
+                    name: "origin".into(),
+                    head: Some("main".into()),
+                },
+            ],
+            ..checkout()
+        };
+        let launch = embedded_launch(&settings(WorktreeKind::Git), &found);
+        assert!(matches!(
+            &embedded_of(&launch).worktree,
+            WorktreePlan::Git { remote, head, .. } if remote == "origin" && head == "main"
+        ));
+    }
+
+    /// Several remotes, none of them `origin`, are refused.
+    #[test]
+    fn several_remotes_without_origin_are_refused() {
+        let remote = |name: &str| Remote {
+            name: name.into(),
+            head: Some("main".into()),
+        };
+        let found = Checkout {
+            remotes: vec![remote("a"), remote("b")],
+            ..checkout()
+        };
+        assert_eq!(
+            embedded_with(&settings(WorktreeKind::Git), Some(&found)),
+            Err(Refusal::WhichRemote("/r/acme-app".into()))
+        );
+    }
+
+    /// A remote whose default branch is not known locally is refused, and
+    /// the user is told how to make it known.
+    #[test]
+    fn a_remote_with_no_default_branch_is_refused() {
+        let found = Checkout {
+            remotes: vec![Remote {
+                name: "origin".into(),
+                head: None,
+            }],
+            ..checkout()
+        };
+        let refusal = embedded_with(&settings(WorktreeKind::Git), Some(&found)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::NoDefaultBranch {
+                remote: "origin".into(),
+                path: "/r/acme-app".into()
+            }
+        );
+        assert!(
+            refusal
+                .to_string()
+                .contains("git remote set-head origin --auto")
+        );
+    }
+
+    /// The launch names the repository, the git worktree beside it on the
+    /// issue's branch from the remote's default branch, `setup`, and the
+    /// organisation on screen.
+    #[test]
+    fn an_embedded_launch_names_its_worktree_and_setup() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.setup = Some("pnpm install".into());
+        let launch = embedded_launch(&settings, &checkout());
+        assert_eq!(
+            embedded_of(&launch),
+            &Embedded {
+                repository: PathBuf::from("/r/acme-app"),
+                worktree: WorktreePlan::Git {
+                    path: PathBuf::from("/r/acme-app-worktrees/eng-42-checkout"),
+                    branch: "me/eng-42-checkout".into(),
+                    remote: "origin".into(),
+                    head: "main".into(),
+                },
+                setup: Some("pnpm install".into()),
+                organization: Some("acme".into()),
+            }
+        );
+        assert_eq!(
+            launch.agent.unwrap().command,
+            words(&["goose", "run", "-s", "-t"])
+        );
+    }
+
+    /// The repository's own entry chooses its agent and profile folder.
+    #[test]
+    fn a_repositorys_own_agent_and_profile_are_used() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.repositories = vec![(
+            PathBuf::from("/r/acme-app"),
+            RepoSettings {
+                harness: Some("codex".into()),
+                harness_profile: Some(folder("/p/codex-acme")),
+                ..RepoSettings::default()
+            },
+        )];
+        let found = Checkout {
+            program: "codex".into(),
+            ..checkout()
+        };
+        let agent = embedded_launch(&settings, &found).agent.unwrap();
+        assert_eq!(agent.command, words(&["codex"]));
+        assert_eq!(agent.profile, Some(("CODEX_HOME", folder("/p/codex-acme"))));
+    }
+
+    /// When a worktree is made, the prompt ends by saying it is the issue's
+    /// checkout.
+    #[test]
+    fn the_prompt_says_the_worktree_is_the_checkout() {
+        let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
+        assert!(
+            launch.prompt.ends_with(
+                "\n\nThis worktree is the checkout for this issue. Do not create another."
+            ),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    /// With no worktree, the prompt says nothing of one.
+    #[test]
+    fn with_no_worktree_the_prompt_says_nothing_of_one() {
+        let launch = embedded_launch(&settings(WorktreeKind::None), &checkout());
+        assert_eq!(embedded_of(&launch).worktree, WorktreePlan::None);
+        assert!(!launch.prompt.contains("worktree"), "{}", launch.prompt);
+        assert!(
+            launch
+                .prompt
+                .ends_with("has the description and the comments.)")
+        );
+    }
+
+    /// Once an agent in linear-tui's own terminal has started, its pane is
+    /// the issue's.
+    #[test]
+    fn an_embedded_hand_off_opens_the_agents_pane_once_started() {
+        let mut store = store_in_acme();
+        let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
+        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.pane.as_deref(), Some("ENG-42"));
+    }
+
+    /// The user's hand-off command has no pane of linear-tui's.
+    #[test]
+    fn a_command_hand_off_opens_no_pane() {
+        let mut store = store_with_eng_42();
+        assert_eq!(picked_up(&mut store, &mut Notes::default()).pane, None);
+    }
+
     // ----------------------------------------------------- hosted agents
 
     use crate::core::entity::{AgentSource, AgentStatus, HostStart, Hosted};
@@ -1666,6 +2592,7 @@ mod tests {
             status,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }
     }
 
@@ -1804,8 +2731,9 @@ mod tests {
                 &exited,
                 &Notes::default(),
                 &eng_42(),
-                Some("run"),
-                &Chosen::default(),
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
             )
             .is_ok()
         );
@@ -1834,6 +2762,31 @@ mod tests {
         assert_eq!(rows.links[0].status, AgentStatus::Done);
         assert_eq!(rows.links[0].issue.as_deref(), Some("ENG-42"));
         assert_eq!(rows.hosted.len(), 1);
+    }
+
+    /// A hosted agent whose launch failed marks its row as a failed launch,
+    /// not as done, and counts as exited: its issue can be handed off again.
+    #[test]
+    fn a_hosted_agent_whose_launch_failed_marks_its_row_so() {
+        let mut failed = hosted("ENG-42", AgentStatus::Done);
+        failed.launch_failed = Some(crate::core::entity::LaunchFailure {
+            step: "running setup".into(),
+            reason: "setup ended with exit status 1".into(),
+        });
+        let rows = hosted_rows(&[failed], Some("acme"));
+        assert_eq!(rows.links[0].status, AgentStatus::Failed);
+        assert!(
+            hand_off(
+                &store_with_eng_42(),
+                &rows.links,
+                &Notes::default(),
+                &eng_42(),
+                &command_mode(Some("run"), &Chosen::default()),
+                false,
+                None,
+            )
+            .is_ok()
+        );
     }
 
     /// A running hosted agent marks its row as any agent does.

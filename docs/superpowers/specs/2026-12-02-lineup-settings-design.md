@@ -1,7 +1,9 @@
 # Lineup: built-in hand-off and a settings screen
 
-Status: approved 2026-12-02.
+Status: approved 2026-12-02; amended 2026-12-05 for the agent setting
+that shipped since (see "Amended 2026-12-05" at the end).
 Issue: [UPR-169](https://linear.app/uprys/issue/UPR-169/lineup-built-in-hand-off-and-a-settings-screen).
+Plan (a) is UPR-187: [the built-in hand-off](../plans/2026-12-05-builtin-handoff.md).
 Related: the embedded agent terminal ([UPR-168](https://linear.app/uprys/issue/UPR-168/linear-tui-embedded-agent-terminal-powered-by-libghostty-vt)).
 
 Lines marked **(my call)** were decided by the author, not by the user. They
@@ -54,8 +56,8 @@ escape hatch.
 
 | Decision | Today | Becomes |
 |---|---|---|
-| Which agent to run | `LINEAR_TUI_AGENT`, default `claude` | `agent.command` |
-| Extra environment for the agent (a Claude profile) | chosen by repository path inside the script | `env` on a repository |
+| Which agent to run | `LINEAR_TUI_AGENT`, default `claude` | `agent.harness` (+ `harness_command`), shipped by UPR-178 |
+| Extra environment for the agent (a Claude profile) | chosen by repository path inside the script | `harness_profile` on a repository, shipped by UPR-178 |
 | Which repository a team's issues are worked in | `~/.config/linear-tui/repos` table | `[teams.<KEY>] repositories` |
 | How the worktree is made | `new-lane.sh`, two calling forms | `agent.worktree`: git, a command, or none |
 | Where the agent appears | cmux workspace, then docked beside linear-tui | `agent.terminal`: embedded, cmux, or command |
@@ -77,12 +79,16 @@ escape hatch.
 
 ### The settings
 
-New keys in `config.toml`. Existing keys keep their meaning.
+New keys in `config.toml`. Existing keys keep their meaning. (Amended
+2026-12-05: the agent and its profile are the shipped `harness` settings,
+not a new `command` and `env`.)
 
 ```toml
 [agent]
-command = "claude"        # what to run; the prompt is added as its last argument
-terminal = "embedded"     # "embedded" | "cmux" | "command"
+harness = "claude"        # shipped (UPR-178): which agent; the harness table has its words
+harness_command = ""      # shipped: the words of a `custom` agent, [agent] only
+harness_profile = ""      # shipped: the folder the agent keeps its account in
+terminal = "embedded"     # "embedded" | "command" (plan a); "cmux" arrives with plan b
 worktree = "git"          # "git" | "command" | "none"
 worktree_dir = "../{repo}-worktrees"   # for "git"; relative to the repository
 worktree_command = ""     # for "command"
@@ -90,43 +96,50 @@ setup = ""                # run in the new worktree before the agent
 # handoff / agents / show: as today, used when terminal = "command"
 
 [teams.ENG]
-repositories = ["~/dev/app", "~/dev/app-infra"]   # the first is the default
+repositories = ["~/dev/acme-app", "~/dev/acme-infra"]   # the first is the default
 
-[workspaces."~/dev/app"]              # the existing per-directory table
-env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
-command = "codex"                     # any [agent] key above may be set here
-setup = "pnpm install"
+[workspaces."~/dev/acme-app"]         # the existing per-directory table
+harness = "codex"                     # shipped: this repository's agent
+harness_profile = "~/.codex-acme"     # shipped: this repository's account
+setup = "pnpm install"                # any new [agent] key above may be set here
 ```
 
 Rules:
 
-- **`agent.command`** has no default **(my call)**. The first `g h` without
-  one opens a picker listing the known agents found on `PATH` (`claude`,
-  `codex`, `gemini`, `opencode`) and "another command". The choice is saved.
-  From the command line the hand-off is refused, naming the setting. The
-  command is shell text; the prompt is added as one quoted last argument.
+- **The agent** is `harness`, shipped by UPR-178: one of nine known agents
+  or `custom`, with the words between the program and the prompt taken from
+  linear-tui's harness table, so nothing in it is shell text. It has no
+  default. **(Amended, my call.)** The picker this design had for the first
+  `g h` is dropped: with no `harness`, a built-in hand-off is refused, and
+  the refusal names `agent.harness` and the Settings screen (`g s`), in the
+  TUI and on the command line alike. See "Amended 2026-12-05", item 3.
 - **`agent.terminal`**, when not set, is `command` if a `handoff` command is
   set and `embedded` otherwise **(my call)**. So a config written before
   this work behaves as it did, and `config list` shows which rule gave the
   value. On a build without the embedded terminal an `embedded` hand-off is
   refused with that build's existing message (`NO_TERMINAL`). It is not
   switched to something else.
-- **`agent.cmux`** is the `cmux` program, default `cmux` (found on `PATH`).
-  A full path may be given, since an app started outside a shell often has
-  no `cmux` on its `PATH`.
+- **`agent.cmux`** (plan b) is the `cmux` program, default `cmux` (found on
+  `PATH`). A full path may be given, since an app started outside a shell
+  often has no `cmux` on its `PATH`.
 - **`agents` and `show` commands** are honoured whatever the terminal is, as
   today: agents from a command, from herdr, and from the embedded host are
   one list.
 - **`agent.worktree`** defaults to `git`.
-- **`env`** values may start with `~/`. They are set for the agent and for
-  `setup` and `worktree_command`, on top of the inherited environment.
+- **The profile** is `harness_profile`, shipped by UPR-178, in place of the
+  `env` table this design had **(amended)**. linear-tui sets it in the
+  chosen agent's own variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) for
+  the agent only, with the shipped rules: it needs `harness`, it must be a
+  full path or start with `~/`, and it must exist.
 - **Whose entry applies (my call).** `terminal`, `handoff`, `agents`, and
   `show` are read as today: from the entry for the directory linear-tui
-  runs in, then `[agent]`. Every other key (`command`, `env`, `worktree`,
-  `worktree_dir`, `worktree_command`, `setup`) is read from the entry for
-  the repository the hand-off chose, then `[agent]`. In `command` mode
-  `[teams]` is not consulted: the command runs in the directory linear-tui
-  runs in, with `LINEAR_TUI_WORKSPACE` as today.
+  runs in, then `[agent]`. Every other key (`harness`, `harness_profile`,
+  `worktree`, `worktree_dir`, `worktree_command`, `setup`) is read from the
+  entry for the repository the hand-off chose, then `[agent]`.
+  `harness_command` is read from `[agent]` only, as shipped. In `command`
+  mode `[teams]` is not consulted: the command runs in the directory
+  linear-tui runs in, with `LINEAR_TUI_WORKSPACE` and the agent variables
+  as today.
 - **Which repository.** The issue's team key is looked up in `[teams]`. If
   the directory linear-tui runs in is one of the team's repositories, that
   one is used; otherwise the first. A team with no entry uses the repository
@@ -138,11 +151,21 @@ Rules:
 The use case `agent::hand_off` keeps every rule it has. It gains these, each
 with a test:
 
-1. Before anything is changed, the hand-off is refused when: no agent command
-   is set; the repository is not a git repository; the agent command's first
-   word is not on `PATH`; a worktree for the issue already exists in that
-   repository (a worktree path matching `[-/]<identifier>(-|$)`, any case);
-   or, for `worktree = "git"`, the issue's branch already exists.
+1. Before anything is changed, the hand-off is refused when: no agent
+   (`harness`) is set; the repository is not a git repository; the agent's
+   program (from the harness table, or the first word of
+   `harness_command`) is not on `PATH`; a worktree for the issue already
+   exists in that repository (a worktree path other than the repository's
+   own matching `[-/]<identifier>(-|$)`, any case); or, for
+   `worktree = "git"`, the issue's branch already exists. **(Amended, my
+   calls.)** Also refused: for `git`, an issue Linear gave no branch name, a
+   repository with no remote, one with several remotes none of which is
+   `origin`, and a remote whose default branch is not known locally
+   (`refs/remotes/<remote>/HEAD`); for `command`, no `worktree_command`; and
+   a build without the embedded terminal (`NO_TERMINAL`). The checks that
+   need the disk are made by a first round trip that looks at the
+   repository; the use case judges what it found, so every refusal is still
+   a rule of `agent::hand_off` with its own test.
 2. The terminal is opened in the repository, running the **launcher** (below).
    The hand-off has started once the terminal is open, as today: the issue is
    then assigned and moved by the existing `handed_off` rules.
@@ -153,13 +176,20 @@ with a test:
 ### The launcher
 
 A hidden command, `linear-tui agent launch`, run inside the agent's terminal
-so that everything slow or failing is visible there. It is handed the issue,
-the repository, the prompt file, and the resolved settings in its
-environment. In order:
+so that everything slow or failing is visible there. **(Amended, my call.)**
+It is run as `linear-tui agent launch <launch file> -- <agent words>`: the
+issue, the repository, the prompt, and the resolved settings are in a
+private launch file under the state directory, which it deletes once read;
+the agent's words come from the harness table and sit after `--` on its
+command line, so the host names the agent by them. In order:
 
 1. **Make the worktree.**
-   - `git`: `git fetch` the default remote, then
-     `git worktree add <worktree_dir>/<slug> -b <branch> <remote default branch>`.
+   - `git`: `git fetch` the remote, then
+     `git worktree add --no-track -b <branch> <worktree_dir>/<slug> <remote>/<default branch>`
+     **(amended: `--no-track`, my call, so the new branch does not track
+     the default branch and a bare `git push` cannot land on it)**. The
+     default branch is `refs/remotes/<remote>/HEAD`, read when the
+     repository was looked at; it is never guessed.
      `<branch>` is Linear's branch name for the issue. `<slug>` is the branch
      name after its last `/`, cut to 48 characters. `{repo}` in
      `worktree_dir` is the repository directory's name.
@@ -169,11 +199,14 @@ environment. In order:
      `git worktree list` that was not there before. None or several is a
      failure.
    - `none`: the agent works in the repository itself.
-2. **Run `setup`** in the worktree, when set.
+2. **Run `setup`** in the worktree, when set, with `sh -c` and the same four
+   `LINEAR_TUI_*` variables as `worktree_command`.
 3. **Start the agent** there, replacing the launcher, with the prompt as its
-   last argument. When a worktree was made, the prompt ends with: "This
-   worktree is the checkout for this issue. Do not create another."
-4. The prompt file is deleted once read.
+   last argument and `harness_profile` in the agent's own variable. When a
+   worktree is made, the prompt ends with: "This worktree is the checkout
+   for this issue. Do not create another." (Amended: the use case writes
+   that line, since it knows the worktree setting.)
+4. The launch file, which holds the prompt, is deleted once read.
 
 If a step fails, the launcher prints which step and why, starts nothing
 after it, and exits with a failure. In cmux it then starts the user's shell
@@ -184,13 +217,22 @@ install the user wants to look at.
 
 ### Where the agent appears
 
-- **`embedded`**: the host from UPR-168 (`agent start <ISSUE> --cwd <repo>
-  -- linear-tui agent launch`). Listing and stopping use that work's
-  commands. The hand-off opens the agent's pane, so a launcher that fails is
-  seen **(my call)**. This part is planned once the pane (plan 2 of UPR-168)
-  has merged, against the pane as built. An agent started this way is named
-  after the agent command, not after the launcher, in `agent list` and in
-  the rows.
+- **`embedded`**: the host from UPR-168. Listing and stopping use that
+  work's commands. The hand-off opens the agent's pane, so a launcher that
+  fails is seen **(my call)**. An agent started this way is named after the
+  agent command, not after the launcher, in `agent list` and in the rows.
+  **(Amended against the pane as built, PR #14, my calls.)** The hand-off
+  starts the host itself, as `agent start` does, running linear-tui's own
+  program (`agent launch <launch file> -- <agent words>`) in the
+  repository; it does not run `linear-tui` from `PATH`. The pane opens only
+  when a person asked for the hand-off: one asked through the control
+  channel starts the agent and leaves the keys where they are, since the
+  control channel never moves the keys into a pane. A hand-off from the
+  command line starts the host and opens nothing. A `--headless` instance
+  holds the hand-off, as it holds today's. On a terminal under 120 columns
+  the pane covers the board, as built. When the launcher fails, the pane's
+  title says the agent exited, the keys go back to the board, and the host
+  keeps the last screen for 10 minutes, as built.
 - **`cmux`**: what the three example scripts do today, done by the app:
   open a workspace named after the issue running the launcher, then dock
   it beside linear-tui at once when linear-tui runs in a cmux terminal (as
@@ -227,9 +269,13 @@ command palette as "Settings".
 - **General**: default team, issues per page, grouping.
 - **Appearance**: theme, sidebar, sidebar width.
 - **Agents**: the `[agent]` keys above, and `control`.
-- **Repositories**: one row per team the app holds, showing its
-  repositories; Enter on a team edits its list. Below, each repository with
-  its own `env`, command, and setup.
+- **Repositories**: one row per team the app holds (and per team the file
+  has an entry for), showing its repositories; Enter on a team edits its
+  list, typed as paths separated by commas. **(Amended, my call.)** A
+  repository's own agent, profile, worktree, and setup are rows of the
+  existing "This directory" section for the directory linear-tui runs in,
+  and `linear-tui config set workspaces."<path>".<key>` for any other; a
+  list of every repository's rows is left for later.
 - A row with a few choices opens a picker. A row of text opens a one-line
   field. On/off rows flip with Enter or Space.
 - A change is checked, applied to the running app, and written to the file
@@ -276,10 +322,11 @@ way to do something the settings cannot.
 
 ## Order of work
 
-1. Merge the agent host branch (UPR-168, plan 1).
-2. The embedded pane (UPR-168, plan 2).
+1. Merge the agent host branch (UPR-168, plan 1). Done.
+2. The embedded pane (UPR-168, plan 2). Done (PR #14).
 3. This design, in two plans: (a) settings, the launcher, and the embedded
-   and command terminals; (b) cmux.
+   and command terminals (UPR-187); (b) cmux. The settings screen shipped
+   first (UPR-169, plan 1) and the agent setting after it (UPR-178).
 4. Rename to Lineup and releases (separate issue).
 
 ## Left to the builder
@@ -309,18 +356,26 @@ way to do something the settings cannot.
 - A team whose issues belong in different repositories by label or project
   is not covered; the first repository is used.
 - cmux reports no working or waiting state, as today.
+- (Amended.) No per-repository environment besides the agent's profile
+  folder: another tool's variable needs a wrapper script (a `custom`
+  agent) or the repository's own environment tool.
 
 **Elevation**
 - A first-run tour that opens Settings on the Agents section after sign-in.
+- (Amended.) The "no coding agent is set" refusal opens Settings on the
+  "Coding agent" row in the TUI.
 - A "Test hand-off" row that runs the checks without starting an agent.
 - Removing a worktree when its issue is completed.
 
 ## Calls the author made
 
 1. The audience is any developer, so nothing personal is a default.
-2. `agent.command` has no default; the first hand-off asks.
+2. `agent.command` has no default; the first hand-off asks. (Amended
+   2026-12-05: the agent is the shipped `harness`, still with no default;
+   the first hand-off is refused, naming it, instead of asking.)
 3. A team with no entry uses the repository linear-tui runs in.
 4. The Claude profile becomes a general `env` table on a repository.
+   (Amended 2026-12-05: it is the shipped `harness_profile`; no `env`.)
 5. The worktree, setup, and agent all run inside the agent's terminal.
 6. A failed step leaves a made worktree in place.
 7. herdr is not a place agents appear.
@@ -334,3 +389,71 @@ way to do something the settings cannot.
 14. A failed launcher in cmux leaves a shell open; the embedded hand-off
     opens the pane.
 15. `auth.*` is out of reach of `config` commands and the screen.
+
+## Amended 2026-12-05
+
+Written before UPR-178 shipped `[agent] harness`, `harness_command` and
+`harness_profile` (each but `harness_command` settable per repository), and
+before the agent's pane (PR #14) merged. One rule governs the changes: build
+on the shipped settings, never add a second way to say the same thing. Each
+change, and why:
+
+1. **`agent.command` is `harness` (+ `harness_command`).** The shipped
+   setting already names the agent, per repository, and its table holds the
+   words before the prompt. A second free-text command would be a second
+   way to say it, and shell text where the table has none.
+2. **The `env` table is dropped for `harness_profile`.** The one need the
+   design gave for `env` was a Claude profile per repository, which
+   `harness_profile` meets for every agent with a profile variable. No other
+   need was found in the personal scripts. What it does not meet (a
+   variable for another tool, such as a per-client `GH_CONFIG_DIR`) is left
+   to a wrapper script as a `custom` agent, or to the repository's own
+   environment tool, and is listed under Gaps. (My call.)
+3. **No picker on the first `g h` (my call).** `harness` deliberately has no
+   default (a default would override an exported `LINEAR_TUI_AGENT` in
+   command mode). A picker would be a second way to set it, and would have
+   to probe `PATH` and write the file from a popup the screen already has.
+   With no `harness`, a built-in hand-off is refused naming
+   `agent.harness` and the Settings screen. Opening Settings on that row
+   from the refusal is listed under Elevation.
+4. **`terminal` is `embedded` or `command` in plan (a).** `cmux`, and
+   `agent.cmux`, arrive with plan (b); until then a `cmux` value fails the
+   load like any value off a choice's list.
+5. **Whose entry applies** lists the shipped keys: `harness` and
+   `harness_profile` follow the chosen repository; `harness_command` stays
+   in `[agent]` only, as shipped.
+6. **More refusals before anything changes (my calls):** an issue with no
+   branch name, a repository with no remote, several remotes and none
+   `origin`, a remote whose default branch is not known locally,
+   `worktree = "command"` with no `worktree_command`, and a build without
+   the embedded terminal. Each would otherwise move the issue to a started
+   state and then fail in the terminal. The repository's own worktree never
+   counts as the issue's.
+7. **Looking at the repository is a round trip (my call).** The core does
+   no I/O, so `agent::hand_off` first asks for the repository to be looked
+   at (is it git, its worktrees, remotes, the branch, the program on
+   `PATH`), and is called again with what was found. Every refusal stays a
+   rule of `hand_off`, tested one by one.
+8. **The launcher takes a launch file and the agent's words (my call).**
+   Resolved settings and the prompt go in a private file the launcher
+   deletes once read (no value is spliced into shell text); the agent's
+   words follow `--` on its command line, so the host, whose hello cannot
+   change shape, names the agent by them. `git worktree add` gets
+   `--no-track`; the default branch is read, never guessed; the prompt's
+   last line is written by the use case.
+9. **The embedded terminal, checked against the pane as built.** The
+   hand-off starts the host directly with linear-tui's own program; the pane
+   opens only for a person (never through the control channel), not from
+   the command line, and not in a headless instance, which holds the
+   hand-off. A failed launcher shows in the pane as an exited agent whose
+   last screen the host keeps for 10 minutes.
+10. **`[teams.<KEY>] repositories` is a list setting (my call).** Typed as
+    paths separated by commas in the screen and in `config set`; each path
+    full or from `~/`; keys upper-case letters and digits, as Linear's are.
+11. **Unset `terminal` on a build without the embedded terminal** (and on
+    Windows) now refuses with `NO_TERMINAL` where it said "No hand-off
+    command is set" before. This is the design's own rule (never switched
+    silently); stated here because it changes what a `cargo install` user
+    sees first. `config list` shows which rule gave `terminal` its value.
+12. **The Repositories section** edits each team's list; a repository's own
+    rows stay in "This directory" and `config set` (my call).

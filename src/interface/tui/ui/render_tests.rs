@@ -740,6 +740,7 @@ fn an_issue_a_hosted_agent_works_on_carries_its_state() {
         status: crate::core::entity::AgentStatus::Working,
         title: String::new(),
         showable: true,
+        launch_failed: None,
     }]);
     let lines = render(&mut app, 120, 20);
     let row = |id: &str| lines.iter().find(|l| l.contains(id)).unwrap().clone();
@@ -763,6 +764,7 @@ fn the_row_beside_a_pane_shows_the_state_the_pane_heard() {
         status: AgentStatus::Working,
         title: String::new(),
         showable: true,
+        launch_failed: None,
     }]);
     app.pane_opening("ENG-1".into(), (80, 18));
     let now = Instant::now();

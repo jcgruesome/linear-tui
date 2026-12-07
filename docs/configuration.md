@@ -29,26 +29,38 @@ group_by = "status"
 [agent]
 control = true                          # let agents work a running linear-tui
 # leave_key = "ctrl+\\"                  # moves the keys between an agent's pane and linear-tui
-# handoff = "path/to/cmux.sh"           # the command `g h` runs to start an agent
-# agents = "path/to/cmux-agents.sh"     # lists the agents at work, outside herdr
-# show = "path/to/cmux-show.sh"         # the command `g w` runs, outside herdr
 # harness = "claude"                    # the coding agent a hand-off starts
 # harness_command = "mytool --chat"     # the command, when harness = "custom"
 # harness_profile = "~/.claude-acme"    # the folder the agent keeps its account in
+# terminal = "embedded"                 # where `g h` starts the agent: "embedded" or "command"
+# worktree = "git"                      # the agent's checkout: "git", "command" or "none"
+# worktree_dir = "../{repo}-worktrees"  # where a git worktree is made
+# worktree_command = "path/to/new-worktree.sh"  # makes the worktree, for worktree = "command"
+# setup = "pnpm install"                # run in the new worktree before the agent
+# handoff = "path/to/cmux.sh"           # the command `g h` runs, for terminal = "command"
+# agents = "path/to/cmux-agents.sh"     # lists the agents at work, outside herdr
+# show = "path/to/cmux-show.sh"         # the command `g w` runs, outside herdr
+
+# The repositories a team's issues are worked in; the first is the default.
+[teams.ENG]
+repositories = ["~/dev/acme-app", "~/dev/acme-infra"]
 
 # Always open on a team in one directory, instead of where you left off there.
 [workspaces."~/dev/storefront"]
 team = "WEB"
+# harness = "codex"                     # this repository's own coding agent
+# harness_profile = "~/.codex-acme"     # this repository's own profile folder
+# setup = "pnpm install"                # this repository's own setup, and so on
 # handoff = "path/to/cmux.sh"           # this directory's own hand-off command
-# harness = "codex"                     # this directory's own coding agent
-# harness_profile = "~/.codex-acme"     # this directory's own profile folder
 ```
 
 ## Settings screen
 
 `g s` (or *Settings* in the `Ctrl+K` palette) opens linear-tui's settings in
-four sections: General, Appearance, Agents, and This directory, the settings
-for the directory linear-tui runs in. The file's path is top right, and the
+five sections: General, Appearance, Agents, This directory (the settings for
+the directory linear-tui runs in), and Repositories (each team's
+repositories, typed as paths separated by commas; shown once a team is
+known). The file's path is top right, and the
 help of the setting under the cursor is below the rows. A value drawn dim with
 "(default)" after it is the default, not set in the file; "(none)" means the
 setting has no value. A value too long for its column ends in `…`, and shows
@@ -116,14 +128,163 @@ for each theme.
 | --- | --- | --- |
 | `control` | `true` | Whether a running linear-tui takes commands from agents (`linear-tui tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `linear-tui --headless` needs it on. |
 | `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and linear-tui, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits linear-tui, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops linear-tui at launch with an error naming `agent.leave_key`; `linear-tui config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key linear-tui also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every build. |
-| `handoff` | unset | The shell command that starts a coding agent on an issue: `g` `h`, or `linear-tui issue handoff` ([agents.md](agents.md)). Unset or blank, there is no hand-off. A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. |
+| `terminal` | the rule | Where `g` `h` and `linear-tui issue handoff` start the agent: `"embedded"`, linear-tui's own terminal ([The built-in hand-off](#the-built-in-hand-off)), or `"command"`, the `handoff` command ([below](#the-hand-off-command)). Unset, it is `"command"` when a `handoff` command is set for the directory, else `"embedded"`; `linear-tui config list` says which rule gave it. Shown as "Where agents start". |
+| `worktree` | `"git"` | The checkout a built-in hand-off makes for the agent: `"git"`, a git worktree and branch from the remote's default branch; `"command"`, the one `worktree_command` makes; `"none"`, the repository itself. Shown as "Worktree". |
+| `worktree_dir` | `"../{repo}-worktrees"` | Where a git worktree is made, relative to the repository unless a full path or from `~/`; `{repo}` is the repository's folder name. Shown as "Worktree folder". |
+| `worktree_command` | unset | For `worktree = "command"`: a shell command run in the repository that adds exactly one worktree. Shown as "Worktree command". |
+| `setup` | unset | A shell command run in the new worktree before the agent starts, such as `pnpm install`. Shown as "Setup command". |
+| `handoff` | unset | The shell command that starts a coding agent on an issue when `terminal` is `"command"` ([agents.md](agents.md)). A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. Setting it, with `terminal` unset, keeps today's hand-off. |
 | `agents` | unset | Outside herdr, the shell command that lists the agents at work, so issue rows can mark them. It prints JSON in the shape of the herdr plugin's `agents.json` (`{"version":1,"agents":[{"pane":…,"agent":…,"status":…,"issue":"ENG-42"}]}`). linear-tui runs it with `sh -c` in the repository when it starts, every 10 seconds, and after a hand-off or `g` `w`; a run gets 5 seconds. A failure, or output that does not parse, counts as no agents and is noted in the log. |
 | `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside linear-tui, or to send it back. It is run like `handoff`, with `LINEAR_TUI_ISSUE`, `LINEAR_TUI_PANE` (the agent's `pane` from `agents`), and `LINEAR_TUI_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
-| `harness` | unset | The coding agent a hand-off starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. See [Which coding agent a hand-off starts](#which-coding-agent-a-hand-off-starts). |
+| `harness` | unset | The coding agent a hand-off starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. A built-in hand-off needs it. See [Which coding agent a hand-off starts](#which-coding-agent-a-hand-off-starts). |
 | `harness_command` | unset | The command that starts the agent when `harness` is `"custom"`: words separated by spaces, with no quoting. Ignored for any other `harness`. Shown as "Custom agent command". |
 | `harness_profile` | unset | The folder the agent keeps its account in. It must be a full path or start with `~/`, and it needs `harness` to be set. Shown as "Profile folder". |
 
+### The built-in hand-off
+
+With `terminal = "embedded"` (the default when no `handoff` command is set),
+`g` `h` on an issue starts its coding agent in linear-tui's own terminal, with
+no script of yours:
+
+1. **The repository.** The issue's team is the part of its identifier before
+   the last `-` (`ENG` for `ENG-42`). When `[teams.ENG] repositories` lists
+   the repository linear-tui runs in, that one is used; otherwise the first
+   in the list. A team with no list works in the repository linear-tui runs
+   in.
+2. **A look first.** Before anything changes, linear-tui looks at the
+   repository: whether it is git, its worktrees and remotes, whether the
+   issue's branch is there, and whether the agent's program is on `PATH`.
+   Nothing is fetched. What it finds can refuse the hand-off (the table
+   below), and then Linear is not changed.
+3. **The agent's terminal.** linear-tui starts a hosted agent, as
+   `linear-tui agent start` does, running its own launcher in the repository.
+   The issue is then picked up (assigned to you, moved to a started state),
+   and the agent's pane opens.
+4. **The worktree.** The launcher makes the agent's checkout, as `worktree`
+   says: `git` fetches the remote, then runs
+   `git worktree add --no-track -b <branch> <worktree_dir>/<slug> <remote>/<default branch>`.
+   `<branch>` is Linear's branch name for the issue; `<slug>` is that name
+   after its last `/`, cut to 48 characters. The remote is the only one, or
+   `origin` among several, and its default branch is
+   `refs/remotes/<remote>/HEAD` as the repository already knows it.
+   `--no-track` keeps a bare `git push` from landing on the default branch.
+   `command` runs `worktree_command` with `sh -c` in the repository; the
+   worktree is the one entry of `git worktree list` that was not there
+   before, and none or several is a failure. `none` works in the repository
+   itself.
+5. **Setup.** `setup`, when set, runs with `sh -c` in the worktree, its
+   output in the pane.
+6. **The agent** replaces the launcher in the worktree, with the first message
+   as its last argument and the profile folder in its own variable. When a
+   worktree was made, the message ends: "This worktree is the checkout for
+   this issue. Do not create another."
+
+`worktree_command` and `setup` are your own shell text. They are told the issue
+in `LINEAR_TUI_ISSUE`, `LINEAR_TUI_BRANCH`, `LINEAR_TUI_TITLE` and
+`LINEAR_TUI_SLUG`; no value is ever spliced into their text. The agent itself
+is never run through a shell: its words come from the table
+[below](#which-coding-agent-a-hand-off-starts), or the plain words of
+`harness_command`. The profile variable reaches the agent only, not `setup`
+or `worktree_command`. A worktree command must add exactly one worktree, for
+example:
+
+```sh
+git worktree add "../acme-app-worktrees/$LINEAR_TUI_SLUG" -b "$LINEAR_TUI_BRANCH"
+```
+
+**Whose entry applies.** `terminal`, `handoff`, `agents` and `show` are read
+for the directory linear-tui runs in: its `[workspaces."<path>"]` entry, then
+`[agent]`. `harness`, `harness_profile`, `worktree`, `worktree_dir`,
+`worktree_command` and `setup` are read for the repository the hand-off chose:
+that repository's own entry, then `[agent]`, key by key. When it chose the
+repository linear-tui runs in, that entry is the one that applies to the
+folder linear-tui runs in, as "This directory" in Settings shows it (a
+subfolder's own entry wins over the root's); for any other repository, it is
+the entry of that repository's root. `harness_command` is
+read from `[agent]` only. So, run from anywhere, a hand-off of an `ENG` issue
+to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
+"~/.claude-acme"`.
+
+**Refused before anything changes.** Each refusal names what to fix:
+
+| Refused when | What to change |
+| --- | --- |
+| The build has no embedded terminal | Install a release binary, or build with `--features agent-terminal`; or set `terminal = "command"` with a `handoff` command |
+| No coding agent is set | `agent.harness` (Agents in Settings) |
+| `harness = "custom"` with no `harness_command` | `agent.harness_command` |
+| A profile folder for an agent with no profile variable | Unset `harness_profile` |
+| `worktree = "git"` and Linear gave the issue no branch name | `agent.worktree` to `command` or `none` |
+| `worktree = "git"` and Linear's branch name is not one git can make (by `git check-ref-format --branch`) | `agent.worktree` to `command` or `none` |
+| `worktree = "command"` and no `worktree_command` | `agent.worktree_command` |
+| The repository is not a git repository | `teams.<KEY>.repositories` (named when the team has no list) |
+| The folder is inside another git repository, not one of its own (the refusal names that repository) | `teams.<KEY>.repositories`, to the repository's top folder |
+| The repository is bare | `teams.<KEY>.repositories`, to a clone or one of its worktrees |
+| git will not work in the repository, as someone else owns it ("dubious ownership") | git's `safe.directory`, or the folder's owner |
+| The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `agent.harness_command` with a full path, or a name on `PATH` |
+| The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` linear-tui was started with |
+| A worktree of the issue exists (a path holding `-eng-42-`, `/eng-42` and the like, any case; never the repository's own folder) | Remove it, or work in it |
+| `worktree = "git"` and the issue's branch exists | Delete or rename the branch |
+| `worktree = "git"` and the repository has no remote, or several and none is `origin` | Add a remote, or `agent.worktree` to `command` |
+| The remote's default branch is not known locally | Run `git remote set-head <remote> --auto` in the repository |
+| The agent's first message would pass 96 KiB (long notes), too long to pass as its argument | Shorten the notes, or `terminal = "command"` |
+| An agent already works on the issue | `g` `w` goes to it |
+
+A profile folder that does not exist, is not a folder, or is not a full path
+is refused as it is for the hand-off command ([below](#the-profile-folder)),
+before the launch file is written.
+
+**When a step fails.** The launcher prints each step as it starts it
+(`Making the worktree …`, `Running setup: …`, `Starting claude`), and a step
+that fails stops the launch: the pane shows
+`linear-tui: running setup failed: setup ended with exit status 1`, and a
+worktree already made is left in place and named (`The worktree … was left
+in place.`), since it may hold a half-finished install worth a look. The issue
+was already picked up when the agent's terminal started, so it stays assigned
+and started; hand it off again once the cause is fixed (remove the worktree
+and, for a git worktree, its branch first). The pane says the agent exited,
+and its host keeps the last screen for 10 minutes. With no pane open (a
+hand-off from the command line or the control channel, or a pane you
+closed), the failure still shows: the issue's row is marked `✗` for a failed
+launch, not `✓` for an agent that finished, and `linear-tui agent list`
+reads `launch failed (running setup)`, with the reason in `--json`. A step
+waiting for input, such as an SSH passphrase on `git fetch` or a prompt of
+`setup`, waits in the pane: open it with `g` `w` to answer.
+
+**Where the agent is.** A hand-off from the keyboard opens the agent's pane.
+One asked through the control channel (`linear-tui tui press "g h"`) starts
+the agent and opens nothing, as the control channel never moves the keys into
+a pane: the status line adds `g w opens its terminal`. `linear-tui issue
+handoff` starts it and opens nothing; `linear-tui agent list` shows it, named
+after the agent (`claude`), not the launcher. A `--headless` instance holds
+the hand-off, as it holds the command's.
+
+**It needs the embedded terminal**, which release binaries have and
+`cargo install` gives with `--features agent-terminal`. Without it, and on
+Windows, a built-in hand-off is refused with "this build has no embedded
+terminal (install a release binary, or build with `--features
+agent-terminal`)". It is never switched to another terminal. So a config with
+no `handoff` and no `terminal`, which handed off nothing before, now says
+that in such a build.
+
+linear-tui never adds a flag that skips an agent's trust or permission
+prompts. An agent that asks to trust a new worktree asks in its pane, where
+you answer it; one started through the control channel waits there unseen
+until you press `g` `w`.
+
+The launcher's private file (the issue, the resolved settings, and the first
+message) is written to `handoff/` in the state directory, readable by you
+alone, and the launcher deletes it as soon as it has read it. One left by a
+launcher that never ran is deleted with the old prompt files, after a day.
+The launcher is `linear-tui agent launch`, a hidden command for linear-tui's
+own use.
+
 ### The hand-off command
+
+With `terminal = "command"`, or with `handoff` set and `terminal` unset, `g`
+`h` runs your own `handoff` command, exactly as before this setting existed.
+None of the built-in hand-off's settings apply to it, and `[teams]` is not
+consulted: it runs in the directory linear-tui runs in. It is the way to do
+what the settings cannot, such as opening the agent in a cmux workspace.
 
 linear-tui runs the command with `sh -c` in the repository's directory, and
 gives it the issue in these environment variables. Treat all of them as
@@ -145,8 +306,9 @@ the first line written to stderr is shown and nothing changes in Linear. Its
 stdout and stdin are discarded.
 
 Prompt files are written to `handoff/` in the state directory, named after the
-issue and the time. linear-tui deletes those older than a day each time it
-starts a hand-off; the command may delete its own sooner. A recipe for cmux is
+issue and the time. linear-tui deletes those (and launch files no launcher
+took) older than a day each time it starts a hand-off; the command may delete
+its own sooner. A recipe for cmux is
 in [examples/handoff](../examples/handoff/README.md).
 
 ### Which coding agent a hand-off starts
@@ -154,8 +316,9 @@ in [examples/handoff](../examples/handoff/README.md).
 The `harness` setting names the agent. linear-tui knows how to start nine, and
 a tenth value, `custom`, runs a command you give.
 
-- **Unset** (the default), linear-tui passes the recipe nothing about the
-  agent. The recipe decides: Claude Code, unless you export
+- **Unset** (the default), a built-in hand-off is refused, naming
+  `agent.harness`; with the hand-off command, linear-tui passes the recipe
+  nothing about the agent. The recipe decides: Claude Code, unless you export
   `LINEAR_TUI_AGENT`. Settings shows `(none)`, and the row's help line says the
   recipe decides, Claude Code unless you changed it.
 - **Once set, it wins.** It beats an exported `LINEAR_TUI_AGENT`, and one
@@ -303,6 +466,17 @@ hand-off under the wrong account shows at once.
   so a profile for another agent is dropped without a message in a cmux
   terminal. Take the current recipe.
 
+## `[teams.<KEY>]`
+
+| Key | |
+| --- | --- |
+| `repositories` | The repositories the team's issues are worked in, for a built-in hand-off: full paths or from `~/`, in a list (`repositories = ["~/dev/acme-app", "~/dev/acme-infra"]`). The one linear-tui runs in is used when it is in the list, else the first. In Settings (Repositories) and `linear-tui config set teams.ENG.repositories "~/dev/acme-app, ~/dev/acme-infra"` they are typed separated by commas. |
+
+`<KEY>` is the team's key as Linear shows it, upper-case letters and digits
+(`ENG`). An empty list, a relative path, or a key in lower case stops
+linear-tui at launch with an error naming `teams.<KEY>.repositories`. A team
+with no entry works in the repository linear-tui runs in.
+
 ## `[auth]`
 
 Written by the `linear-tui auth` commands; see
@@ -335,7 +509,9 @@ entry for the worktree's top folder does not apply in its subfolders.
 | `team` | Always open on this team, by name or key. |
 | `agents`, `show` | This directory's own commands, in place of `[agent]`'s. A blank value is ignored. |
 | `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
-| `harness`, `harness_profile` | This directory's own coding agent and profile folder, in place of `[agent]`'s ([below](#which-coding-agent-a-hand-off-starts)). There is no `harness_command` here: the custom command is one for all directories. |
+| `harness`, `harness_profile` | This directory's own coding agent and profile folder, in place of `[agent]`'s ([above](#which-coding-agent-a-hand-off-starts)). For a built-in hand-off they are read for the repository it chose, wherever linear-tui runs. There is no `harness_command` here: the custom command is one for all directories. |
+| `terminal` | Where a hand-off from this directory starts its agent, in place of `[agent]`'s. |
+| `worktree`, `worktree_dir`, `worktree_command`, `setup` | This repository's own, in place of `[agent]`'s, for a built-in hand-off that chose it ([above](#the-built-in-hand-off)). |
 
 An entry here wins over the view remembered for that repository.
 
@@ -366,7 +542,7 @@ The record is a small JSON file per running instance under
 | `~/.config/linear-tui/debug.log` | The log |
 | `~/.local/state/linear-tui/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |
 | `~/.local/state/linear-tui/herdr/` | Hand-off files for the herdr plugin ([herdr.md](herdr.md)) |
-| `~/.local/state/linear-tui/handoff/` | The first messages of agents you handed an issue to, kept a day |
+| `~/.local/state/linear-tui/handoff/` | The first messages of agents you handed an issue to, kept a day, and the launch files of built-in hand-offs, deleted once read |
 
 On macOS the config directory is `~/Library/Application Support/linear-tui`
 and the state directory is the same one.

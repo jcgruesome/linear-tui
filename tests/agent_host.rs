@@ -585,3 +585,154 @@ fn a_host_that_ends_in_error_says_why_in_the_log() {
     );
     assert!(log.contains("/no/such/agent"), "{log}");
 }
+
+/// Run git in `dir` with no config of the person's own; it must succeed.
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+}
+
+/// A hand-off's launcher, started in a host as an embedded hand-off starts
+/// it, becomes the agent in the repository, and the agent is listed by its
+/// own name, not the launcher's.
+#[test]
+fn a_launched_agent_runs_in_its_worktree_and_is_listed_by_name() {
+    let lab = Lab::new("launched");
+    git(
+        &lab.dir,
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    git(&lab.dir, &["clone", "-q", "remote.git", "repo"]);
+    let repo = std::fs::canonicalize(lab.dir.join("repo")).unwrap();
+    // The stub is written by a child process, so no thread of this test
+    // binary holds it open for writing when an agent runs it ("Text file
+    // busy" on Linux). It says where it runs, then waits.
+    let stub = lab.dir.join("mystub");
+    let made = Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\npwd -P > \"$0.where\"\\ncat; :\\n' > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(&stub)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let handoff = lab.dir.join("handoff");
+    std::fs::create_dir_all(&handoff).unwrap();
+    let file = handoff.join("ENG-1-1.json");
+    let launch = serde_json::json!({
+        "version": 1,
+        "identifier": "ENG-1",
+        "title": "t",
+        "branch": "",
+        "repository": repo,
+        "worktree": {"kind": "none"},
+        "setup": null,
+        "profile": null,
+        "prompt": "Work on ENG-1",
+    });
+    std::fs::write(&file, launch.to_string()).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = lab.run(&[
+        "agent",
+        "start",
+        "ENG-1",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--",
+        BIN,
+        "agent",
+        "launch",
+        file.to_str().unwrap(),
+        "--",
+        stub.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let place = lab.dir.join("mystub.where");
+    let mut said = String::new();
+    // Whole once it ends in a newline: the file exists before `pwd` writes.
+    eventually("the agent says where it is", || {
+        said = std::fs::read_to_string(&place).unwrap_or_default();
+        said.ends_with('\n')
+    });
+    assert_eq!(said.trim_end(), repo.to_str().unwrap());
+    assert!(!file.exists(), "the launcher took its launch file");
+    let list = lab.list();
+    assert_eq!(identifiers(&list), ["ENG-1"]);
+    assert_eq!(list[0]["agent"], "mystub");
+    assert_eq!(list[0]["command"][0], BIN);
+}
+
+/// A hand-off's launcher that fails before the agent starts (here its
+/// `setup`) is listed as a failed launch with its step, not as an agent that
+/// finished; a new start on the issue forgets it.
+#[test]
+fn a_failed_launch_is_listed_as_failed() {
+    let lab = Lab::new("launchfail");
+    git(
+        &lab.dir,
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    git(&lab.dir, &["clone", "-q", "remote.git", "repo"]);
+    let repo = std::fs::canonicalize(lab.dir.join("repo")).unwrap();
+    let handoff = lab.dir.join("handoff");
+    std::fs::create_dir_all(&handoff).unwrap();
+    let file = handoff.join("ENG-1-1.json");
+    let launch = serde_json::json!({
+        "version": 1,
+        "identifier": "ENG-1",
+        "title": "t",
+        "branch": "",
+        "repository": repo,
+        "worktree": {"kind": "none"},
+        "setup": "exit 1",
+        "profile": null,
+        "prompt": "Work on ENG-1",
+    });
+    std::fs::write(&file, launch.to_string()).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = lab.run(&[
+        "agent",
+        "start",
+        "ENG-1",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--",
+        BIN,
+        "agent",
+        "launch",
+        file.to_str().unwrap(),
+        "--",
+        "true",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    eventually("the launch is listed as failed", || {
+        lab.list()
+            .first()
+            .is_some_and(|agent| agent["launch_failed"]["step"] == "running setup")
+    });
+    let table = text(&lab.run(&["agent", "list"]).stdout);
+    assert!(table.contains("launch failed (running setup)"), "{table}");
+
+    let again = lab.start("ENG-1", &lab.cat());
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let list = lab.list();
+    assert_eq!(list[0]["launch_failed"], Value::Null);
+}

@@ -98,12 +98,21 @@ fn from_toml(key: &Key, kind: Kind, item: &toml::Value) -> Result<Value> {
         ) => Ok(Value::Text(text.clone())),
         (Kind::Number { .. }, toml::Value::Integer(number)) => Ok(Value::Number(*number)),
         (Kind::Switch, toml::Value::Boolean(on)) => Ok(Value::Switch(*on)),
+        (Kind::Paths, toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                toml::Value::String(path) => Ok(path.clone()),
+                _ => anyhow::bail!("{key} in config.toml must be {}", expected(kind)),
+            })
+            .collect::<Result<_>>()
+            .map(Value::List),
         (kind, _) => anyhow::bail!("{key} in config.toml must be {}", expected(kind)),
     }
 }
 
 /// How `value` is written for a setting of kind `kind`: a switch as a
-/// boolean, a number as an integer, text and choices as strings.
+/// boolean, a number as an integer, text and choices as strings, a list as
+/// an array of strings.
 fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
     match (kind, value) {
         (Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress, Value::Text(text)) => {
@@ -111,6 +120,9 @@ fn to_toml(key: &Key, kind: Kind, value: &Value) -> Result<toml_edit::Value> {
         }
         (Kind::Number { .. }, Value::Number(number)) => Ok((*number).into()),
         (Kind::Switch, Value::Switch(on)) => Ok((*on).into()),
+        (Kind::Paths, Value::List(items)) => Ok(toml_edit::Value::Array(
+            items.iter().map(String::as_str).collect(),
+        )),
         (kind, _) => anyhow::bail!("{key} must be {}", expected(kind)),
     }
 }
@@ -120,6 +132,7 @@ fn expected(kind: Kind) -> &'static str {
         Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => "a string",
         Kind::Number { .. } => "a whole number",
         Kind::Switch => "true or false",
+        Kind::Paths => "a list of paths",
     }
 }
 
@@ -382,11 +395,13 @@ mod tests {
                 .path
                 .iter()
                 .map(|segment| match *segment {
+                    "*" if definition.path[0] == "teams" => "ENG".to_string(),
                     "*" => "~/dev/my.app".to_string(),
                     segment => segment.to_string(),
                 })
                 .collect());
             let value = match definition.kind {
+                Kind::Paths => Value::List(vec!["~/a".into(), "/b".into()]),
                 Kind::Text | Kind::Words => Value::Text("some text".into()),
                 Kind::Number { max, .. } => Value::Number(max),
                 Kind::Switch => Value::Switch(false),
@@ -406,6 +421,44 @@ mod tests {
             revision = settings.revision;
         }
         assert_eq!(read(&path).unwrap().values.len(), DEFINITIONS.len());
+    }
+
+    /// A list is written as a TOML array of strings and reads back as the
+    /// same list, in order.
+    #[test]
+    fn a_list_round_trips_as_a_toml_array() {
+        let path = scratch("list");
+        let key = Key::parse("teams.ENG.repositories").unwrap();
+        let value = Value::List(vec!["~/dev/acme-app".into(), "/srv/x".into()]);
+        let settings = write(
+            &path,
+            &Change {
+                key: key.clone(),
+                value: Some(value.clone()),
+                revision: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(settings.values.get(&key), Some(&value));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("repositories = [\"~/dev/acme-app\", \"/srv/x\"]"),
+            "{text}"
+        );
+        assert_eq!(read(&path).unwrap().values.get(&key), Some(&value));
+    }
+
+    /// A string where a list belongs is an error naming the key.
+    #[test]
+    fn a_string_where_a_list_belongs_is_an_error_naming_the_key() {
+        let path = scratch("list-wrong-type");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[teams.ENG]\nrepositories = \"~/dev/acme-app\"\n").unwrap();
+        let error = read(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "teams.ENG.repositories in config.toml must be a list of paths"
+        );
     }
 
     /// A `Words` value is written as a TOML string and reads back as text.

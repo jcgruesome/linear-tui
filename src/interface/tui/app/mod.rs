@@ -237,22 +237,18 @@ pub struct App {
     pub notes: Notes,
     /// Notes pasted into an agent's pane that it has not yet said it took.
     pub notes_pasting: Option<NotesPasting>,
-    /// The command that hands an issue off to a coding agent in this
-    /// workspace, if one is configured.
-    pub handoff: Option<String>,
-    /// The coding agent a hand-off starts, if one is chosen.
-    pub harness: Option<String>,
-    /// The words of the custom agent, if set.
-    pub harness_command: Option<String>,
-    /// The folder the agent reads its profile from, if one is set.
-    pub harness_profile: Option<crate::core::entity::ProfileFolder>,
+    /// Everything a hand-off judges, for the directory linear-tui runs in;
+    /// `None` until the main loop says where that is.
+    pub handoff_settings: Option<crate::core::entity::HandoffSettings>,
     /// The command that lists the agents at work, outside herdr.
     pub agents_command: Option<String>,
     /// The command that brings an agent beside linear-tui or sends it back,
     /// outside herdr.
     pub show: Option<String>,
-    /// The issue whose hand-off is under way: its command has not answered.
-    pub handing_off: Option<IssueId>,
+    /// The issue whose hand-off is under way (its repository is being looked
+    /// at, or its agent has not started), and whose hands asked for it: a
+    /// person at the keyboard, or the control channel.
+    pub handing_off: Option<(IssueId, Hands)>,
     /// A snapshot being reopened, while it still has steps to take.
     restore: Option<restore::Restore>,
     /// The signed-in Linear workspaces, as the main loop read them.
@@ -302,10 +298,7 @@ struct Applied {
     sidebar: bool,
     sidebar_width: u16,
     group_by: GroupBy,
-    handoff: Option<String>,
-    harness: Option<String>,
-    harness_command: Option<String>,
-    harness_profile: Option<crate::core::entity::ProfileFolder>,
+    handoff_settings: Option<crate::core::entity::HandoffSettings>,
     agents_command: Option<String>,
     show: Option<String>,
     leave_key: PaneKey,
@@ -316,18 +309,16 @@ impl Applied {
     /// directory's own team and commands win over the general ones; with no
     /// directory known there are no commands.
     fn read(config: &Config, directory: Option<&Directory>) -> Self {
-        let (team, handoff, harness, harness_profile, agents_command, show) = match directory {
+        let (team, handoff_settings, agents_command, show) = match directory {
             Some(Directory { workspace, cwd }) => (
                 config
                     .workspace(workspace, cwd)
                     .and_then(|entry| entry.team.clone()),
-                config.handoff_command(workspace, cwd).map(String::from),
-                config.harness(workspace, cwd).map(String::from),
-                config.harness_profile(workspace, cwd),
+                Some(config.handoff_settings(workspace, cwd)),
                 config.agents_command(workspace, cwd).map(String::from),
                 config.show_command(workspace, cwd).map(String::from),
             ),
-            None => (None, None, None, None, None, None),
+            None => (None, None, None, None),
         };
         Self {
             theme: Theme::from_name(config.ui.theme),
@@ -336,10 +327,7 @@ impl Applied {
             sidebar: config.ui.sidebar,
             sidebar_width: config.ui.sidebar_width,
             group_by: GroupBy::from_config(config.ui.group_by),
-            handoff,
-            harness,
-            harness_command: config.harness_command().map(String::from),
-            harness_profile,
+            handoff_settings,
             agents_command,
             show,
             leave_key: PaneKey::leave_key(&config.agent.leave_key)
@@ -380,10 +368,7 @@ impl App {
             control_acted_last: false,
             notes: Default::default(),
             notes_pasting: None,
-            handoff: None,
-            harness: None,
-            harness_command: None,
-            harness_profile: None,
+            handoff_settings: None,
             agents_command: None,
             show: None,
             handing_off: None,
@@ -461,17 +446,8 @@ impl App {
         if take(|a, b| a.group_by == b.group_by) {
             self.view.group_by = next.group_by;
         }
-        if take(|a, b| a.handoff == b.handoff) {
-            self.handoff = next.handoff.clone();
-        }
-        if take(|a, b| a.harness == b.harness) {
-            self.harness = next.harness.clone();
-        }
-        if take(|a, b| a.harness_command == b.harness_command) {
-            self.harness_command = next.harness_command.clone();
-        }
-        if take(|a, b| a.harness_profile == b.harness_profile) {
-            self.harness_profile = next.harness_profile.clone();
+        if take(|a, b| a.handoff_settings == b.handoff_settings) {
+            self.handoff_settings = next.handoff_settings.clone();
         }
         if take(|a, b| a.agents_command == b.agents_command) {
             self.agents_command = next.agents_command.clone();
@@ -482,6 +458,14 @@ impl App {
         if take(|a, b| a.leave_key == b.leave_key) {
             self.leave_key = next.leave_key.clone();
         }
+    }
+
+    /// The words of the custom agent, when set, for the directory
+    /// linear-tui runs in.
+    pub fn harness_command(&self) -> Option<&str> {
+        self.handoff_settings
+            .as_ref()
+            .and_then(|settings| settings.harness_command.as_deref())
     }
 
     /// Send what a use case asked for, or say why it declined. True when it ran.

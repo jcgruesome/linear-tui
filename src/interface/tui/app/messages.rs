@@ -222,8 +222,10 @@ impl App {
                 self.outbox.agents_changed = true;
                 self.set_status(format!("{identifier}: agent stopped"));
             }
+            Message::Inspected(checkout) => self.inspected(&checkout),
             Message::HandedOff(launch) => {
-                self.handing_off = None;
+                // Who asked: only a person's hand-off opens the agent's pane.
+                let hands = self.handing_off.take().map(|(_, hands)| hands);
                 self.outbox.agents_changed = true;
                 match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
                     Ok(done) => {
@@ -233,6 +235,14 @@ impl App {
                         let mut status = done.summary();
                         if done.states_unknown {
                             status.push_str("; press s to set its state");
+                        }
+                        if let Some(identifier) = done.pane {
+                            match hands {
+                                Some(Hands::Keyboard) => {
+                                    self.request(usecase::agent::Request::OpenPane { identifier })
+                                }
+                                _ => status.push_str("; g w opens its terminal"),
+                            }
                         }
                         self.set_status(status);
                     }
@@ -278,6 +288,13 @@ impl App {
         match request {
             Request::Notes(usecase::notes::Request::Deliver(handoff)) => {
                 return self.handoff_failed(handoff, error);
+            }
+            Request::Agent(usecase::agent::Request::Inspect(inspect)) => {
+                self.handing_off = None;
+                return self.set_error(format!(
+                    "Could not look at {}: {error}\n\nLinear was not changed.",
+                    inspect.repository.display()
+                ));
             }
             Request::Agent(usecase::agent::Request::Launch(launch)) => {
                 self.handing_off = None;

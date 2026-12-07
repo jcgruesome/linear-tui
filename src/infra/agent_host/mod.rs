@@ -10,8 +10,8 @@ use anyhow::{Result, anyhow};
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 use crate::core::entity::{HostStart, Hosted};
 
-/// What every agent command says in a build without the feature.
-#[cfg(any(test, not(all(unix, feature = "agent-terminal"))))]
+/// What every agent command, and an embedded hand-off, says in a build
+/// without the feature.
 pub const NO_TERMINAL: &str = "this build has no embedded terminal (install a release binary, \
      or build with `--features agent-terminal`)";
 

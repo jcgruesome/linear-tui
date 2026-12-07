@@ -1799,7 +1799,8 @@ fn the_directorys_own_settings_win_over_the_general_ones() {
     app.apply_config(&config);
 
     assert_eq!(app.default_team.as_deref(), Some("OPS"));
-    assert_eq!(app.handoff.as_deref(), Some("run-here"));
+    let settings = app.handoff_settings.as_ref().unwrap();
+    assert_eq!(settings.handoff.as_deref(), Some("run-here"));
     assert_eq!(app.agents_command.as_deref(), Some("list-here"));
     assert_eq!(app.show.as_deref(), Some("dock"));
 }
@@ -1841,10 +1842,11 @@ fn a_directorys_agent_and_profile_are_taken() {
     .unwrap();
     app.apply_config(&config);
 
-    assert_eq!(app.harness.as_deref(), Some("codex"));
-    assert_eq!(app.harness_command.as_deref(), Some("mine -x"));
+    let settings = app.handoff_settings.clone().unwrap();
+    assert_eq!(settings.here_harness.as_deref(), Some("codex"));
+    assert_eq!(app.harness_command(), Some("mine -x"));
     assert_eq!(
-        app.harness_profile.map(|p| p.path),
+        settings.here_profile.map(|p| p.path),
         Some(std::path::PathBuf::from("/here"))
     );
 }
@@ -2244,6 +2246,11 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
             key("show"),
             key("harness"),
             key("harness_profile"),
+            key("terminal"),
+            key("worktree"),
+            key("worktree_dir"),
+            key("worktree_command"),
+            key("setup"),
         ]
     );
     assert_eq!(rows[0].value, Some(Value::Text("WEB".into())));
@@ -2254,6 +2261,53 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
     assert_eq!(
         first,
         "workspaces.\"~/linear-tui-settings-test-no-such-repo\".team"
+    );
+}
+
+/// The Repositories section lists each team the app holds and each team
+/// config.toml has an entry for, once each, by key; a row's field opens
+/// holding its list, separated by commas.
+#[test]
+fn the_repositories_section_lists_the_teams_held_and_those_in_the_file() {
+    let web = settings_with(
+        "teams.WEB.repositories",
+        Value::List(vec!["~/dev/acme-app".into(), "/srv/x".into()]),
+        3,
+    );
+    let mut app = settings_app(web);
+    app.store.teams = vec![team("t1", "WEB"), team("t2", "ENG")];
+    assert_eq!(
+        app.settings_sections().last(),
+        Some(&crate::core::entity::Section::Teams)
+    );
+    let last = app.settings_sections().len() - 1;
+    let mut app = {
+        press(&mut app, &chars("gs"));
+        press(&mut app, &vec![KeyCode::Tab; last]);
+        app.outbox.requests.clear();
+        let read = app.settings.clone();
+        app.handle_message(Message::SettingsRead(read));
+        app
+    };
+    let keys: Vec<String> = app
+        .settings_rows()
+        .iter()
+        .map(|r| r.key.to_string())
+        .collect();
+    assert_eq!(keys, ["teams.ENG.repositories", "teams.WEB.repositories"]);
+    press(&mut app, &[KeyCode::Char('j'), KeyCode::Enter]);
+    assert_eq!(app.view.input_mode, InputMode::Setting);
+    assert_eq!(app.view.setting.value, "~/dev/acme-app, /srv/x");
+}
+
+/// With no team held and none in the file, there is no Repositories section.
+#[test]
+fn the_repositories_section_is_hidden_with_no_team() {
+    let mut app = settings_app(Settings::default());
+    app.store.teams.clear();
+    assert!(
+        !app.settings_sections()
+            .contains(&crate::core::entity::Section::Teams)
     );
 }
 

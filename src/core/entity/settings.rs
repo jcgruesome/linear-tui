@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::HARNESS_CHOICES;
 use super::pane::DEFAULT_LEAVE_KEY;
+use super::{HARNESS_CHOICES, TERMINALS, WORKTREES};
 
 /// A setting's place in config.toml: `ui.theme` is ["ui", "theme"].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -85,6 +85,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// A key a person presses, spelled as `PaneKey::leave_key` reads it.
     KeyPress,
+    /// A list of full paths (or paths from `~/`), typed separated by commas.
+    Paths,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,7 @@ pub enum Value {
     Text(String),
     Number(i64),
     Switch(bool),
+    List(Vec<String>),
 }
 
 impl fmt::Display for Value {
@@ -101,6 +104,7 @@ impl fmt::Display for Value {
             Self::Number(number) => write!(f, "{number}"),
             Self::Switch(true) => f.write_str("on"),
             Self::Switch(false) => f.write_str("off"),
+            Self::List(items) => f.write_str(&items.join(", ")),
         }
     }
 }
@@ -111,12 +115,14 @@ pub enum Section {
     Appearance,
     Agents,
     Directory,
+    /// Each team's own settings, one row per team: its repositories.
+    Teams,
 }
 
 /// One setting linear-tui understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Definition {
-    /// "*" stands for a directory's path.
+    /// "*" stands for a directory's path, or under `teams` for a team's key.
     pub path: &'static [&'static str],
     pub kind: Kind,
     /// As typed; `None` means "not set".
@@ -215,7 +221,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Coding agent",
-        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT.",
+        help: "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over LINEAR_TUI_AGENT. In linear-tui's own terminal a hand-off needs it.",
     },
     Definition {
         path: &["agent", "harness_command"],
@@ -232,6 +238,46 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Agents,
         label: "Profile folder",
         help: "The folder the agent keeps its account in. It needs the agent to be set.",
+    },
+    Definition {
+        path: &["agent", "terminal"],
+        kind: Kind::Choice(TERMINALS),
+        default: None,
+        section: Section::Agents,
+        label: "Where agents start",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded.",
+    },
+    Definition {
+        path: &["agent", "worktree"],
+        kind: Kind::Choice(WORKTREES),
+        default: Some("git"),
+        section: Section::Agents,
+        label: "Worktree",
+        help: "Git makes a worktree and a branch for the issue from the remote's default branch; command runs the worktree command; none works in the repository itself.",
+    },
+    Definition {
+        path: &["agent", "worktree_dir"],
+        kind: Kind::Text,
+        default: Some("../{repo}-worktrees"),
+        section: Section::Agents,
+        label: "Worktree folder",
+        help: "Where a git worktree is made, relative to the repository; {repo} stands for the repository's folder name.",
+    },
+    Definition {
+        path: &["agent", "worktree_command"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Worktree command",
+        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree.",
+    },
+    Definition {
+        path: &["agent", "setup"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Agents,
+        label: "Setup command",
+        help: "A shell command run in the new worktree before the agent starts, such as pnpm install.",
     },
     Definition {
         path: &["agent", "leave_key"],
@@ -289,7 +335,71 @@ pub const DEFINITIONS: &[Definition] = &[
         label: "Profile folder",
         help: "The folder the agent keeps its account in for this directory. It needs the agent to be set.",
     },
+    Definition {
+        path: &["workspaces", "*", "terminal"],
+        kind: Kind::Choice(TERMINALS),
+        default: None,
+        section: Section::Directory,
+        label: "Where agents start",
+        help: "Embedded is linear-tui's own terminal; command runs the hand-off command. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree"],
+        kind: Kind::Choice(WORKTREES),
+        default: None,
+        section: Section::Directory,
+        label: "Worktree",
+        help: "Git makes a worktree and a branch for the issue from the remote's default branch; command runs the worktree command; none works in the repository itself. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree_dir"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Worktree folder",
+        help: "Where a git worktree is made, relative to the repository; {repo} stands for the repository's folder name. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "worktree_command"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Worktree command",
+        help: "A shell command run in the repository when the worktree is command, told the issue in LINEAR_TUI_ISSUE, LINEAR_TUI_BRANCH, LINEAR_TUI_TITLE and LINEAR_TUI_SLUG. It must add exactly one worktree. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "setup"],
+        kind: Kind::Text,
+        default: None,
+        section: Section::Directory,
+        label: "Setup command",
+        help: "A shell command run in the new worktree before the agent starts, such as pnpm install. For this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["teams", "*", "repositories"],
+        kind: Kind::Paths,
+        default: None,
+        section: Section::Teams,
+        label: "Repositories",
+        help: "The repositories this team's issues are worked in. The first is used, unless linear-tui runs in another of them. Full paths or from ~/, separated by commas.",
+    },
 ];
+
+/// Whether `path` is written in full, or from the home directory (`~/`),
+/// as every path a setting holds must be: a relative path would depend on
+/// where linear-tui happens to run.
+pub fn is_full_path(path: &str) -> bool {
+    path.starts_with("~/") || path.starts_with('/') || std::path::Path::new(path).is_absolute()
+}
+
+/// Whether `key` is spelled as Linear spells a team's key: upper-case
+/// letters and digits, as in `ENG`.
+pub fn is_team_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
 
 /// The definition of the setting `key` names, if linear-tui has one. A
 /// directory's settings are defined for any path.
@@ -370,7 +480,7 @@ mod tests {
             };
             let name = definition.path.join(".");
             match definition.kind {
-                Kind::Text | Kind::Words => {}
+                Kind::Text | Kind::Words | Kind::Paths => {}
                 Kind::Number { min, max } => {
                     let number: i64 = default.parse().unwrap_or_else(|_| panic!("{name}"));
                     assert!((min..=max).contains(&number), "{name}");

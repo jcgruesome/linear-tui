@@ -31,7 +31,7 @@ pub fn run(args: &[String], host: &impl Host) -> Result<String> {
 /// `config list`: every setting, its value, and whether the value is the
 /// default or from config.toml. `--directory` adds that directory's own
 /// settings, the entry that applies to it found as the Settings screen finds
-/// it.
+/// it. Each team config.toml has an entry for adds its repositories.
 ///
 /// Covers: settings::list, settings::directory_entry
 fn list(args: &[String], host: &impl Host) -> Result<String> {
@@ -42,14 +42,19 @@ fn list(args: &[String], host: &impl Host) -> Result<String> {
         .value("directory")
         .map(|directory| host.settings_directory(directory))
         .transpose()?;
-    let rows = settings::list(&host.settings()?, directory.as_deref());
+    let settings = host.settings()?;
+    let teams = teams_in(&settings);
+    let rows = settings::list(&settings, directory.as_deref(), &teams);
     let mut out = String::from("| Key | Value | From |\n| --- | --- | --- |\n");
     for row in &rows {
         out.push_str(&format!(
             "| {} | {} | {} |\n",
             row.key,
             row.value.as_ref().map_or("-".to_string(), cell),
-            origin_name(row.origin)
+            match row.because {
+                Some(because) => format!("{} ({because})", origin_name(row.origin)),
+                None => origin_name(row.origin).to_string(),
+            }
         ));
     }
     let json = json!({ "settings": rows.iter().map(row_json).collect::<Vec<_>>() });
@@ -138,13 +143,29 @@ fn filed(key: &str, host: &impl Host, filing: Filing) -> Result<String> {
     }
 }
 
-/// The row for `key`, a directory's key reading that directory's settings.
+/// The key of each team config.toml has an entry for, once each, in order.
+fn teams_in(settings: &Settings) -> Vec<&str> {
+    let teams: std::collections::BTreeSet<&str> = settings
+        .values
+        .keys()
+        .filter_map(|key| match key.0.as_slice() {
+            [first, team, _] if first == "teams" => Some(team.as_str()),
+            _ => None,
+        })
+        .collect();
+    teams.into_iter().collect()
+}
+
+/// The row for `key`, a directory's key reading that directory's settings
+/// and a team's key that team's.
 fn row_for(settings: &Settings, key: &Key) -> Result<Row> {
-    let directory = match key.0.as_slice() {
-        [first, directory, _] if first == "workspaces" => Some(directory.as_str()),
-        _ => None,
+    let (directory, team) = match key.0.as_slice() {
+        [first, directory, _] if first == "workspaces" => (Some(directory.as_str()), None),
+        [first, team, _] if first == "teams" => (None, Some(team.as_str())),
+        _ => (None, None),
     };
-    match settings::list(settings, directory)
+    let teams: Vec<&str> = team.into_iter().collect();
+    match settings::list(settings, directory, &teams)
         .into_iter()
         .find(|row| &row.key == key)
     {
@@ -170,6 +191,7 @@ fn value_json(value: &Value) -> Json {
         Value::Text(text) => json!(text),
         Value::Number(number) => json!(number),
         Value::Switch(on) => json!(on),
+        Value::List(items) => json!(items),
     }
 }
 
@@ -180,6 +202,7 @@ fn row_json(row: &Row) -> Json {
         Kind::Switch => ("switch", None),
         Kind::Choice(choices) => ("choice", Some(choices)),
         Kind::KeyPress => ("key", None),
+        Kind::Paths => ("paths", None),
     };
     json!({
         "key": row.key.to_string(),
@@ -188,6 +211,7 @@ fn row_json(row: &Row) -> Json {
             Origin::File => "file",
             Origin::Default => "default",
         },
+        "because": row.because,
         "kind": kind,
         "choices": choices,
         "help": row.definition.help,
@@ -282,11 +306,11 @@ mod tests {
         fn now(&self) -> u64 {
             unreachable!()
         }
-        fn handoff_command(&self, _: &Path) -> Result<Option<String>> {
-            unreachable!()
+        fn handoff_settings(&self, _: &Path) -> Result<crate::core::entity::HandoffSettings> {
+            unreachable!("no hand-off is run here")
         }
-        fn chosen_agent(&self, _: &Path) -> Result<crate::interface::cli::ChosenAgent> {
-            unreachable!()
+        fn panes(&self) -> bool {
+            unreachable!("no hand-off is run here")
         }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!()
@@ -542,6 +566,56 @@ mod tests {
         assert_eq!(find("ui.sidebar")["value"], true);
         assert_eq!(find("ui.items_per_page")["value"], 50);
         assert_eq!(find("ui.items_per_page")["choices"], Json::Null);
+    }
+
+    /// `config list` says which rule gave an unset terminal its value.
+    #[test]
+    fn config_list_says_why_the_terminal_is_what_it_is() {
+        let host = FakeHost::with(&[]);
+        let out = run(&args(&["list"]), &host).unwrap();
+        assert!(
+            out.contains("| agent.terminal | embedded | default (no hand-off command is set) |\n"),
+            "{out}"
+        );
+        let out = run(&args(&["list", "--json"]), &host).unwrap();
+        let json: Json = serde_json::from_str(&out).unwrap();
+        let rows = json["settings"].as_array().unwrap();
+        let find = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap();
+        assert_eq!(
+            find("agent.terminal")["because"],
+            "no hand-off command is set"
+        );
+        assert_eq!(find("agent.terminal")["origin"], "default");
+        assert_eq!(find("ui.theme")["because"], Json::Null);
+    }
+
+    /// `config list` shows the repositories of each team config.toml has an
+    /// entry for, the value a JSON array.
+    #[test]
+    fn config_list_shows_each_team_the_file_has() {
+        let host = FakeHost::with(&[(
+            "teams.ENG.repositories",
+            Value::List(vec!["~/dev/acme-app".into(), "~/dev/acme-infra".into()]),
+        )]);
+        let out = run(&args(&["list"]), &host).unwrap();
+        assert!(
+            out.contains(
+                "| teams.ENG.repositories | ~/dev/acme-app, ~/dev/acme-infra | config.toml |\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("teams.WEB"), "{out}");
+        let out = run(&args(&["list", "--json"]), &host).unwrap();
+        let json: Json = serde_json::from_str(&out).unwrap();
+        let rows = json["settings"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["key"] == "teams.ENG.repositories")
+            .unwrap();
+        assert_eq!(row["value"], json!(["~/dev/acme-app", "~/dev/acme-infra"]));
+        assert_eq!(row["kind"], "paths");
+        let out = run(&args(&["get", "teams.ENG.repositories"]), &host).unwrap();
+        assert_eq!(out, "~/dev/acme-app, ~/dev/acme-infra");
     }
 
     #[test]

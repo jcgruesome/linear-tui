@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use super::Refusal;
 use crate::core::entity::settings::Origin;
 use crate::core::entity::{
-    DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition, plain_words,
+    DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition,
+    is_full_path, is_team_key, plain_words,
 };
 
 /// What the settings use cases ask of the disk.
@@ -39,6 +40,9 @@ pub struct Row {
     pub definition: &'static Definition,
     pub value: Option<Value>,
     pub origin: Origin,
+    /// Why a value the file does not set is what it is, when a rule rather
+    /// than a fixed default gives it (where agents start).
+    pub because: Option<&'static str>,
 }
 
 /// **See every setting**, with its value and where that value is from.
@@ -47,37 +51,76 @@ pub struct Row {
 /// General, Appearance, Agents. A setting the file sets shows that value,
 /// from the file; one it does not set shows its default, or no value when
 /// it has none. With a directory, that directory's six settings follow,
-/// keyed by its path; without one they are left out. Credentials (`auth`)
-/// are never listed, even when the file holds some.
-pub fn list(settings: &Settings, directory: Option<&str>) -> Vec<Row> {
+/// keyed by its path; without one they are left out. With teams, each
+/// team's repositories follow the directory's rows, keyed by the team's key,
+/// in the order the teams are given; without teams no team's row is listed.
+/// Where agents start (`agent.terminal`), when the file does not set it,
+/// follows a rule rather than a default, and the row says which: the
+/// hand-off command when one is set (under `[agent]`, or with a directory,
+/// that directory's own), "because a hand-off command is set"; else
+/// linear-tui's own terminal, "because no hand-off command is set". No
+/// other row gives a reason. Credentials (`auth`) are never listed, even when the file holds some.
+pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec<Row> {
     DEFINITIONS
         .iter()
-        .filter_map(|definition| {
-            let key = if definition.section == Section::Directory {
-                let directory = directory?;
-                Key(definition
+        .flat_map(|definition| {
+            let places: Vec<&str> = match definition.section {
+                Section::Directory => directory.into_iter().collect(),
+                Section::Teams => teams.to_vec(),
+                _ => vec![""],
+            };
+            places.into_iter().map(move |place| {
+                let key = Key(definition
                     .path
                     .iter()
                     .map(|segment| match *segment {
-                        "*" => directory.to_string(),
+                        "*" => place.to_string(),
                         segment => segment.to_string(),
                     })
-                    .collect())
-            } else {
-                Key(definition.path.iter().map(|s| s.to_string()).collect())
-            };
-            let (value, origin) = match settings.values.get(&key) {
-                Some(value) => (Some(value.clone()), Origin::File),
-                None => (default_value(definition), Origin::Default),
-            };
-            Some(Row {
-                key,
-                definition,
-                value,
-                origin,
+                    .collect());
+                let (value, origin, because) = match settings.values.get(&key) {
+                    Some(value) => (Some(value.clone()), Origin::File, None),
+                    None if definition.path == ["agent", "terminal"] => {
+                        let (terminal, because) = unset_terminal(settings, directory);
+                        (
+                            Some(Value::Text(terminal.to_string())),
+                            Origin::Default,
+                            Some(because),
+                        )
+                    }
+                    None => (default_value(definition), Origin::Default, None),
+                };
+                Row {
+                    key,
+                    definition,
+                    value,
+                    origin,
+                    because,
+                }
             })
         })
         .collect()
+}
+
+/// Where agents start when the file does not say, and why: the hand-off
+/// command when one is set under `[agent]` or for `directory`, else
+/// linear-tui's own terminal. A blank command counts as none, as config
+/// reads it.
+fn unset_terminal(settings: &Settings, directory: Option<&str>) -> (&'static str, &'static str) {
+    let set = |key: Key| matches!(settings.values.get(&key), Some(Value::Text(text)) if !text.trim().is_empty());
+    let general = set(Key(vec!["agent".into(), "handoff".into()]));
+    let here = directory.is_some_and(|directory| {
+        set(Key(vec![
+            "workspaces".into(),
+            directory.to_string(),
+            "handoff".into(),
+        ]))
+    });
+    if general || here {
+        ("command", "a hand-off command is set")
+    } else {
+        ("embedded", "no hand-off command is set")
+    }
 }
 
 /// The definition's default as a value. Every default satisfies its own kind
@@ -89,6 +132,7 @@ fn default_value(definition: &Definition) -> Option<Value> {
         Kind::Text | Kind::Words | Kind::Choice(_) | Kind::KeyPress => {
             Value::Text(default.to_string())
         }
+        Kind::Paths => Value::List(default.split(',').map(|p| p.trim().to_string()).collect()),
         Kind::Number { .. } => Value::Number(
             default
                 .parse()
@@ -116,7 +160,13 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// `on`, `off`, `true`, or `false`. A choice must be one of its choices, in
 /// lower case, and the refusal lists them. A key takes a key with Ctrl or Alt,
 /// or a function key, and is kept in one spelling (`Ctrl+]` is kept as
-/// `ctrl+]`); a value that does not read as one is refused. No value unsets the setting,
+/// `ctrl+]`); a value that does not read as one is refused. A list of paths
+/// (a team's repositories) is typed separated by commas: it is split on
+/// them, each path trimmed, and kept in the order typed. A list with
+/// nothing in it is refused (unset it instead), and so is an empty path
+/// between two commas, or a path that is neither full nor from `~/`. A
+/// team's key (the `ENG` of `teams.ENG.repositories`) is upper-case letters
+/// and digits, as Linear's are; any other is refused, naming the key. No value unsets the setting,
 /// whatever its kind. Nothing is clamped or guessed: a value that does not fit
 /// is refused as typed.
 ///
@@ -145,6 +195,12 @@ pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Cha
         return Err(no_such());
     }
     let definition = definition(&parsed).ok_or_else(no_such)?;
+    if definition.section == Section::Teams && !is_team_key(&parsed.0[1]) {
+        return Err(Refusal::BadValue {
+            key: parsed.to_string(),
+            reason: "a team key is upper-case letters and digits, as in ENG".to_string(),
+        });
+    }
     let value = value
         .map(|text| {
             parse_value(definition.kind, text).map_err(|reason| Refusal::BadValue {
@@ -185,6 +241,19 @@ fn parse_value(kind: Kind, text: &str) -> Result<Value, String> {
         Kind::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_string())),
         Kind::Choice(choices) => Err(format!("must be one of {}", choices.join(", "))),
         Kind::KeyPress => PaneKey::leave_key(text).map(|key| Value::Text(key.spelling())),
+        Kind::Paths => {
+            let paths: Vec<&str> = text.split(',').map(str::trim).collect();
+            if paths.iter().all(|path| path.is_empty()) {
+                return Err("is empty: unset it instead".to_string());
+            }
+            if paths.iter().any(|path| path.is_empty()) {
+                return Err("has an empty path between two commas".to_string());
+            }
+            if !paths.iter().all(|path| is_full_path(path)) {
+                return Err("each path must be a full path or start with ~/".to_string());
+            }
+            Ok(Value::List(paths.into_iter().map(str::to_string).collect()))
+        }
     }
 }
 
@@ -273,11 +342,11 @@ mod tests {
     /// Every setting is listed in the order the screen shows them.
     #[test]
     fn every_setting_is_listed_in_screen_order() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         let paths: Vec<_> = rows.iter().map(|r| r.key.to_string()).collect();
         let wanted: Vec<_> = DEFINITIONS
             .iter()
-            .filter(|d| d.section != Section::Directory)
+            .filter(|d| !matches!(d.section, Section::Directory | Section::Teams))
             .map(|d| d.path.join("."))
             .collect();
         assert_eq!(paths, wanted);
@@ -290,7 +359,7 @@ mod tests {
     #[test]
     fn a_setting_the_file_sets_shows_its_value_from_the_file() {
         let settings = file_with(&[("ui.theme", Value::Text("ocean".into()))]);
-        let rows = list(&settings, None);
+        let rows = list(&settings, None, &[]);
         let row = rows.iter().find(|r| r.key == key("ui.theme")).unwrap();
         assert_eq!(row.value, Some(Value::Text("ocean".into())));
         assert_eq!(row.origin, Origin::File);
@@ -300,7 +369,7 @@ mod tests {
     /// it has none.
     #[test]
     fn a_setting_the_file_leaves_out_shows_its_default() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         let width = rows
             .iter()
             .find(|r| r.key == key("ui.sidebar_width"))
@@ -317,13 +386,13 @@ mod tests {
         assert_eq!(team.origin, Origin::Default);
     }
 
-    /// With a directory, its six settings follow, keyed by its path.
+    /// With a directory, its eleven settings follow, keyed by its path.
     #[test]
     fn a_directorys_settings_follow_when_one_is_given() {
         let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
-        let rows = list(&settings, Some("/r"));
-        let general = list(&settings, None).len();
-        assert_eq!(rows.len(), general + 6);
+        let rows = list(&settings, Some("/r"), &[]);
+        let general = list(&settings, None, &[]).len();
+        assert_eq!(rows.len(), general + 11);
         let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
         assert_eq!(
             keys,
@@ -334,6 +403,11 @@ mod tests {
                 r#"workspaces."/r".show"#,
                 r#"workspaces."/r".harness"#,
                 r#"workspaces."/r".harness_profile"#,
+                r#"workspaces."/r".terminal"#,
+                r#"workspaces."/r".worktree"#,
+                r#"workspaces."/r".worktree_dir"#,
+                r#"workspaces."/r".worktree_command"#,
+                r#"workspaces."/r".setup"#,
             ]
         );
         assert_eq!(rows[general].value, Some(Value::Text("ENG".into())));
@@ -344,21 +418,24 @@ mod tests {
     /// Without a directory, the directory settings are left out.
     #[test]
     fn without_a_directory_its_settings_are_left_out() {
-        let rows = list(&Settings::default(), None);
+        let rows = list(&Settings::default(), None, &[]);
         assert!(
             rows.iter()
                 .all(|r| r.definition.section != Section::Directory)
         );
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 19);
     }
 
     /// Credentials are never listed, even when the file holds some.
     #[test]
     fn credentials_are_never_listed() {
         let settings = file_with(&[("auth.api_key", Value::Text("secret".into()))]);
-        let rows = list(&settings, Some("/r"));
+        let rows = list(&settings, Some("/r"), &[]);
         assert!(rows.iter().all(|r| r.key.0[0] != "auth"));
-        assert_eq!(rows.len(), list(&Settings::default(), Some("/r")).len());
+        assert_eq!(
+            rows.len(),
+            list(&Settings::default(), Some("/r"), &[]).len()
+        );
     }
 
     /// A custom command may hold only plain words: a quote is refused, and the
@@ -623,6 +700,170 @@ mod tests {
         assert_eq!(named_entry(&entries(), Path::new("/r")), Some("~/r"));
         assert_eq!(named_entry(&entries(), Path::new("/r/web/src")), None);
         assert_eq!(named_entry(&entries(), Path::new("/r/docs")), None);
+    }
+
+    /// The row of `key` in `rows`.
+    fn row<'a>(rows: &'a [Row], key_text: &str) -> &'a Row {
+        rows.iter().find(|r| r.key == key(key_text)).unwrap()
+    }
+
+    /// Unset, where agents start is linear-tui's own terminal when no
+    /// hand-off command is set, and the row says why.
+    #[test]
+    fn an_unset_terminal_is_embedded_with_no_hand_off_command() {
+        let rows = list(&Settings::default(), None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+        assert_eq!(terminal.origin, Origin::Default);
+        assert_eq!(terminal.because, Some("no hand-off command is set"));
+    }
+
+    /// Unset, where agents start is the hand-off command when one is set,
+    /// and the row says why.
+    #[test]
+    fn an_unset_terminal_is_command_when_a_hand_off_command_is_set() {
+        let settings = file_with(&[("agent.handoff", Value::Text("run".into()))]);
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("command".into())));
+        assert_eq!(terminal.origin, Origin::Default);
+        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        assert!(
+            rows.iter()
+                .filter(|r| r.key != key("agent.terminal"))
+                .all(|r| r.because.is_none())
+        );
+    }
+
+    /// The directory's own hand-off command counts for the terminal too.
+    #[test]
+    fn a_directorys_hand_off_command_counts_for_the_terminal() {
+        let settings = file_with(&[(r#"workspaces."/r".handoff"#, Value::Text("run".into()))]);
+        let rows = list(&settings, Some("/r"), &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("command".into())));
+        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+    }
+
+    /// A terminal the file sets is shown from the file, with no reason.
+    #[test]
+    fn a_terminal_the_file_sets_has_no_because() {
+        let settings = file_with(&[
+            ("agent.terminal", Value::Text("embedded".into())),
+            ("agent.handoff", Value::Text("run".into())),
+        ]);
+        let rows = list(&settings, None, &[]);
+        let terminal = row(&rows, "agent.terminal");
+        assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
+        assert_eq!(terminal.origin, Origin::File);
+        assert_eq!(terminal.because, None);
+    }
+
+    /// cmux is not a terminal yet: it is refused, naming the two there are.
+    #[test]
+    fn cmux_is_not_a_terminal_yet() {
+        let refusal = change(&Settings::default(), "agent.terminal", Some("cmux")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "agent.terminal: must be one of embedded, command"
+        );
+    }
+
+    /// A list of repositories is split on commas, each path trimmed, and
+    /// kept in the order typed.
+    #[test]
+    fn repositories_are_kept_in_order_and_trimmed() {
+        let change = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some(" ~/dev/acme-app , /srv/acme-infra"),
+        )
+        .unwrap();
+        assert_eq!(
+            change.value,
+            Some(Value::List(vec![
+                "~/dev/acme-app".into(),
+                "/srv/acme-infra".into()
+            ]))
+        );
+    }
+
+    /// A repository that is neither a full path nor from `~/` is refused.
+    #[test]
+    fn a_relative_repository_is_refused() {
+        let refusal = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some("~/dev/acme-app, dev/acme-infra"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "teams.ENG.repositories: each path must be a full path or start with ~/"
+        );
+    }
+
+    /// A list with nothing in it is refused: unset it instead.
+    #[test]
+    fn an_empty_repository_list_is_refused() {
+        let refusal =
+            change(&Settings::default(), "teams.ENG.repositories", Some(" , ")).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "teams.ENG.repositories: is empty: unset it instead"
+        );
+        let refusal = change(
+            &Settings::default(),
+            "teams.ENG.repositories",
+            Some("~/a,,~/b"),
+        )
+        .unwrap_err();
+        assert!(refusal.to_string().contains("an empty path"), "{refusal}");
+    }
+
+    /// A team key is upper-case letters and digits, as Linear's are: any
+    /// other is refused, naming the key.
+    #[test]
+    fn a_team_key_in_lower_case_is_refused() {
+        let refusal = change(
+            &Settings::default(),
+            "teams.eng.repositories",
+            Some("~/dev/acme-app"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::BadValue {
+                key: "teams.eng.repositories".into(),
+                reason: "a team key is upper-case letters and digits, as in ENG".into(),
+            }
+        );
+    }
+
+    /// With teams, each team's repositories follow the directory's rows, in
+    /// the order the teams are given.
+    #[test]
+    fn each_teams_repositories_follow_when_teams_are_given() {
+        let rows = list(&Settings::default(), None, &["ENG", "WEB"]);
+        let general = list(&Settings::default(), None, &[]).len();
+        assert_eq!(rows.len(), general + 2);
+        let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
+        assert_eq!(keys, ["teams.ENG.repositories", "teams.WEB.repositories"]);
+        for row in &rows[general..] {
+            assert_eq!(row.origin, Origin::Default);
+            assert_eq!(row.value, None);
+            assert_eq!(row.definition.section, Section::Teams);
+        }
+    }
+
+    /// Without teams, no team's row is listed.
+    #[test]
+    fn without_teams_no_team_row_is_listed() {
+        let rows = list(&Settings::default(), Some("/r"), &[]);
+        assert!(rows.iter().all(|r| r.definition.section != Section::Teams));
     }
 
     /// A key setting takes a key with Ctrl or Alt, or a function key, and keeps it in one spelling.

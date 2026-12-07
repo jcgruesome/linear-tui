@@ -65,6 +65,15 @@ fn title(section: Section) -> &'static str {
         Section::Appearance => "Appearance",
         Section::Agents => "Agents",
         Section::Directory => "This directory",
+        Section::Teams => "Repositories",
+    }
+}
+
+/// A row's name on screen: a team's row is named by the team's key.
+fn label(row: &Row) -> &str {
+    match row.definition.section {
+        Section::Teams => &row.key.0[1],
+        _ => row.definition.label,
     }
 }
 
@@ -106,7 +115,7 @@ fn draw_rows(f: &mut Frame, app: &mut App, area: Rect) {
     let width = area.width as usize;
     let labels = rows
         .iter()
-        .map(|row| row.definition.label.width())
+        .map(|row| label(row).width())
         .max()
         .unwrap_or(0)
         .min(width / 2);
@@ -133,7 +142,7 @@ fn draw_rows(f: &mut Frame, app: &mut App, area: Rect) {
     for (i, row) in rows.iter().enumerate().skip(offset).take(visible) {
         let selected = i == cursor;
         let mut spans = vec![Span::styled(
-            format!("  {}  ", fit(row.definition.label, labels)),
+            format!("  {}  ", fit(label(row), labels)),
             Style::default().fg(th.text),
         )];
         if editing && selected && app.view.setting_key.as_ref() == Some(&row.key) {
@@ -194,12 +203,18 @@ fn draw_rows(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// How a row's value reads, and whether it is the file's own: as the file
-/// sets it, with "(default)" after it when it is the default, "(none)"
-/// when there is none.
+/// sets it, with "(default)" after it when it is the default (or, when a
+/// rule gave it, "(default: <why>)"), "(none)" when there is none.
 fn value_text(row: &Row) -> (String, Option<Origin>) {
     match (&row.value, row.origin) {
         (None, _) => ("(none)".to_string(), None),
-        (Some(value), Origin::Default) => (format!("{value} (default)"), Some(Origin::Default)),
+        (Some(value), Origin::Default) => match row.because {
+            Some(because) => (
+                format!("{value} (default: {because})"),
+                Some(Origin::Default),
+            ),
+            None => (format!("{value} (default)"), Some(Origin::Default)),
+        },
         (Some(value), Origin::File) => (value.to_string(), Some(Origin::File)),
     }
 }

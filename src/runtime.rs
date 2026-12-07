@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::core::entity::{Hosted, Origin, PaneCommand};
+use crate::core::entity::{Hosted, Origin, PaneCommand, Starter};
 use crate::core::message::Message;
 use crate::core::usecase::{Refusal, Request, agent, favorite, issue, notes, project};
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -330,10 +330,15 @@ impl Runtime {
         };
         let watched = (
             self.app.agents_command.clone(),
-            self.app.harness_command.clone(),
+            self.app.harness_command().map(String::from),
         );
         self.app.apply_config(&config);
-        if (&watched.0, &watched.1) != (&self.app.agents_command, &self.app.harness_command) {
+        if (watched.0.as_deref(), watched.1.as_deref())
+            != (
+                self.app.agents_command.as_deref(),
+                self.app.harness_command(),
+            )
+        {
             self.listed = command_watch(&self.app, &self.origin);
         }
     }
@@ -823,7 +828,7 @@ fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> {
         .then(|| app.agents_command.clone())
         .flatten()
         .map(|command| {
-            let commands = crate::core::entity::commands(app.harness_command.as_deref());
+            let commands = crate::core::entity::commands(app.harness_command());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
 }
@@ -845,10 +850,15 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
         | Request::Project(project::Request::OpenInBrowser(url))
         | Request::Favorite(favorite::Request::OpenInBrowser(url)) => Some(browser(url)),
         Request::Agent(agent::Request::Launch(launch)) => Some((
-            format!(
-                "would hand {} off with `{}`",
-                launch.identifier, launch.command
-            ),
+            match &launch.starter {
+                Starter::Command(command) => {
+                    format!("would hand {} off with `{command}`", launch.identifier)
+                }
+                Starter::Embedded(_) => format!(
+                    "would start the agent on {} in linear-tui's own terminal",
+                    launch.identifier
+                ),
+            },
             "Hand-off held: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((
@@ -1051,7 +1061,7 @@ mod tests {
             ))
         );
         let launch = Request::Agent(agent::Request::Launch(crate::core::entity::Launch {
-            command: "run".into(),
+            starter: crate::core::entity::Starter::Command("run".into()),
             issue_id: "i1".into(),
             identifier: "ENG-42".into(),
             title: "t".into(),
@@ -1078,10 +1088,10 @@ mod tests {
     async fn a_held_hand_off_is_no_longer_under_way() {
         let mut app = App::new(&crate::config::Config::default());
         app.outbox.requests.clear();
-        app.handing_off = Some("i1".into());
+        app.handing_off = Some(("i1".into(), Hands::Keyboard));
         app.request(Request::Agent(agent::Request::Launch(
             crate::core::entity::Launch {
-                command: "run".into(),
+                starter: crate::core::entity::Starter::Command("run".into()),
                 issue_id: "i1".into(),
                 identifier: "ENG-42".into(),
                 title: "t".into(),
@@ -1105,6 +1115,47 @@ mod tests {
         runtime.send_queued(Instant::now());
         assert!(runtime.app.handing_off.is_none());
         assert_eq!(runtime.held, ["would hand ENG-42 off with `run`"]);
+    }
+
+    /// A headless instance holds a hand-off in linear-tui's own terminal as
+    /// it holds a command's: nothing starts, the hand-off is no longer under
+    /// way, and the answer says nobody is at the desktop.
+    #[tokio::test]
+    async fn a_headless_instance_holds_an_embedded_hand_off() {
+        let mut app = App::new(&crate::config::Config::default());
+        app.outbox.requests.clear();
+        app.handing_off = Some(("i1".into(), Hands::Keyboard));
+        app.request(Request::Agent(agent::Request::Launch(
+            crate::core::entity::Launch {
+                starter: Starter::Embedded(Box::new(crate::core::entity::Embedded {
+                    repository: "/r/acme-app".into(),
+                    worktree: crate::core::entity::WorktreePlan::None,
+                    setup: None,
+                    organization: None,
+                })),
+                issue_id: "i1".into(),
+                identifier: "ENG-42".into(),
+                title: "t".into(),
+                url: String::new(),
+                branch: String::new(),
+                prompt: String::new(),
+                notes: 0,
+                agent: None,
+            },
+        )));
+        let mut runtime = runtime_on(app);
+        runtime.hold_external();
+        runtime.send_queued(Instant::now());
+        assert!(runtime.app.handing_off.is_none());
+        assert_eq!(
+            runtime.held,
+            ["would start the agent on ENG-42 in linear-tui's own terminal"]
+        );
+        assert!(runtime.receive());
+        assert_eq!(
+            runtime.app.view.status_message.as_deref(),
+            Some("Hand-off held: nobody is at the desktop")
+        );
     }
 
     /// Once a setting is saved, the main loop reads config.toml back and
@@ -1183,6 +1234,12 @@ mod tests {
             herdr_pane: None,
         };
         let mut app = App::new(&Config::default());
+        // The custom agent's words are read for the directory linear-tui
+        // runs in, as every hand-off setting is.
+        app.directory = Some(crate::interface::tui::app::Directory {
+            workspace: origin.workspace.clone(),
+            cwd: origin.cwd.clone(),
+        });
         app.agents_command = Some(Config::load_from(&path).unwrap().agent.agents.unwrap());
         let client = LinearClient::with_header("unused".into());
         let mut runtime = Runtime::new(app, client, path.clone(), origin, None);
@@ -1194,7 +1251,7 @@ mod tests {
         )
         .unwrap();
         runtime.apply_read_config(true);
-        assert_eq!(runtime.app.harness_command.as_deref(), Some("mine -x"));
+        assert_eq!(runtime.app.harness_command(), Some("mine -x"));
 
         let mut seen = Vec::new();
         for _ in 0..300 {
@@ -1560,6 +1617,7 @@ mod tests {
             status: crate::core::entity::AgentStatus::Working,
             title: String::new(),
             showable: true,
+            launch_failed: None,
         }]);
         press(&mut runtime, "gw");
         runtime.send_queued(Instant::now());
@@ -1598,6 +1656,7 @@ mod tests {
                 status: AgentStatus::Working,
                 title: String::new(),
                 showable: true,
+                launch_failed: None,
             }]);
             let (tx, rx) = mpsc::unbounded_channel();
             runtime.accept_control(rx);
@@ -2308,6 +2367,7 @@ mod tests {
                 status: AgentStatus::Working,
                 title: String::new(),
                 showable: true,
+                launch_failed: None,
             }]);
             app.frame.content_area = Rect::new(26, 0, 174, 39);
             app.frame.pane_area = Rect::new(113, 0, 87, 39);
@@ -2400,6 +2460,95 @@ mod tests {
             .into_iter()
             .filter_map(|binding| binding.command.map(|command| command.title))
             .collect()
+        }
+
+        /// `g h` asked through the control channel, in linear-tui's own
+        /// terminal: the agent starts, but no pane opens, the keys stay on
+        /// the board, and the status line says `g w` opens its terminal.
+        /// The look and the launch are answered here, through the runtime's
+        /// own channel, as dispatch would answer them.
+        #[tokio::test]
+        async fn a_control_channel_g_h_never_moves_the_keys() {
+            let mut app = app_with_issues();
+            app.store.viewer_id = Some("me".into());
+            app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+                terminal: crate::core::entity::Terminal::Embedded,
+                handoff: None,
+                here_harness: None,
+                here_profile: None,
+                harness_command: None,
+                here: "/r/here".into(),
+                teams: [("ENG".to_string(), vec!["/r/acme-app".into()])]
+                    .into_iter()
+                    .collect(),
+                general: crate::core::entity::RepoSettings {
+                    harness: Some("claude".into()),
+                    worktree: Some(crate::core::entity::WorktreeKind::None),
+                    ..Default::default()
+                },
+                here_entry: Default::default(),
+                repositories: Vec::new(),
+            });
+            let mut runtime = runtime_on(app);
+            let (tx, rx) = mpsc::unbounded_channel();
+            runtime.accept_control(rx);
+            let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+            runtime.draw(&mut terminal).unwrap();
+            let before = (runtime.app.hands, pane_has_the_keys(&runtime.app));
+
+            let reply = asked(&mut runtime, &tx, &mut terminal, press("gh"));
+            assert_eq!(reply.error, None);
+            let inspect = runtime
+                .app
+                .outbox
+                .requests
+                .drain(..)
+                .find_map(|r| match r {
+                    Request::Agent(agent::Request::Inspect(inspect)) => Some(inspect),
+                    _ => None,
+                })
+                .expect("g h asks to look at the repository");
+            let found = crate::core::entity::Checkout {
+                issue_id: inspect.issue_id,
+                repository: inspect.repository,
+                branch: inspect.branch,
+                program: inspect.program,
+                git: crate::core::entity::GitCheck::Repository,
+                worktrees: Vec::new(),
+                remotes: Vec::new(),
+                branch_exists: false,
+                program_found: true,
+            };
+            runtime
+                .tx
+                .send(Message::Inspected(Box::new(found)))
+                .unwrap();
+            assert!(runtime.receive());
+            let launch = runtime
+                .app
+                .outbox
+                .requests
+                .drain(..)
+                .find_map(|r| match r {
+                    Request::Agent(agent::Request::Launch(launch)) => Some(launch),
+                    _ => None,
+                })
+                .expect("what was found starts the agent");
+            assert!(matches!(launch.starter, Starter::Embedded(_)));
+            runtime
+                .tx
+                .send(Message::HandedOff(Box::new(launch)))
+                .unwrap();
+            assert!(runtime.receive());
+
+            // No pane request is queued, so none can reach `carry_out_pane`.
+            assert_eq!(pane_requests(&runtime.app), 0);
+            assert!(runtime.app.pane.is_none());
+            #[cfg(all(unix, feature = "agent-terminal"))]
+            assert!(runtime.pane.is_none(), "no pane was opened");
+            assert_eq!((runtime.app.hands, pane_has_the_keys(&runtime.app)), before);
+            let status = runtime.app.view.status_message.clone().unwrap_or_default();
+            assert!(status.ends_with("; g w opens its terminal"), "{status}");
         }
 
         /// No binding and no palette entry, from the control channel, puts
