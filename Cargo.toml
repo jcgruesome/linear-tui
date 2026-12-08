@@ -100,4 +100,9 @@ proptest = "1"
 
 # A pseudo-terminal pair, to test asking a terminal for its colours.
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1", features = ["pty", "termios", "fs"] }
+# `net`: the pid at the other end of a host's socket.
+rustix = { version = "1", features = ["pty", "termios", "fs", "net"] }
+
+# A host's pid and working directory on macOS, where rustix does not reach.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"

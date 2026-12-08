@@ -3,9 +3,18 @@
 //!
 //! No Linear is involved, so these run with every `cargo test --features
 //! agent-terminal`. Every test stops what it started, pass or fail.
-#![cfg(all(unix, feature = "agent-terminal"))]
+//!
+//! No test runs `ps`, `pgrep` or `lsof`: a host's pid is read from its
+//! socket and its working directory from the system, so the tests need no
+//! program the machine may lack. Only the lab's last-resort sweep runs
+//! `pkill`, and it does nothing when that is missing.
+#![cfg(all(
+    feature = "agent-terminal",
+    any(target_os = "linux", target_os = "macos")
+))]
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -135,21 +144,13 @@ impl Lab {
             .clone()
     }
 
-    /// The pid of the host of `issue` started from this lab.
+    /// The pid of the host of `issue` started from this lab: the process at
+    /// the other end of its socket.
     fn host_pid(&self, issue: &str) -> u32 {
-        let pattern = format!("agent host {issue} --cwd {}", self.dir());
-        let out = Command::new("pgrep")
-            .args(["-f", &pattern])
-            .output()
-            .unwrap();
-        let pids: Vec<u32> = text(&out.stdout)
-            .lines()
-            .map(|line| line.trim().parse().unwrap())
-            .collect();
-        let [pid] = pids.as_slice() else {
-            panic!("hosts matching {pattern:?}: {pids:?}");
-        };
-        *pid
+        let socket = self.agents_dir().join(format!("{issue}.sock"));
+        let stream = UnixStream::connect(&socket)
+            .unwrap_or_else(|error| panic!("connecting to {}: {error}", socket.display()));
+        peer_pid(&stream)
     }
 
     fn agents_dir(&self) -> PathBuf {
@@ -170,6 +171,8 @@ impl Drop for Lab {
             }
         }
         // Whatever is left: a host or agent whose command line names the lab.
+        // Matching the lab by name, not a pid kept from earlier, is what
+        // keeps a reused pid from killing someone else's process.
         let _ = Command::new("pkill")
             .args(["-9", "-f", self.dir()])
             .status();
@@ -518,21 +521,77 @@ fn working_directory(raw: u32) -> PathBuf {
     std::fs::read_link(format!("/proc/{raw}/cwd")).unwrap()
 }
 
-/// The working directory of `raw`, from `lsof`: macOS keeps it behind
-/// `proc_pidinfo`, which neither the standard library nor rustix reaches.
-#[cfg(not(target_os = "linux"))]
+/// The working directory of `raw`, from `proc_pidinfo`: neither the
+/// standard library nor rustix reaches it on macOS.
+#[cfg(target_os = "macos")]
 fn working_directory(raw: u32) -> PathBuf {
-    let out = Command::new("lsof")
-        .args(["-a", "-p", &raw.to_string(), "-d", "cwd", "-Fn"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "lsof: {}", text(&out.stderr));
-    let listed = text(&out.stdout);
-    let path = listed
-        .lines()
-        .find_map(|line| line.strip_prefix('n'))
-        .unwrap_or_else(|| panic!("lsof named no directory: {listed}"));
-    PathBuf::from(path)
+    use std::ffi::CStr;
+    use std::os::raw::c_int;
+
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).unwrap();
+    // SAFETY: `info` is writable for `size` bytes, the size of the struct
+    // `PROC_PIDVNODEPATHINFO` fills.
+    let wrote = unsafe {
+        libc::proc_pidinfo(
+            c_int::try_from(raw).unwrap(),
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    assert_eq!(
+        wrote,
+        size,
+        "proc_pidinfo({raw}): {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: the call filled the whole struct, and it was zeroed before.
+    let info = unsafe { info.assume_init() };
+    let path = &info.pvi_cdir.vip_path;
+    // SAFETY: `c_char` and `u8` have one layout; the kernel NUL-terminates
+    // the path within the buffer, which was zeroed besides.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(path.as_ptr().cast::<u8>(), std::mem::size_of_val(path))
+    };
+    let path = CStr::from_bytes_until_nul(bytes).expect("the path ends in a NUL");
+    PathBuf::from(path.to_str().unwrap())
+}
+
+/// The pid of the process at the other end of `stream`.
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> u32 {
+    let peer = rustix::net::sockopt::socket_peercred(stream).unwrap();
+    u32::try_from(peer.pid.as_raw_nonzero().get()).unwrap()
+}
+
+/// The pid of the process at the other end of `stream`, from
+/// `LOCAL_PEERPID`, which rustix does not reach.
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> u32 {
+    use std::os::fd::AsRawFd;
+
+    let mut pid: libc::pid_t = 0;
+    let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>()).unwrap();
+    // SAFETY: `pid` is writable for `len` bytes, the size `LOCAL_PEERPID`
+    // answers in.
+    let status = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut len,
+        )
+    };
+    assert_eq!(
+        status,
+        0,
+        "LOCAL_PEERPID: {}",
+        std::io::Error::last_os_error()
+    );
+    u32::try_from(pid).unwrap()
 }
 
 /// The host is in a session of its own.
