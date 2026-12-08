@@ -981,12 +981,30 @@ async fn input_held_back_reaches_the_agent_whole() {
 /// Wait until `name` in `dir` holds `len` bytes, and give them.
 async fn file_of(dir: &Path, name: &str, len: usize) -> Vec<u8> {
     let path = dir.join(name);
-    let deadline = Instant::now() + PATIENCE;
-    while std::fs::metadata(&path).map_or(0, |m| m.len()) < len as u64 {
+    // These tests check ordering, not PTY throughput. Concurrent macOS PTYs
+    // can take over 30 seconds to drain 6 MiB even when no bytes are lost.
+    let start = Instant::now();
+    let mut last_progress = start;
+    let mut high_water = 0;
+    loop {
+        let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let now = Instant::now();
         assert!(
-            Instant::now() < deadline,
-            "{name} did not reach {len} bytes"
+            now - start < Duration::from_secs(60),
+            "{name}: 60s limit, {bytes}/{len} bytes"
         );
+        if bytes >= len as u64 {
+            break;
+        }
+        if bytes > high_water {
+            high_water = bytes;
+            last_progress = now;
+        } else {
+            assert!(
+                now - last_progress < PATIENCE,
+                "{name}: no progress for {PATIENCE:?}, {bytes}/{len} bytes"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     std::fs::read(&path).unwrap()
@@ -1000,17 +1018,20 @@ async fn an_answer_waits_behind_a_paste_whole() {
     const LEN: usize = 3 * 1024 * 1024;
     // The cursor stays home, so the answer is `ESC [ 1 ; 1 R`.
     let answer = b"\x1b[1;1R";
-    let script = format!(
-        "stty raw -echo; : > raw; sleep 1; printf '\\033[6n'; head -c {} > got; cat",
-        LEN + answer.len()
+    // Query only once the first frame is admitted. Drain the PTY in bulk;
+    // the assertion below checks both the byte count and the reply position.
+    let host = start(
+        "host-answer",
+        "stty raw -echo; : > raw; while [ ! -e go ]; do sleep 0.02; done; printf '\\033[6n'; cat > got",
     );
-    let host = start("host-answer", &script);
     appears(&host.scratch, "raw").await;
     let mut attached = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
         .unwrap();
     let paste = letters(LEN);
     attached.send(&Frame::Input(paste.clone())).await.unwrap();
+    host.until_inputs(1).await;
+    host.release();
     let got = file_of(&host.scratch, "got", LEN + answer.len()).await;
     assert!(
         got[..LEN] == paste[..],
@@ -1024,11 +1045,7 @@ async fn an_answer_waits_behind_a_paste_whole() {
 #[tokio::test(flavor = "current_thread")]
 async fn each_clients_frame_reaches_the_agent_whole() {
     const LEN: usize = 3 * 1024 * 1024;
-    let script = format!(
-        "stty raw -echo; : > raw; sleep 1; head -c {} > got; cat",
-        2 * LEN
-    );
-    let host = start("host-frames", &script);
+    let host = start("host-frames", "stty raw -echo; : > raw; cat > got");
     appears(&host.scratch, "raw").await;
     let mut first = client::attach(&host.socket, PATIENCE, 100, 30, None, None)
         .await
@@ -1041,8 +1058,13 @@ async fn each_clients_frame_reaches_the_agent_whole() {
     sent_a.unwrap();
     sent_b.unwrap();
     let got = file_of(&host.scratch, "got", 2 * LEN).await;
-    let turns = got.windows(2).filter(|pair| pair[0] != pair[1]).count();
-    assert_eq!(turns, 1, "the frames were mixed");
+    assert_eq!(got.len(), 2 * LEN);
+    let (first, second) = got.split_at(LEN);
+    assert!(matches!((first[0], second[0]), (b'a', b'b') | (b'b', b'a')));
+    assert!(
+        first.iter().all(|&b| b == first[0]) && second.iter().all(|&b| b == second[0]),
+        "the frames were mixed"
+    );
 }
 
 /// The socket is private to the user.
