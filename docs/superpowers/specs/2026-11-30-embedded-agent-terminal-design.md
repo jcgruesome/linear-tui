@@ -341,14 +341,33 @@ The core stays free of I/O: the use cases ask through new
   the agent shows it.
 - **Synchronized output.** While the agent holds a frame (mode 2026) the
   pane keeps its last picture, for at most 150 ms.
-- **Latency.** A key's echo is on screen within 16 ms of the host's
-  answer arriving. The main loop's 50 ms poll must not be the limit
-  while a pane is open. How is left to the builder.
+- **Latency.** Within 16 ms of the host broadcasting the output containing
+  a key's echo, linear-tui finishes writing the first frame containing that
+  echo to the outer terminal, including the end of the synchronized update.
+  Measure visible-pixel latency separately: completing the write does not
+  mean the terminal or display has presented the frame.
 - **Title.** The pane's title is the issue and the agent's title.
 - **Exit.** When the agent exits the title says so and the keys go back
   to the board. The pane keeps the last screen until closed.
 - **Clipboard writes and notifications from the agent** are not passed
   to the outer terminal in the first version.
+
+### Pane latency measurements
+
+On macOS arm64 with cmux 0.65.2, a release-mode probe at `54f5e20` alternated
+an echo marker through a real PTY and the pane. A separate baseline wrote the
+same marker directly to cmux, bypassing linear-tui. In each run all 110
+changes matched; the figures below exclude the first 10 warm-up samples.
+
+| Interval | Median | p95 | Worst | Over 16 ms |
+|---|---:|---:|---:|---:|
+| Host broadcast → terminal write complete (acceptance) | 5.77 ms | 6.47 ms | 8.97 ms | 0/100 |
+| Host broadcast → first captured cmux frame showing the change | 26.59 ms | 35.54 ms | 36.44 ms | 94/100 |
+| Direct write start → first captured cmux frame showing the change | 19.69 ms | 28.03 ms | 29.81 ms | 71/100 |
+
+The write target passed in this run. ScreenCaptureKit measures changed window
+pixels, not physical display scanout. The direct baseline shows why 16 ms is
+not a visible-pixel guarantee; the two runs are not paired measurements.
 
 ### The control channel
 
