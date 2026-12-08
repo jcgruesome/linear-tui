@@ -277,3 +277,22 @@ fn the_old_state_variable_alone_is_refused() {
         text(&out.stderr)
     );
 }
+
+/// What the binary says of itself names Lineup: the only mention of
+/// linear-tui in its help is the migration's own line, and `--version`
+/// names the `lineup` command.
+#[test]
+fn the_binary_names_itself_lineup() {
+    let home = Home::new("names");
+    let help = text(&home.run(&["help"]).stdout);
+    let old: Vec<&str> = help.lines().filter(|l| l.contains("linear-tui")).collect();
+    assert_eq!(
+        old,
+        ["  lineup migrate [--fresh]   Copy linear-tui's settings to Lineup, once"],
+        "{help}"
+    );
+    let version = text(&home.run(&["--version"]).stdout);
+    assert!(version.starts_with("lineup "), "{version}");
+    let paths = text(&home.run(&["paths"]).stdout);
+    assert!(!paths.contains("linear-tui"), "{paths}");
+}
