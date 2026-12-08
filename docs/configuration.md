@@ -506,6 +506,12 @@ Use `custom` with a wrapper script for any of these.
 
 ### The agent variables
 
+Every variable Lineup sets for a command or an agent, these and the issue's
+(`LINEUP_ISSUE` and the rest), is set under linear-tui's name too
+(`LINEAR_TUI_ISSUE`), to the same value, for the 0.14 releases, so recipes
+written for linear-tui keep working. The next minor release stops
+([upgrading.md](upgrading.md)).
+
 When `harness` is set, the hand-off command gains these. When it is unset, it
 gains none of them.
 
@@ -642,6 +648,7 @@ The record is a small JSON file per running instance under
 | `~/.config/lineup/config.toml.lock` | Held while `config.toml` is being changed, so two programs take turns; empty |
 | `~/.config/lineup/tokens.json` | The OAuth token |
 | `~/.config/lineup/debug.log` | The log |
+| `~/.config/lineup/migrated-from` | Where `lineup migrate` copied the settings from, and when ([upgrading.md](upgrading.md)) |
 | `~/.local/state/lineup/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |
 | `~/.local/state/lineup/herdr/` | Hand-off files for the herdr plugin ([herdr.md](herdr.md)) |
 | `~/.local/state/lineup/handoff/` | The first messages of agents you handed an issue to, kept a day, and the launch files of built-in hand-offs, deleted once read |
@@ -651,7 +658,7 @@ and the state directory is the same one.
 
 | Variable | |
 | --- | --- |
-| `LINEUP_STATE_DIR` | Use this directory instead of the state directory. |
+| `LINEUP_STATE_DIR` | Use this directory instead of the state directory. linear-tui's `LINEAR_TUI_STATE_DIR` is not read: set alone, or to another directory, Lineup refuses to start. |
 | `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET` | Authorize against this Linear application, over `config.toml`. |
 | `RUST_LOG` | Log level for `debug.log`: `info` by default; `debug` or `lineup=trace` to investigate. |
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME` | Move the config and state directories (Linux). |

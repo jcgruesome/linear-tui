@@ -101,6 +101,9 @@ fn main() -> Result<()> {
 
 /// Every launch but a host: the TUI, or a subcommand.
 async fn run(args: Vec<String>) -> Result<()> {
+    // Before anything else, and before the terminal is taken: Lineup does
+    // not start beside linear-tui's settings without a word.
+    commands::check_start(args.get(1).map(String::as_str))?;
     // `open <ID>` and `--headless` run the TUI; every other subcommand runs
     // without it.
     let (mode, open) = match args.get(1).map(String::as_str) {

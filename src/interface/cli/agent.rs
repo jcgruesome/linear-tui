@@ -222,6 +222,20 @@ mod tests {
     impl Host for FakeHost {
         type Linear = NoLinear;
 
+        fn survey(&self, _: bool) -> Result<crate::core::usecase::settings::Survey> {
+            unreachable!("no migration here")
+        }
+        fn migrate(
+            &self,
+            _: &crate::core::usecase::settings::Survey,
+            _: &crate::core::usecase::settings::Plan,
+        ) -> Result<()> {
+            unreachable!("no migration here")
+        }
+        fn migrated_from(&self) -> Option<String> {
+            None
+        }
+
         async fn linear(&self) -> Result<NoLinear> {
             panic!("the agent commands asked to sign in")
         }

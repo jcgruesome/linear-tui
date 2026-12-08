@@ -18,6 +18,12 @@ It needs herdr 0.9.1 or newer, `jq`, and a `lineup` that has
 or set `LINEUP_BIN`, below. For a local checkout, link it instead:
 `herdr plugin link ./herdr-plugin`.
 
+Coming from linear-tui's plugin (`k1-c.linear-tui`)? Install this one, edit
+the key binding below (its action was `k1-c.linear-tui.open`), rename
+`LINEAR_TUI_BIN` to `LINEUP_BIN` in `config.env` if you set it (the plugin
+refuses to run until you do), and remove the old plugin
+([upgrading.md](upgrading.md)).
+
 Bind the action to a key in herdr's `config.toml`:
 
 ```toml

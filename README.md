@@ -123,6 +123,10 @@ light, and ocean themes.
 cargo install lineup-tui
 ```
 
+**Coming from linear-tui?** Run `lineup migrate` once to copy your settings,
+sign-ins and remembered views; [docs/upgrading.md](docs/upgrading.md) has the
+rest.
+
 This needs Rust 1.88 or newer and nothing else. Pre-built binaries for Linux,
 macOS (Intel and Apple Silicon), and Windows are on the
 [Releases](https://github.com/jcgruesome/lineup/releases) page. To build from a

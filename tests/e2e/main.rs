@@ -30,6 +30,8 @@
 //! - `settings::list`, `settings::change`, `settings::directory_entry`,
 //!   `settings::named_entry`: read and change the config file of the person
 //!   running the tests
+//! - `settings::must_migrate`, `settings::migrate`: no Linear involved;
+//!   `tests/migrate.rs` runs them on the real binary in a scratch home
 //! - `issue::follow_link` — needs a pointer, and opens a browser
 //! - `issue::change_refused` — needs Linear to refuse a change lineup allows
 //! - `team::context_failed` — needs Linear to fail a request

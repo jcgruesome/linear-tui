@@ -5,6 +5,10 @@
 //! [`directory_entry`] says which directory's settings apply to a folder,
 //! and [`named_entry`] which one a change naming a folder's path goes to.
 //! Reading and writing config.toml is `infra::settings`'s.
+//!
+//! Lineup was linear-tui. [`must_migrate`] keeps it from starting beside
+//! linear-tui's settings without a word, and [`migrate`] plans the one-time
+//! copy of them, which `infra::migrate` surveys for and carries out.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +18,7 @@ use crate::core::entity::{
     DEFINITIONS, Definition, Key, Kind, PaneKey, Section, Settings, Value, definition,
     is_full_path, is_program, is_team_key, plain_words,
 };
+use crate::name::old::{COMMAND as OLD, ENV_PREFIX as OLD_ENV_PREFIX};
 
 /// What the settings use cases ask of the disk.
 #[derive(Debug, Clone, PartialEq)]
@@ -333,9 +338,383 @@ pub fn named_entry<'a>(entries: &[DirectoryEntry<'a>], folder: &Path) -> Option<
         .map(|entry| entry.spelled)
 }
 
+/// What is on disk where linear-tui and Lineup keep their files, as the
+/// start check and `lineup migrate` see it. The start check looks only at
+/// the settings, so `views`, `running` and `commands` are left empty for it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Survey {
+    /// linear-tui's config folder.
+    pub old_config: PathBuf,
+    /// Whether it holds a `config.toml`.
+    pub old_has_config: bool,
+    /// Whether it holds a `tokens.json`, the browser sign-ins.
+    pub old_has_tokens: bool,
+    /// linear-tui's state folder.
+    pub old_state: PathBuf,
+    /// The remembered views under it, relative to it
+    /// (`workspaces/<name>-<hash>/<pid>.json`).
+    pub views: Vec<PathBuf>,
+    /// Lineup's config folder.
+    pub new_config: PathBuf,
+    /// Lineup's state folder.
+    pub new_state: PathBuf,
+    /// Whether Lineup's config folder holds settings: a `config.toml`, a
+    /// `tokens.json`, or the record of a migration. A folder holding only a
+    /// log, which every start writes, holds none.
+    pub new_settled: bool,
+    /// Whether Lineup already remembers views of its own.
+    pub new_has_views: bool,
+    /// What of linear-tui still runs.
+    pub running: Vec<Running>,
+    /// The commands linear-tui's config.toml sets, by key
+    /// (`agent.handoff`, `workspaces."~/app".setup`), with their values.
+    pub commands: Vec<(String, String)>,
+}
+
+/// Something of linear-tui's that still runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Running {
+    /// An instance, by its pid.
+    Instance(u32),
+    /// A host, by its issue.
+    Host(String),
+}
+
+/// Which of Lineup's folders a copy goes into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Root {
+    Config,
+    State,
+}
+
+/// One file of linear-tui's, and where in Lineup's folders it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileCopy {
+    pub from: PathBuf,
+    pub root: Root,
+    /// Relative to the root.
+    pub to: PathBuf,
+}
+
+/// The migration to carry out: the copies, in order, then the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub copies: Vec<FileCopy>,
+    /// What `migrated-from`, in Lineup's config folder, says; written last.
+    pub record: String,
+    /// The settings whose commands still name linear-tui or its variables.
+    pub mentions: Vec<String>,
+    /// Whether linear-tui's remembered views were left, Lineup having its own.
+    pub views_kept: bool,
+}
+
+/// The name of the record a migration leaves in Lineup's config folder.
+pub const RECORD: &str = "migrated-from";
+
+/// **Start only once linear-tui's settings are dealt with.**
+///
+/// When linear-tui's config folder holds settings (a `config.toml` or a
+/// `tokens.json`) and Lineup's holds none, Lineup refuses to start, naming
+/// both folders and the two ways on: `lineup migrate` to copy them, or
+/// `lineup migrate --fresh` to start without them. linear-tui's folders are
+/// never read in their place. Once Lineup has settings of its own, or a
+/// record of a migration, linear-tui's are not looked at. With nothing of
+/// linear-tui's, Lineup starts as a fresh install.
+pub fn must_migrate(survey: &Survey) -> Option<Refusal> {
+    let old = survey.old_has_config || survey.old_has_tokens;
+    (old && !survey.new_settled).then(|| Refusal::MigrateFirst {
+        old: survey.old_config.display().to_string(),
+        new: survey.new_config.display().to_string(),
+    })
+}
+
+/// **Copy linear-tui's settings to Lineup** (`lineup migrate`).
+///
+/// Refused while a linear-tui instance or an agent it hosts still runs,
+/// naming it: a copy taken under it could be half written, and its agents
+/// would be out of Lineup's sight. Refused when Lineup already has settings:
+/// nothing is merged or overwritten. Refused, unless `fresh`, when
+/// linear-tui has no settings to copy. Otherwise the plan copies
+/// `config.toml` and `tokens.json` byte for byte into Lineup's config
+/// folder, and each remembered view into its state folder, unless Lineup
+/// remembers views of its own, when linear-tui's are left. Logs, locks,
+/// sockets, control files, hand-off files and herdr's files are never
+/// copied. `fresh` copies nothing. Either way the record says where the
+/// settings came from and when. The settings whose commands name
+/// `linear-tui` or a `LINEAR_TUI_` variable are listed, not rewritten:
+/// those variables are set for one more release.
+pub fn migrate(survey: &Survey, fresh: bool, now: u64) -> Result<Plan, Refusal> {
+    match survey.running.first() {
+        Some(Running::Instance(pid)) => return Err(Refusal::OldInstanceRunning(*pid)),
+        Some(Running::Host(issue)) => return Err(Refusal::OldHostRunning(issue.clone())),
+        None => {}
+    }
+    if survey.new_settled {
+        return Err(Refusal::AlreadyMigrated(
+            survey.new_config.display().to_string(),
+        ));
+    }
+    let when = crate::core::entity::timestamp::format_timestamp(now);
+    if fresh {
+        return Ok(Plan {
+            copies: Vec::new(),
+            record: format!(
+                "Started without {OLD}'s settings ({}), {when}.\n",
+                survey.old_config.display()
+            ),
+            mentions: Vec::new(),
+            views_kept: false,
+        });
+    }
+    if !survey.old_has_config && !survey.old_has_tokens {
+        return Err(Refusal::NothingToMigrate(
+            survey.old_config.display().to_string(),
+        ));
+    }
+    let mut copies = Vec::new();
+    for (has, file) in [
+        (survey.old_has_config, "config.toml"),
+        (survey.old_has_tokens, "tokens.json"),
+    ] {
+        if has {
+            copies.push(FileCopy {
+                from: survey.old_config.join(file),
+                root: Root::Config,
+                to: PathBuf::from(file),
+            });
+        }
+    }
+    let views_kept = survey.new_has_views && !survey.views.is_empty();
+    if !survey.new_has_views {
+        copies.extend(survey.views.iter().map(|view| FileCopy {
+            from: survey.old_state.join(view),
+            root: Root::State,
+            to: view.clone(),
+        }));
+    }
+    let mentions = survey
+        .commands
+        .iter()
+        .filter(|(_, value)| value.contains(OLD_ENV_PREFIX) || names_linear_tui(value))
+        .map(|(key, _)| key.clone())
+        .collect();
+    Ok(Plan {
+        copies,
+        record: format!(
+            "Copied from {OLD}, {when}:\nconfig  {}\nstate   {}\n",
+            survey.old_config.display(),
+            survey.old_state.display()
+        ),
+        mentions,
+        views_kept,
+    })
+}
+
+/// Whether a command runs `linear-tui`: the word alone, not inside a path
+/// such as `~/linear-tui-recipes`.
+fn names_linear_tui(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '"' | '\''))
+        .any(|word| word == OLD || word.strip_suffix(OLD).is_some_and(|dir| dir.ends_with('/')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// linear-tui's settings, Lineup's folders empty.
+    fn upgrading() -> Survey {
+        Survey {
+            old_config: PathBuf::from("/c/linear-tui"),
+            old_has_config: true,
+            old_has_tokens: true,
+            old_state: PathBuf::from("/s/linear-tui"),
+            views: vec![PathBuf::from("workspaces/app-1/42.json")],
+            new_config: PathBuf::from("/c/lineup"),
+            new_state: PathBuf::from("/s/lineup"),
+            ..Survey::default()
+        }
+    }
+
+    /// linear-tui's settings with none of Lineup's stop the start, naming
+    /// both folders and both ways on.
+    #[test]
+    fn linear_tuis_settings_alone_stop_the_start() {
+        let refusal = must_migrate(&upgrading()).unwrap().to_string();
+        assert_eq!(
+            refusal,
+            "Found linear-tui's settings in /c/linear-tui. Run \"lineup migrate\" to copy \
+             them to /c/lineup (nothing is moved or deleted), or \"lineup migrate --fresh\" \
+             to start without them."
+        );
+        let tokens_only = Survey {
+            old_has_config: false,
+            ..upgrading()
+        };
+        assert!(must_migrate(&tokens_only).is_some());
+    }
+
+    /// Once Lineup has settings, or a record of a migration, linear-tui's
+    /// are not looked at; with none of linear-tui's, Lineup starts fresh.
+    #[test]
+    fn lineups_own_settings_or_none_of_linear_tuis_let_it_start() {
+        let settled = Survey {
+            new_settled: true,
+            ..upgrading()
+        };
+        assert_eq!(must_migrate(&settled), None);
+        let fresh = Survey {
+            old_has_config: false,
+            old_has_tokens: false,
+            ..upgrading()
+        };
+        assert_eq!(must_migrate(&fresh), None);
+    }
+
+    /// A migration is refused while a linear-tui instance or a host of its
+    /// own runs, naming it.
+    #[test]
+    fn a_migration_waits_for_linear_tui_to_stop() {
+        let open = Survey {
+            running: vec![Running::Instance(48213)],
+            ..upgrading()
+        };
+        assert_eq!(
+            migrate(&open, false, 0).unwrap_err().to_string(),
+            "linear-tui is still running (pid 48213); quit it first"
+        );
+        let hosting = Survey {
+            running: vec![Running::Host("ENG-42".into())],
+            ..upgrading()
+        };
+        assert_eq!(
+            migrate(&hosting, true, 0).unwrap_err().to_string(),
+            "ENG-42 has an agent hosted by linear-tui; let it finish or run \
+             \"linear-tui agent stop ENG-42\""
+        );
+    }
+
+    /// A migration never overwrites settings Lineup has.
+    #[test]
+    fn a_migration_never_overwrites_lineups_settings() {
+        let settled = Survey {
+            new_settled: true,
+            ..upgrading()
+        };
+        assert_eq!(
+            migrate(&settled, false, 0).unwrap_err().to_string(),
+            "Lineup already has settings in /c/lineup; nothing was copied."
+        );
+        assert!(migrate(&settled, true, 0).is_err());
+    }
+
+    /// With nothing of linear-tui's, a copy is refused, but starting
+    /// fresh is not.
+    #[test]
+    fn nothing_to_copy_is_refused_unless_starting_fresh() {
+        let nothing = Survey {
+            old_has_config: false,
+            old_has_tokens: false,
+            ..upgrading()
+        };
+        assert!(matches!(
+            migrate(&nothing, false, 0),
+            Err(Refusal::NothingToMigrate(_))
+        ));
+        assert!(migrate(&nothing, true, 0).is_ok());
+    }
+
+    /// The settings, the sign-ins and the remembered views are copied, in
+    /// that order, and the record says where from and when.
+    #[test]
+    fn a_migration_copies_settings_sign_ins_and_views() {
+        let plan = migrate(&upgrading(), false, 1_796_774_400).unwrap();
+        let copies: Vec<_> = plan
+            .copies
+            .iter()
+            .map(|c| (c.from.clone(), c.root, c.to.clone()))
+            .collect();
+        assert_eq!(
+            copies,
+            [
+                (
+                    PathBuf::from("/c/linear-tui/config.toml"),
+                    Root::Config,
+                    PathBuf::from("config.toml")
+                ),
+                (
+                    PathBuf::from("/c/linear-tui/tokens.json"),
+                    Root::Config,
+                    PathBuf::from("tokens.json")
+                ),
+                (
+                    PathBuf::from("/s/linear-tui/workspaces/app-1/42.json"),
+                    Root::State,
+                    PathBuf::from("workspaces/app-1/42.json")
+                ),
+            ]
+        );
+        assert_eq!(
+            plan.record,
+            "Copied from linear-tui, 2026-12-09T00:00:00Z:\nconfig  /c/linear-tui\n\
+             state   /s/linear-tui\n"
+        );
+        assert!(!plan.views_kept);
+    }
+
+    /// Views Lineup remembers already are kept, and linear-tui's left.
+    #[test]
+    fn lineups_own_views_are_kept() {
+        let plan = migrate(
+            &Survey {
+                new_has_views: true,
+                ..upgrading()
+            },
+            false,
+            0,
+        )
+        .unwrap();
+        assert!(plan.copies.iter().all(|c| c.root == Root::Config));
+        assert!(plan.views_kept);
+    }
+
+    /// Starting fresh copies nothing and records that.
+    #[test]
+    fn starting_fresh_copies_nothing() {
+        let plan = migrate(&upgrading(), true, 1_796_774_400).unwrap();
+        assert!(plan.copies.is_empty());
+        assert_eq!(
+            plan.record,
+            "Started without linear-tui's settings (/c/linear-tui), 2026-12-09T00:00:00Z.\n"
+        );
+    }
+
+    /// The commands that run linear-tui or read its variables are named,
+    /// not rewritten; a path that merely contains the name is not.
+    #[test]
+    fn commands_naming_linear_tui_are_listed() {
+        let survey = Survey {
+            commands: vec![
+                (
+                    "agent.handoff".into(),
+                    "~/bin/cmux.sh \"$LINEAR_TUI_ISSUE\"".into(),
+                ),
+                ("agent.show".into(), "linear-tui tui open x".into()),
+                (
+                    "agent.agents".into(),
+                    "/usr/local/bin/linear-tui context".into(),
+                ),
+                ("agent.setup".into(), "~/linear-tui-recipes/setup.sh".into()),
+                ("workspaces.\"~/app\".setup".into(), "make".into()),
+            ],
+            ..upgrading()
+        };
+        let plan = migrate(&survey, false, 0).unwrap();
+        assert_eq!(
+            plan.mentions,
+            ["agent.handoff", "agent.show", "agent.agents"]
+        );
+    }
 
     fn key(text: &str) -> Key {
         Key::parse(text).unwrap()

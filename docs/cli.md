@@ -165,8 +165,29 @@ is held.
 ## `lineup paths [--json]`
 
 Where Lineup keeps its files: `config` (`config.toml`) and `state` (view
-snapshots, and the herdr plugin's outbox). With `--json`:
-`{ "config": "…", "state": "…" }`. Honors `LINEUP_STATE_DIR`.
+snapshots, and the herdr plugin's outbox). After them, the record `lineup
+migrate` left, if any, and while linear-tui's folders still hold settings, a
+line naming them (Lineup does not read them). With `--json`:
+`{ "config": "…", "state": "…", "migrated_from": "…" | null, "linear_tui":
+{ "config": "…", "state": "…" } | null }`. Honors `LINEUP_STATE_DIR`. It runs
+before a migration, as `help` and `--version` do.
+
+## `lineup migrate [--fresh]`
+
+Copies linear-tui's settings to Lineup, once: `config.toml` and `tokens.json`
+into Lineup's config folder, and the remembered views into its state folder
+(unless Lineup remembers views of its own). Nothing of linear-tui's is moved,
+changed or deleted. `--fresh` copies nothing and lets Lineup start without
+them. Either way it leaves a `migrated-from` record in Lineup's config folder.
+
+Until one of the two is done, every other command (but `paths`, `help` and
+`--version`) and the TUI exit 1 with `Found linear-tui's settings in …`, before
+the terminal is taken. `migrate` exits 1, copying nothing, while a linear-tui
+instance or an agent it hosts still runs (naming it), when Lineup already has
+settings, and when there is nothing of linear-tui's to copy (without
+`--fresh`). On success it prints what it copied, and the settings whose
+commands still run `linear-tui` or read a `LINEAR_TUI_` variable. See
+[upgrading.md](upgrading.md).
 
 ## `lineup config list [--directory <path>] [--json]`, `config get <key>`, `config set <key> <value>`, `config unset <key>`
 

@@ -24,6 +24,10 @@ codex plugin add lineup@lineup
 
 Codex asks you to review and trust the plugin's hook before it runs.
 
+The plugin was called `linear-tui` before 0.14.0. Install this one and
+uninstall the old one; once `linear-tui` itself is gone, the old plugin's hook
+falls silent on its own ([upgrading.md](upgrading.md)).
+
 ## What it adds
 
 **A SessionStart hook** (`hooks/session-start.sh`). When a session starts,

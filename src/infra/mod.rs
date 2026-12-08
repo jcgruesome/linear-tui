@@ -5,6 +5,7 @@
 //! - [`herdr`]: the herdr plugin, for the actions that exist only inside it.
 //! - [`disk`]: what lineup keeps in files: the view snapshots.
 //! - [`settings`]: the settings in `config.toml`, read and written one key at a time.
+//! - [`migrate`]: linear-tui's folders, surveyed and copied once into Lineup's.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
 //! - [`handoff`]: the user's hand-off command, which starts a coding agent.
 //! - [`launch`]: lineup's own hand-off: looking at the repository first.
@@ -23,5 +24,6 @@ pub mod handoff;
 pub mod herdr;
 pub mod launch;
 pub mod linear;
+pub mod migrate;
 pub mod settings;
 pub mod terminal;

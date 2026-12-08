@@ -58,7 +58,7 @@ use anyhow::Result;
 use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase;
-use crate::core::usecase::settings::Change;
+use crate::core::usecase::settings::{Change, Plan, Survey};
 use crate::name::{COMMAND, command};
 
 mod agent;
@@ -68,6 +68,7 @@ mod config;
 mod context;
 mod headless;
 mod issue;
+mod migrate;
 mod paths;
 mod project;
 mod resolve;
@@ -143,6 +144,17 @@ pub trait Host {
     /// for that folder's own entry, else from `~` under the home directory,
     /// else the absolute path. Never the entry of a folder above it.
     fn named_directory(&self, directory: &str) -> Result<String>;
+
+    /// What is in linear-tui's folders and Lineup's
+    /// (`usecase::settings::Survey`); `full` for a migration, which also
+    /// needs the views, what still runs, and the commands set.
+    fn survey(&self, full: bool) -> Result<Survey>;
+
+    /// Carry out a migration's plan, which `survey` was made from.
+    fn migrate(&self, survey: &Survey, plan: &Plan) -> Result<()>;
+
+    /// The record of a migration, if Lineup was migrated.
+    fn migrated_from(&self) -> Option<String>;
 }
 
 #[rustfmt::skip]
@@ -229,6 +241,8 @@ For agents and scripts (Markdown by default, --json for JSON):
   ", command!(), " config unset <key>  Remove it from config.toml, so its default applies
                                  Each of these takes --json too
   ", command!(), " paths [--json]      Where the config and the state (view snapshots) live
+  ", command!(), " migrate [--fresh]   Copy linear-tui's settings to Lineup, once
+                                 (--fresh: start without them)
 
 <ID> is an identifier (ENG-123) or an issue URL. A <body> or <text> of `-`
 is read from stdin, by one argument at most.
@@ -261,6 +275,10 @@ pub async fn handle_subcommand(args: &[String], host: &impl Host) -> Result<()> 
             Ok(())
         }
         "paths" => paths::run(&args[1..], host),
+        "migrate" => {
+            print!("{}", migrate::run(&args[1..], host)?);
+            Ok(())
+        }
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(())

@@ -95,6 +95,10 @@ pub mod env {
 /// Lineup's for one minor release ([`twinned`]), and one set alone in place
 /// of Lineup's is refused.
 pub mod old {
+    /// The application name its folders were made under.
+    pub const APPLICATION: &str = "linear-tui";
+    /// The command it was run as.
+    pub const COMMAND: &str = "linear-tui";
     /// The prefix of its variables.
     pub const ENV_PREFIX: &str = "LINEAR_TUI_";
 }
@@ -157,6 +161,8 @@ mod tests {
         assert_eq!(env::AGENT_COMMANDS, "LINEUP_AGENT_COMMANDS");
         assert_eq!(env::PANE, "LINEUP_PANE");
         assert_eq!(env::STATE_DIR, "LINEUP_STATE_DIR");
+        assert_eq!(old::APPLICATION, "linear-tui");
+        assert_eq!(old::COMMAND, "linear-tui");
         assert_eq!(old::ENV_PREFIX, "LINEAR_TUI_");
     }
 

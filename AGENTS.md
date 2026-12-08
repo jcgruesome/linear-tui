@@ -56,8 +56,9 @@ wires the two outer layers together, and what every outer layer is handed.
   carried out and answered, `pane.rs` the agent's pane served, `watch.rs`
   the watches on the `agents` command and on cmux, and `tests.rs` (with
   `tests/control.rs` and `tests/panes.rs`); `src/commands.rs` — the subcommands, assembled: `Infra`, the
-  `cli::Host` they run against, and `lineup auth …` in full (signing in
-  sets up the infra itself); `src/config.rs` — config file + theme
+  `cli::Host` they run against, `lineup auth …` in full (signing in
+  sets up the infra itself), and `check_start`, which refuses to start
+  beside linear-tui's settings until `lineup migrate` has run; `src/config.rs` — config file + theme
   (`~/.config/lineup/config.toml`), and the writer that changes one key
   of it at a time, every comment kept (`edit`, `edit_file`), each write
   taking `while_writing`'s lock so two processes take turns;
@@ -138,7 +139,8 @@ wires the two outer layers together, and what every outer layer is handed.
     (`lineup tui …`), `issue.rs` lists, searches, shows, creates,
     updates, comments on, and moves issues, and edits and deletes comments;
     `project.rs` lists, shows, creates, updates, and deletes projects and
-    their milestones; `config.rs` lists, reads, sets, and unsets settings;
+    their milestones; `config.rs` lists, reads, sets, and unsets settings; `migrate.rs` copies
+    linear-tui's settings to Lineup;
     `browse.rs` lists teams (and shows one), cycles, saved
     views, and favorites — all through `headless.rs`'s `Linear` port, which
     `commands.rs` backs with `dispatch::execute_request`; `agent.rs` starts,
@@ -165,6 +167,8 @@ wires the two outer layers together, and what every outer layer is handed.
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
     binding marked `.herdr_only()` neither answers nor is listed unless
     `App::herdr` is set
+  - `migrate.rs`: linear-tui's folders, surveyed and copied once into
+    Lineup's (`lineup migrate`); they are only ever read
   - `settings.rs`: Lineup's own settings in config.toml, read and
     written one key at a time for the settings use cases; credentials are
     never read or written here

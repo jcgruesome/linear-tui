@@ -13,14 +13,14 @@ use anyhow::{Result, bail};
 use crate::config::{self, Config};
 use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
-use crate::core::usecase::settings::Change;
+use crate::core::usecase::settings::{self as settings_usecase, Change, Plan, Survey};
 use crate::core::usecase::{Request, agent};
 use crate::infra::agent_host;
 use crate::infra::disk::snapshot::{self, Shelf};
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
-use crate::infra::{dispatch, herdr, settings};
+use crate::infra::{dispatch, herdr, migrate, settings};
 use crate::interface::cli::{self, Host, Linear, USAGE};
 use crate::name::COMMAND;
 
@@ -30,6 +30,35 @@ pub async fn run(args: &[String]) -> Result<()> {
         "auth" => auth(&args[1..]).await,
         _ => cli::handle_subcommand(args, &Infra).await,
     }
+}
+
+/// The commands that run before linear-tui's settings are dealt with:
+/// the migration itself, and those that only say where things are or
+/// what the program is.
+const BEFORE_MIGRATING: [&str; 7] = [
+    "migrate",
+    "paths",
+    "help",
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+];
+
+/// Refuse to start while `LINEAR_TUI_STATE_DIR` stands in for
+/// `LINEUP_STATE_DIR`, or while linear-tui's settings are there and
+/// Lineup has none (`usecase::settings::must_migrate`), unless the command
+/// is one that runs before migrating. Run before the terminal is taken.
+pub fn check_start(command: Option<&str>) -> Result<()> {
+    if command.is_some_and(|command| BEFORE_MIGRATING.contains(&command)) {
+        return Ok(());
+    }
+    // The variables first: the survey reads the state folder they choose.
+    snapshot::state_dir()?;
+    if let Some(refusal) = settings_usecase::must_migrate(&migrate::survey(false)?) {
+        bail!(refusal);
+    }
+    Ok(())
 }
 
 /// What the subcommands run against: the credentials `lineup auth` set
@@ -112,6 +141,18 @@ impl Host for Infra {
         let cwd = std::env::current_dir()?;
         let config = Config::load_from(&Config::path()?)?;
         Ok(config.named_key(&config::directory_named(directory, &cwd)?))
+    }
+
+    fn survey(&self, full: bool) -> Result<Survey> {
+        migrate::survey(full)
+    }
+
+    fn migrate(&self, survey: &Survey, plan: &Plan) -> Result<()> {
+        migrate::carry_out(survey, plan)
+    }
+
+    fn migrated_from(&self) -> Option<String> {
+        migrate::record()
     }
 
     async fn agents(&self) -> Result<Vec<AgentLink>> {

@@ -15,7 +15,7 @@
 //! | [`agent`] | a coding agent beside lineup | which one works on an issue, jump to it, hand an issue off to a new one, start, stop and list the ones lineup hosts |
 //! | [`instance`] | a running lineup and the view it records | which to reopen, which an agent reads |
 //! | [`workspace`] | a signed-in Linear workspace | offer, switch, come back to |
-//! | [`settings`] | lineup's own settings | list, change |
+//! | [`settings`] | lineup's own settings | list, change, migrate from linear-tui |
 //!
 //! A use case takes the [`Store`](crate::core::store::Store) and explicit
 //! arguments — which issue, which value — applies the optimistic change, and
@@ -32,6 +32,7 @@
 
 use crate::core::store::{ListOf, Opening, PageAsk};
 use crate::name::COMMAND;
+use crate::name::old::COMMAND as OLD;
 
 pub mod agent;
 pub mod cycle;
@@ -396,6 +397,27 @@ pub enum Refusal {
     /// A value the setting's kind does not allow.
     #[error("{key}: {reason}")]
     BadValue { key: String, reason: String },
+    /// linear-tui's settings are there and Lineup has none: copying them,
+    /// or choosing not to, comes first.
+    #[error(
+        "Found {OLD}'s settings in {old}. Run \"{COMMAND} migrate\" to copy them to \
+         {new} (nothing is moved or deleted), or \"{COMMAND} migrate --fresh\" to start \
+         without them."
+    )]
+    MigrateFirst { old: String, new: String },
+    /// A linear-tui instance still runs, which would go on writing what is
+    /// being copied.
+    #[error("{OLD} is still running (pid {0}); quit it first")]
+    OldInstanceRunning(u32),
+    /// An agent linear-tui hosts still runs, which Lineup cannot see.
+    #[error("{0} has an agent hosted by {OLD}; let it finish or run \"{OLD} agent stop {0}\"")]
+    OldHostRunning(String),
+    /// Lineup has settings already, which a copy would overwrite.
+    #[error("Lineup already has settings in {0}; nothing was copied.")]
+    AlreadyMigrated(String),
+    /// There is nothing of linear-tui's to copy.
+    #[error("Found no {OLD} settings in {0}; nothing to copy. Lineup starts without them.")]
+    NothingToMigrate(String),
 }
 
 /// Why the cmux program `program` was not found, and what to set: a name

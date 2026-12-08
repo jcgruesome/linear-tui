@@ -6,6 +6,16 @@ When something goes wrong, the log usually says why:
 `RUST_LOG=debug lineup` for more detail. The log names issues and people in
 your workspace, so check it before you paste it anywhere.
 
+## "Found linear-tui's settings"
+
+Lineup was linear-tui, and does not start beside its settings without a word.
+`lineup migrate` copies them (nothing of linear-tui's is moved or deleted);
+`lineup migrate --fresh` starts without them. "linear-tui is still running"
+means quit it first; an agent it hosts names the `linear-tui agent stop` to
+run. `LINEAR_TUI_STATE_DIR is set, but Lineup reads LINEUP_STATE_DIR` means a
+shell profile still exports the old name: rename it. See
+[upgrading.md](upgrading.md).
+
 ## Signing in
 
 **The browser opens, but Lineup does not hear back.** The callback goes to
