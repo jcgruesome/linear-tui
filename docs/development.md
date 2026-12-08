@@ -6,8 +6,8 @@ The Rust toolchain is pinned in `mise.toml`, so [mise](https://mise.jdx.dev/)
 is all you need to install:
 
 ```sh
-git clone https://github.com/k1-c/linear-tui.git
-cd linear-tui
+git clone https://github.com/jcgruesome/lineup.git
+cd lineup
 mise install       # fetch the pinned toolchain
 mise run dev       # run the TUI from source
 mise run verify    # format, lint, test, build
@@ -29,28 +29,28 @@ follow [api-type-guide.md](api-type-guide.md).
 
 ## Checking a change by using it
 
-After a change to what linear-tui shows or does, work the real program, not
+After a change to what lineup shows or does, work the real program, not
 only the tests. An agent does this the way a person would, through the
 control channel:
 
 ```sh
 cargo build
-LINEAR_TUI_STATE_DIR=$(mktemp -d) ./target/debug/linear-tui --headless &   # or `mise run dev` in another terminal
-./target/debug/linear-tui tui screen
-./target/debug/linear-tui tui press "g m"
-./target/debug/linear-tui tui run "Change status"
-./target/debug/linear-tui tui quit
+LINEUP_STATE_DIR=$(mktemp -d) ./target/debug/lineup --headless &   # or `mise run dev` in another terminal
+./target/debug/lineup tui screen
+./target/debug/lineup tui press "g m"
+./target/debug/lineup tui run "Change status"
+./target/debug/lineup tui quit
 ```
 
-Use the same `LINEAR_TUI_STATE_DIR` for every command, so they find the
-instance and it does not replace the view your own linear-tui reopens.
+Use the same `LINEUP_STATE_DIR` for every command, so they find the
+instance and it does not replace the view your own lineup reopens.
 The instance acts on the Linear account you are signed in to: keys and
 commands change issues for real, so change nothing you did not mean to.
-The commands are in [cli.md](cli.md#linear-tui-tui-command---json---workspace-path).
+The commands are in [cli.md](cli.md#lineup-tui-command---json---workspace-path).
 
 ## The use case layer
 
-`src/core/usecase/` is the specification of linear-tui: what a person or an agent
+`src/core/usecase/` is the specification of lineup: what a person or an agent
 can do, and the rules each thing follows. It is written to be read as such,
 by people and by agents working on the code.
 
@@ -104,7 +104,7 @@ words say the right thing is for review.
 
 **Every use case can be done from the command line.** An agent should not
 need a TUI open to do what a person can in one, so each use case is served
-by a headless command (`linear-tui issue …`, `project …`, `team …`, …, see
+by a headless command (`lineup issue …`, `project …`, `team …`, …, see
 [cli.md](cli.md)). The command says so on a `Covers:` line in its doc
 comment, as a scenario does:
 
@@ -121,7 +121,7 @@ What only exists on screen — keeping a thread in view, which team the TUI
 opens on, notes a person writes for the agent — is listed with the reason
 under "Not from the command line" in `src/interface/cli/mod.rs`.
 `tests/usecase_spec.rs` fails for a use case that is neither; working the
-running TUI (`linear-tui tui …`) does not count. So a new use case comes
+running TUI (`lineup tui …`) does not count. So a new use case comes
 with its command, or with the reason it needs none.
 
 Around the use cases:
@@ -135,7 +135,7 @@ Around the use cases:
   subcommand, and `control/` drives `tui/` for an agent.
 - In `src/infra/`, `dispatch` carries out the returned request against
   Linear or herdr, and `agent_host` starts, lists, and stops the agents
-  linear-tui hosts itself.
+  lineup hosts itself.
 
 **An agent's pane crosses all three layers, and each owns one part of it.**
 What the layers hand each other is plain data in `core/entity/pane.rs`: the
@@ -208,9 +208,9 @@ agent plugin with `claude plugin validate .` and
 ## End-to-end tests
 
 `tests/e2e/` runs the real binary, headless, against two real Linear
-workspaces kept for it, and works it through `linear-tui tui …` exactly as an
+workspaces kept for it, and works it through `lineup tui …` exactly as an
 agent would. Each scenario checks what the screen shows and what Linear ends
-up holding (through `linear-tui issue show --json`). There is at least one
+up holding (through `lineup issue show --json`). There is at least one
 scenario per use case: each names the use cases it runs on a `Covers:` line,
 and `tests/usecase_spec.rs` fails when a use case is neither covered nor
 listed, with its reason, under "Not end to end" in `tests/e2e/main.rs`. The
@@ -270,7 +270,7 @@ Then one command runs them, in about two minutes:
 mise run e2e     # cargo test --test e2e -- --ignored --test-threads=1
 ```
 
-Run them before merging a change to what linear-tui shows or does; CI does
+Run them before merging a change to what lineup shows or does; CI does
 not run them on the pull request unless it is labelled `e2e`. Only one run
 may use the workspaces at a time, so do not run them while a CI run is in
 progress (`gh run list --workflow e2e.yml`), nor two locally. A plain `cargo test` never touches Linear: the
@@ -300,9 +300,9 @@ Linear workspace filled with made-up data for a weather app, not a real one.
 | `demo/demo.tape` | `assets/demo.gif` | The tour: grouped lists, presets, an issue with Markdown and comments, a project, a cycle, a saved view, the sidebar |
 | `demo/palette.tape` | `assets/palette.gif` | The command palette: commands, issue search, pickers, places |
 | `demo/resume.tape` | `assets/resume.gif` | Quitting a few pages deep and relaunching where you left off |
-| `demo/agents.tape` | `assets/agents.gif` | linear-tui beside an agent's shell (tmux, `demo/tmux.conf`): notes on what you read, and what the agent sees with `linear-tui context` and `issue show` |
+| `demo/agents.tape` | `assets/agents.gif` | lineup beside an agent's shell (tmux, `demo/tmux.conf`): notes on what you read, and what the agent sees with `lineup context` and `issue show` |
 
-Sign linear-tui in to the throwaway workspace (or use an API key for it), fill
+Sign lineup in to the throwaway workspace (or use an API key for it), fill
 it with demo data once, then record:
 
 ```sh
@@ -313,10 +313,10 @@ LINEAR_DEMO_API_KEY=lin_api_... demo/record.sh all      # with an API key instea
 ```
 
 `record.sh` needs `vhs`, `ttyd`, and `ffmpeg` (and `tmux` for `agents.tape`),
-and runs on Linux. linear-tui runs with a throwaway config and a fresh state
+and runs on Linux. lineup runs with a throwaway config and a fresh state
 directory per tape, so neither your settings nor a remembered view leak into a
 recording, and no tape leaves one behind. It also drops herdr's environment,
-so a recording made inside herdr still shows linear-tui as it runs elsewhere. The tapes change nothing in the
+so a recording made inside herdr still shows lineup as it runs elsewhere. The tapes change nothing in the
 workspace: pickers are closed without choosing, and notes go to the clipboard.
 
 A new tape follows the same pattern: launch off camera (`Hide` … `Show`), wait

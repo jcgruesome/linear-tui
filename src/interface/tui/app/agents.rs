@@ -17,7 +17,7 @@ impl App {
         self.compose_agents();
     }
 
-    /// `Some` while the terminal of the directory linear-tui runs in is
+    /// `Some` while the terminal of the directory lineup runs in is
     /// cmux: the cmux program, and the agent commands its agents are
     /// listed by (every known agent's, and a custom agent's first word).
     pub fn cmux_place(&self) -> Option<Cmux> {
@@ -103,7 +103,7 @@ impl App {
     }
 
     /// `g w`: reach the agent working on the focused issue. herdr brings its
-    /// pane to the front; in cmux it is docked beside linear-tui, or sent
+    /// pane to the front; in cmux it is docked beside lineup, or sent
     /// back; elsewhere the show command does that. From the control channel
     /// it is refused before anything changes: only a person shows an agent's
     /// terminal, so it neither opens nor closes a pane, nor docks one.
@@ -128,7 +128,7 @@ impl App {
         }
         // The agent may have moved, or the hosts changed since the last look.
         self.outbox.agents_changed = true;
-        // A dock sends back only what this linear-tui docked last.
+        // A dock sends back only what this lineup docked last.
         let outcome = outcome.map(|request| match request {
             usecase::agent::Request::Dock(dock) => {
                 usecase::agent::Request::Dock(crate::core::entity::Dock {
@@ -142,11 +142,11 @@ impl App {
     }
 
     /// `g h`: hand the focused issue off to a coding agent. One at a time:
-    /// a second waits for the first. In linear-tui's own terminal the
+    /// a second waits for the first. In lineup's own terminal the
     /// repository is looked at first, and the hand-off goes on when what was
     /// found comes back ([`App::inspected`]).
     ///
-    /// Once an agent has started in linear-tui's own terminal, its pane
+    /// Once an agent has started in lineup's own terminal, its pane
     /// opens when a person asked for the hand-off with a key. When the
     /// control channel asked, it does not, since the control channel never
     /// moves the keys into a pane: the status line adds that `g w` opens
@@ -156,9 +156,9 @@ impl App {
     /// holds an embedded launch, as it holds a command's.
     ///
     /// Once a cmux hand-off has started, its workspace is docked beside
-    /// linear-tui when a person asked for the hand-off with a key and its
+    /// lineup when a person asked for the hand-off with a key and its
     /// terminal was found. When the control channel asked, or the terminal
-    /// was not found (linear-tui not in a cmux terminal), nothing is docked,
+    /// was not found (lineup not in a cmux terminal), nothing is docked,
     /// and the status line adds that `g w` docks it. A dock that then fails
     /// says so as any failed request does; the hand-off stands.
     pub fn hand_off(&mut self) {
@@ -213,7 +213,7 @@ impl App {
     ) -> Option<usecase::agent::Request> {
         let Some(settings) = self.handoff_settings.as_ref() else {
             self.handing_off = None;
-            self.set_status("Where linear-tui runs is not known yet");
+            self.set_status("Where lineup runs is not known yet");
             return None;
         };
         let outcome = usecase::agent::hand_off(
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "Reaching an agent needs one started with `linear-tui agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
+                "Reaching an agent needs one started with `lineup agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
             )
         );
 
@@ -448,7 +448,7 @@ mod tests {
         );
     }
 
-    /// The status line names the agent linear-tui started and the profile
+    /// The status line names the agent lineup started and the profile
     /// folder it ran under.
     #[test]
     fn a_hand_off_names_its_agent_and_profile_folder_in_the_status_line() {
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(launches(&app), 1);
     }
 
-    /// Settings for linear-tui's own terminal: Claude Code, in `/r/acme-app`
+    /// Settings for lineup's own terminal: Claude Code, in `/r/acme-app`
     /// for ENG, with no worktree.
     fn embedded_settings() -> crate::core::entity::HandoffSettings {
         crate::core::entity::HandoffSettings {
@@ -848,7 +848,7 @@ mod tests {
         }
     }
 
-    /// An app that hands ENG-42 (`i1`) off in linear-tui's own terminal.
+    /// An app that hands ENG-42 (`i1`) off in lineup's own terminal.
     fn app_embedded() -> App {
         let mut app = app();
         app.panes = true;
@@ -892,7 +892,7 @@ mod tests {
             .count()
     }
 
-    /// In linear-tui's own terminal, `g h` first asks to look at the
+    /// In lineup's own terminal, `g h` first asks to look at the
     /// repository, and says so; the hand-off is under way.
     #[test]
     fn g_h_in_the_embedded_terminal_asks_to_look_first() {
@@ -907,7 +907,7 @@ mod tests {
         );
     }
 
-    /// What was found hands the issue off in linear-tui's own terminal.
+    /// What was found hands the issue off in lineup's own terminal.
     #[test]
     fn what_was_found_hands_the_issue_off() {
         let mut app = app_embedded();
@@ -1023,7 +1023,7 @@ mod tests {
     }
 
     /// The launch that what was found for ENG-42 makes, after `g h` pressed
-    /// with `hands` on linear-tui; the outbox is left empty.
+    /// with `hands` on lineup; the outbox is left empty.
     fn embedded_launch_with(app: &mut App, hands: Hands) -> crate::core::entity::Launch {
         app.hands = hands;
         press(app, "gh");
@@ -1052,7 +1052,7 @@ mod tests {
         })
     }
 
-    /// Once an agent a person handed off has started in linear-tui's own
+    /// Once an agent a person handed off has started in lineup's own
     /// terminal, its pane opens.
     #[test]
     fn an_embedded_hand_off_opens_the_pane_for_a_person() {
@@ -1083,7 +1083,7 @@ mod tests {
         );
     }
 
-    /// The user's own hand-off command has no pane of linear-tui's to open.
+    /// The user's own hand-off command has no pane of lineup's to open.
     #[test]
     fn a_command_hand_off_opens_no_pane() {
         let mut app = app_with_command();
@@ -1196,7 +1196,7 @@ mod tests {
         assert_eq!(app.agent_for("ENG-42").unwrap().pane, "surface:7");
     }
 
-    /// linear-tui looks for agents in cmux only while the terminal is cmux,
+    /// lineup looks for agents in cmux only while the terminal is cmux,
     /// by every known agent's command and a custom agent's.
     #[test]
     fn cmux_place_is_set_only_for_terminal_cmux() {
@@ -1230,7 +1230,7 @@ mod tests {
         app
     }
 
-    /// `g w` on a cmux agent asks to dock it beside linear-tui.
+    /// `g w` on a cmux agent asks to dock it beside lineup.
     #[test]
     fn g_w_on_a_cmux_agent_asks_to_dock_it() {
         let mut app = app_in_cmux();
@@ -1311,7 +1311,7 @@ mod tests {
                     surface: surface.to_string(),
                     window: "window:1".into(),
                 }),
-                None => Err("linear-tui is not running in a cmux terminal".into()),
+                None => Err("lineup is not running in a cmux terminal".into()),
             });
         }
         app.handle_message(Message::HandedOff(Box::new(launch)));
@@ -1327,7 +1327,7 @@ mod tests {
         })
     }
 
-    /// A person's cmux hand-off docks its workspace beside linear-tui at
+    /// A person's cmux hand-off docks its workspace beside lineup at
     /// once.
     #[test]
     fn a_persons_cmux_hand_off_docks_at_once() {
@@ -1354,16 +1354,16 @@ mod tests {
         let status = app.view.status_message.clone().unwrap_or_default();
         assert!(
             status.ends_with(
-                "; not docked: linear-tui is not running in a cmux terminal; g w docks it"
+                "; not docked: lineup is not running in a cmux terminal; g w docks it"
             ),
             "{status}"
         );
     }
 
-    /// `g w` asks the dock with what this linear-tui docked last, and the
+    /// `g w` asks the dock with what this lineup docked last, and the
     /// answer becomes what it has docked now.
     #[test]
-    fn g_w_sends_back_only_what_linear_tui_docked() {
+    fn g_w_sends_back_only_what_lineup_docked() {
         let mut app = app_in_cmux();
         press(&mut app, "gw");
         let first = app.outbox.requests.iter().find_map(|r| match r {

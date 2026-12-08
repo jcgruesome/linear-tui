@@ -1,5 +1,5 @@
-//! End-to-end: the real linear-tui, headless, against two real Linear test
-//! workspaces, worked through `linear-tui tui …` as an agent works it.
+//! End-to-end: the real lineup, headless, against two real Linear test
+//! workspaces, worked through `lineup tui …` as an agent works it.
 //!
 //! Each run empties workspace A and fills it with known data (`linear.rs`),
 //! then every scenario launches its own instance and checks both what it
@@ -31,7 +31,7 @@
 //!   `settings::named_entry`: read and change the config file of the person
 //!   running the tests
 //! - `issue::follow_link` — needs a pointer, and opens a browser
-//! - `issue::change_refused` — needs Linear to refuse a change linear-tui allows
+//! - `issue::change_refused` — needs Linear to refuse a change lineup allows
 //! - `team::context_failed` — needs Linear to fail a request
 //! - `team::nest` — needs sub-teams, which the test workspaces do not have
 //! - `project::next_page`, `cycle::next_page` — need more than 100 projects or cycles

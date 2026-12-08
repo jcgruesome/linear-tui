@@ -11,7 +11,7 @@ use super::token::OAuthTokens;
 const AUTHORIZE_URL: &str = "https://linear.app/oauth/authorize";
 const TOKEN_URL: &str = "https://api.linear.app/oauth/token";
 
-/// linear-tui's own Linear application, registered as `k1-c/tui`.
+/// lineup's own Linear application, registered as `k1-c/tui`.
 ///
 /// Linear's PKCE flow makes `client_secret` optional, so this ships as a public
 /// client: only the id is baked in, and nothing secret travels in the binary.
@@ -115,7 +115,7 @@ pub async fn login() -> Result<OAuthTokens> {
     tracing::info!(redirect_uri = %redirect_uri, "starting OAuth login flow");
     match open::that(&auth_url) {
         Ok(()) => {
-            println!("Opening your browser to authorize linear-tui...");
+            println!("Opening your browser to authorize lineup...");
             println!("Check the workspace on the consent screen before you approve.");
         }
         Err(e) => {

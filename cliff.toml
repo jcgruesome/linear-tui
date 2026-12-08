@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 """
 body = """
 {%- macro remote_url() -%}
-  https://github.com/k1-c/linear-tui
+  https://github.com/jcgruesome/lineup
 {%- endmacro -%}
 
 {% if version -%}

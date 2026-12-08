@@ -1,14 +1,14 @@
 # Headless commands
 
-`linear-tui context`, `linear-tui issue …`, and the commands for projects,
+`lineup context`, `lineup issue …`, and the commands for projects,
 milestones, teams, cycles, views, and favorites run without the TUI. They are
-how a coding agent reads what you are looking at in linear-tui and does
-whatever you can do in the TUI, on Linear itself, using the credentials `linear-tui auth` set up and the same request
+how a coding agent reads what you are looking at in lineup and does
+whatever you can do in the TUI, on Linear itself, using the credentials `lineup auth` set up and the same request
 code as the TUI, so there is no second client and no second sign-in. They act
 in the workspace in use ([authentication.md](authentication.md#several-workspaces)).
-`linear-tui tui …` goes further and works the running TUI itself, and
-`linear-tui --headless` runs one for agents alone. `linear-tui agent …` runs
-coding agents in host processes of linear-tui's own.
+`lineup tui …` goes further and works the running TUI itself, and
+`lineup --headless` runs one for agents alone. `lineup agent …` runs
+coding agents in host processes of lineup's own.
 
 This document defines the contract. Output is meant for agents first:
 
@@ -23,15 +23,15 @@ An `<ID>` is an identifier in any case (`ENG-123`, `eng-123`), an issue URL
 given as `-` is read from stdin, so a multi-line body needs no quoting; only
 one argument of a command can be `-`.
 
-## `linear-tui open <ID>`
+## `lineup open <ID>`
 
 Not headless: starts the TUI on that issue, over the team's issue list,
 instead of reopening the remembered view. The herdr plugin's link handler uses
 it.
 
-## `linear-tui tui <command> [--json] [--workspace <path>]`
+## `lineup tui <command> [--json] [--workspace <path>]`
 
-Works the linear-tui running in this repository (or in `--workspace`) the way
+Works the lineup running in this repository (or in `--workspace`) the way
 a person does: read the screen, press keys, run a command. Each command waits
 until Linear has answered what it asked for — up to 15 seconds, after which
 the screen is reported still loading — and prints the screen it leads to.
@@ -43,10 +43,10 @@ the screen is reported still loading — and prints the screen it leads to.
 | `tui type <text>` | Types into the field that has focus (`-` reads stdin) |
 | `tui run <title>` | Runs the command palette entry of that title, in any case, `…` optional; part of a title will do when it names one entry |
 | `tui open <ID>` | Opens an issue over whatever is on screen |
-| `tui quit` | Quits linear-tui; prints `linear-tui quit` |
+| `tui quit` | Quits lineup; prints `lineup quit` |
 
 ````markdown
-# linear-tui screen
+# lineup screen
 
 - Showing: Engineering › Issues
 - Focus: issue_list
@@ -77,7 +77,7 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
   after its agent has ended. What the agent drew is never reported: in the
   frame, every reply shows the pane's area, title included, as one line,
   `ENG-42: an agent's terminal, shown only to the person at the keyboard`
-  on its first row, and the rest blank. Anything linear-tui draws over the
+  on its first row, and the rest blank. Anything lineup draws over the
   pane (an error, the help, a picker) reads as drawn.
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
@@ -102,11 +102,11 @@ reach an agent's terminal`, exits non-zero, and leaves the pane and the notes
 as they were. Outside herdr with no pane open, `Ctrl+S` only copies the
 notes to the clipboard, which reaches no agent, and is carried out. Writing
 and discarding notes are never refused, and neither is a hand-off (`g` `h`):
-it starts a new agent with its notes, as `linear-tui issue handoff --note`
+it starts a new agent with its notes, as `lineup issue handoff --note`
 does.
 `g` `w` and its palette entry (`Go to the agent working on this issue`) fail
 the same way whatever they would do: they ask herdr to focus no agent's pane,
-dock no cmux agent beside linear-tui, and run no `show` command, and they are refused even where `g` `w` would only
+dock no cmux agent beside lineup, and run no `show` command, and they are refused even where `g` `w` would only
 have said why it could not reach an agent. A batch of keys stops at the first
 such key, and the keys before it stay pressed (in `tui press "g w"`, the `g`).
 Should anything else put a key in front of the agent, ask to open or close a
@@ -130,7 +130,7 @@ press `g` `w`, or reach the agent through herdr or your terminal directly.
 While the pane has the keys, a person is using the agent's terminal, and the
 control channel changes nothing on screen: `tui press`, `tui type`, `tui run`,
 `tui open` and `tui quit` all fail before they do anything, board commands
-included, with `A person is using an agent's terminal in linear-tui: the
+included, with `A person is using an agent's terminal in lineup: the
 control channel changes nothing on screen until they give the board the keys`,
 and exit non-zero. That holds under the help or a picker over the pane too, as
 closing it would hand the person's next keys to the agent. `tui screen` still
@@ -150,27 +150,27 @@ The instance listens on a loopback port, and writes where with a token to
 `[agent] control = false` ([configuration.md](configuration.md#agent)) to
 turn it off.
 
-## `linear-tui --headless [--size <W>x<H>]`
+## `lineup --headless [--size <W>x<H>]`
 
-Runs linear-tui with no terminal — for an agent, a script, or CI to drive
-with `linear-tui tui` in the same repository. It draws a screen of the given
+Runs lineup with no terminal — for an agent, a script, or CI to drive
+with `lineup tui` in the same repository. It draws a screen of the given
 size (120×40 by default) that only `tui screen` shows, records its view as a
-running instance does (so `linear-tui context` reads it), opens nothing in a
+running instance does (so `lineup context` reads it), opens nothing in a
 browser and copies nothing (see `- Held:`), and runs until `tui quit` or an
 interrupt. It needs credentials already set up, and its control channel on.
 It shows no agent: `g` `w` is refused like any other key that would show an
 agent's terminal (a pane, herdr's focus, a cmux dock, the `show` command), before anything
 is held.
 
-## `linear-tui paths [--json]`
+## `lineup paths [--json]`
 
-Where linear-tui keeps its files: `config` (`config.toml`) and `state` (view
+Where lineup keeps its files: `config` (`config.toml`) and `state` (view
 snapshots, and the herdr plugin's outbox). With `--json`:
-`{ "config": "…", "state": "…" }`. Honors `LINEAR_TUI_STATE_DIR`.
+`{ "config": "…", "state": "…" }`. Honors `LINEUP_STATE_DIR`.
 
-## `linear-tui config list [--directory <path>] [--json]`, `config get <key>`, `config set <key> <value>`, `config unset <key>`
+## `lineup config list [--directory <path>] [--json]`, `config get <key>`, `config set <key> <value>`, `config unset <key>`
 
-linear-tui's own settings, the ones the Settings screen (`g s`) shows, read and
+lineup's own settings, the ones the Settings screen (`g s`) shows, read and
 changed in `config.toml` without opening the TUI. Credentials are never here:
 `auth.*` keys are refused by every one of these ([authentication.md](authentication.md)).
 
@@ -210,7 +210,7 @@ boolean (a switch), or an array of strings (a list of paths), `origin` is
 ```json
 { "settings": [
   { "key": "ui.theme", "value": "light", "origin": "file", "kind": "choice",
-    "choices": ["default", "light", "ocean"], "help": "The colors linear-tui draws with. …" }
+    "choices": ["default", "light", "ocean"], "help": "The colors lineup draws with. …" }
 ] }
 ```
 
@@ -246,15 +246,15 @@ folder, so one directory never gets two entries.
 The key is spelled as `config.toml` already spells that entry, else from `~`
 when it is under the home directory, else as an absolute path. `set` and
 `unset` print the key they used. With an entry for the repository
-`~/dev/storefront`, `linear-tui config set 'workspaces.".".team' WEB` run in
+`~/dev/storefront`, `lineup config set 'workspaces.".".team' WEB` run in
 `~/dev/storefront/web` prints
 `workspaces."~/dev/storefront".team = WEB`, and
-`linear-tui config set 'workspaces."~/dev/storefront/web".team' DOCS` prints
+`lineup config set 'workspaces."~/dev/storefront/web".team' DOCS` prints
 `workspaces."~/dev/storefront/web".team = DOCS`.
 
-## `linear-tui context [--json] [--workspace <path>]`
+## `lineup context [--json] [--workspace <path>]`
 
-What linear-tui is showing in the repository of the current directory (or of
+What lineup is showing in the repository of the current directory (or of
 `--workspace`), read from its [view snapshot](view-snapshot.md): the page, the
 issue open on it, and the list on screen with the row under the cursor. It
 reads the snapshot of a running instance first, and says when the only one
@@ -265,17 +265,17 @@ suggests branch names), that issue is reported first because it is what the
 worktree is for.
 
 ```markdown
-# linear-tui context
+# lineup context
 
-This worktree is for **ENG-42** — `linear-tui issue show ENG-42` for the issue itself.
+This worktree is for **ENG-42** — `lineup issue show ENG-42` for the issue itself.
 
 - Showing: Engineering › Issues › ENG-42
 - Linear workspace: Shop (shop)
-- Updated: 2 minutes ago (2026-09-25T06:01:02Z); linear-tui is open (pid 48213)
+- Updated: 2 minutes ago (2026-09-25T06:01:02Z); lineup is open (pid 48213)
 
 ## Open issue
 
-ENG-42 Checkout fails on empty cart — `linear-tui issue show ENG-42` for its description and comments.
+ENG-42 Checkout fails on empty cart — `lineup issue show ENG-42` for its description and comments.
 
 ## The list it was opened from (2)
 
@@ -284,15 +284,15 @@ Preset: Active · Priority: High
 1. ENG-40 Retry payment webhooks — In Progress · me · High
 2. ENG-42 Checkout fails on empty cart — Todo · High  ← cursor
 
-Act on these with `linear-tui issue show|comment|status <ID>` and `linear-tui issue create --team <key> --title <text>`.
+Act on these with `lineup issue show|comment|status <ID>` and `lineup issue create --team <key> --title <text>`.
 ```
 
 - `- Showing:` is the path back: destination › project or cycle › issue.
-- `- Linear workspace:` is the workspace the view is of. When `linear-tui
-  issue …` would act in another one (`linear-tui auth switch`), the output ends
+- `- Linear workspace:` is the workspace the view is of. When `lineup
+  issue …` would act in another one (`lineup auth switch`), the output ends
   with a bold warning naming the `auth switch` that fixes it.
 - `- Search results for:` appears when the list is a workspace search.
-- A closed instance reads `linear-tui is **closed — this is the last view
+- A closed instance reads `lineup is **closed — this is the last view
   before it quit, and may be stale**`.
 - The list heading is `## List (n)` or, under an open issue, `## The list it
   was opened from (n)`; `n` becomes `first 100 of n` for a longer list. Rows are
@@ -312,7 +312,7 @@ With `--json`:
 `running` and `snapshot` are `null` when no view is recorded. With neither a
 view nor a worktree issue, the command fails.
 
-## `linear-tui issue list (source) [narrowing] [--limit <n>] [--json]`
+## `lineup issue list (source) [narrowing] [--limit <n>] [--json]`
 
 One of the lists the TUI shows, read afresh. The source is one of:
 
@@ -340,13 +340,13 @@ are read until it is reached, ten at most.
 `(n)` becomes `(first n)` when there is more. `--json` prints `{ "list",
 "issues": [...], "more" }`, each issue as `issue show --json` prints it.
 
-## `linear-tui issue search <text> [--team <key>] [--json]`
+## `lineup issue search <text> [--team <key>] [--json]`
 
 Linear's full-text search, done or not, in one team or the whole workspace.
 Prints the results as `issue list` does; `--json` prints `{ "search",
 "issues" }`.
 
-## `linear-tui issue show <ID> [--json]`
+## `lineup issue show <ID> [--json]`
 
 ```markdown
 # ENG-42 Checkout fails on empty cart
@@ -398,7 +398,7 @@ A field without a value is left out. Comments run oldest first, each reply
 `description`, and `comments` (`{ id, author, created_at, parent_id, body }`,
 in the order above).
 
-## `linear-tui issue create --team <key> --title <text> [fields] [--json]`
+## `lineup issue create --team <key> --title <text> [fields] [--json]`
 
 `--team` is a team key or name, in any case. The fields are those of
 `issue update` below, without `--unlabel` and `none`: `--description`,
@@ -408,7 +408,7 @@ in the order above).
 Prints `Created ENG-44 <title>` and the URL on the next line; `--json` prints
 the new issue as `issue show --json` does.
 
-## `linear-tui issue update <ID> [fields] [--json]`
+## `lineup issue update <ID> [fields] [--json]`
 
 Changes any of the issue's fields at once:
 
@@ -444,7 +444,7 @@ ENG-42: description rewritten
 "from": "High", "to": "Low" }, …] }`; `from` and `to` are names (labels: a
 list of names), or `null` for none.
 
-## `linear-tui issue comment <ID> <body> [--reply-to <comment-id>] [--json]`
+## `lineup issue comment <ID> <body> [--reply-to <comment-id>] [--json]`
 
 Posts `<body>` (Markdown) as a comment, or with `--reply-to` as a reply in
 that comment's thread; Linear's threads are one level deep, so a reply to a
@@ -452,12 +452,12 @@ reply goes to the thread's first comment. Prints `Commented on ENG-42 (comment
 <id>)`, or `Replied on ENG-42 (comment <id>, in the thread of <id>)`; `--json`
 prints `{ "issue": "ENG-42", "commented": true, "id", "url", "parent_id" }`.
 
-## `linear-tui issue comment edit <ID> <comment-id> <body> [--json]`
+## `lineup issue comment edit <ID> <comment-id> <body> [--json]`
 
 Replaces the comment's body. Prints `Edited comment <id> on ENG-42`; `--json`
 prints `{ "issue": "ENG-42", "comment": "<id>", "edited": true }`.
 
-## `linear-tui issue comment delete <ID> <comment-id> [--json]`
+## `lineup issue comment delete <ID> <comment-id> [--json]`
 
 Deletes the comment. Prints `Deleted comment <id> on ENG-42`; `--json` prints
 `{ "issue": "ENG-42", "comment": "<id>", "deleted": true }`.
@@ -466,7 +466,7 @@ Linear lets only a comment's author edit or delete it, so someone else's fails
 before anything is sent, naming who wrote it; so does a comment id that is not
 on the issue.
 
-## `linear-tui issue status <ID> <state> [--json]`
+## `lineup issue status <ID> <state> [--json]`
 
 Moves the issue to the workflow state named `<state>`, in any case. The state
 is looked up in the **issue's own team**: two teams can both have a "Done",
@@ -474,27 +474,27 @@ and only the issue's is valid for it. An unknown name fails and lists the
 team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 `{ "issue": "ENG-42", "from": "Todo", "to": "Done" }`.
 
-## `linear-tui issue handoff <ID> [--note <text>] [--json]`
+## `lineup issue handoff <ID> [--note <text>] [--json]`
 
 Starts a coding agent on the issue, where `agent.terminal` for the current
 directory says ([configuration.md](configuration.md#agent)):
 
-- **`embedded`** (the default with no `handoff` command): in linear-tui's own
+- **`embedded`** (the default with no `handoff` command): in lineup's own
   terminal, with no script. It looks at the repository of the issue's team
   first, then starts a hosted agent that makes the worktree, runs `setup`, and
   becomes the agent chosen in the settings (`agent.harness`), as
   [configuration.md](configuration.md#the-built-in-hand-off) describes. Nothing
   opens on screen, and the worktree and `setup` run after the command
-  returns: `linear-tui agent list` shows whether the agent started or which
-  step failed, and `g w` in linear-tui opens its terminal.
+  returns: `lineup agent list` shows whether the agent started or which
+  step failed, and `g w` in lineup opens its terminal.
 - **`command`**: with the command set as `handoff`, as before. The command
   starts the agent chosen in the settings (`agent.harness`, with its custom
   command and profile folder).
 - **`cmux`**: as `embedded`, but in a new cmux workspace named after the
-  issue, running linear-tui's launcher
+  issue, running lineup's launcher
   ([configuration.md](configuration.md#in-cmux)); it needs no embedded
   terminal, and the cmux program (`agent.cmux`) must be found. The command
-  line never docks the workspace beside linear-tui.
+  line never docks the workspace beside lineup.
 
 It then picks the issue up: an issue with no assignee is assigned to you, and one in triage, the
 backlog, or not yet started moves to its team's first started state. Someone
@@ -510,10 +510,10 @@ under, the home directory written as `~`: `ENG-42: handed off to Claude Code
 under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
 is named as its makers write it, a custom one by the first word of
 `harness_command`. With no agent chosen the recipe decides, and none is
-named. In linear-tui's own terminal a second line follows: ``The agent starts in
-linear-tui's own terminal. Its worktree and setup run after this command
-returns: `linear-tui agent list` shows whether the agent started or which
-step failed, and g w in linear-tui opens its terminal.`` In cmux the second
+named. In lineup's own terminal a second line follows: ``The agent starts in
+lineup's own terminal. Its worktree and setup run after this command
+returns: `lineup agent list` shows whether the agent started or which
+step failed, and g w in lineup opens its terminal.`` In cmux the second
 line is `The agent runs in the cmux workspace ENG-42.` `--json` prints `{ "issue": "ENG-42", "assigned": true,
 "from": "Todo", "to": "In Progress", "agent": "Claude Code", "profile":
 "~/.claude-acme", "terminal": "embedded" }`, where `from` and `to` are the
@@ -526,7 +526,7 @@ terminal with `terminal = "embedded"`; the cmux program not found with
 `terminal = "cmux"`; no coding agent set; or anything the
 look at the repository refuses, each message naming what to change), when an
 agent already works on the issue (one herdr
-reports, or a running one linear-tui hosts in this workspace; the hosted
+reports, or a running one lineup hosts in this workspace; the hosted
 agents must be readable), when the look at the repository or the agent's host
 fails to start, or when the command fails, exits non-zero, or does not return
 within 30 seconds; the
@@ -539,12 +539,12 @@ error. Do not hand the issue off again then; make the change yourself. A
 step of the launcher that fails later (the worktree, `setup`) shows in the
 agent's terminal, not here.
 
-## `linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>`
+## `lineup agent start <ISSUE> [--cwd <dir>] -- <command…>`
 
 Runs `<command…>` (everything after `--`, flags included) as a coding agent
 on the issue, in `--cwd` or the current directory, inside a host process of
-linear-tui's own. The agent keeps running after the command returns, after
-linear-tui quits, and after the terminal closes; `agent stop` ends it, and
+lineup's own. The agent keeps running after the command returns, after
+lineup quits, and after the terminal closes; `agent stop` ends it, and
 so does `SIGTERM` or `SIGINT` sent to the host, while `SIGHUP` is ignored.
 The command returns once the host is listening and the agent has started.
 Linear is not asked, so it works signed out and offline. Prints
@@ -563,7 +563,7 @@ started (the message is the reason, then the program). It also fails when
 the `agents` directory in the state directory is not yours or not `0700`.
 A hosted agent on the issue that has exited is replaced.
 
-## `linear-tui agent list [--json]`
+## `lineup agent list [--json]`
 
 Every hosted agent, running or exited, by identifier:
 
@@ -579,10 +579,10 @@ The state is `working`, `waiting for you`, `idle`, `done`, `launch failed
 (`making the worktree`, `running setup`, `starting the agent`), or `unknown` for
 a running host that did not answer within 2 seconds or could not be asked
 (`agent stop` still reaches it). The command is shown on one line, cut to 60
-columns, as `agent start` prints it. A host started by a linear-tui
+columns, as `agent start` prints it. A host started by a lineup
 of another version runs on, but this one cannot show its terminal: stop it
-and start it again. An agent a hand-off started in linear-tui's own terminal runs
-under linear-tui's launcher (`linear-tui agent launch <file> -- claude …`);
+and start it again. An agent a hand-off started in lineup's own terminal runs
+under lineup's launcher (`lineup agent launch <file> -- claude …`);
 the table shows the agent's own words after `--`. With none it prints `No
 hosted agents.` `--json` prints an array of `{ "identifier", "organization",
 "command", "agent", "cwd", "status", "title", "showable", "launch_failed" }`, with `command`
@@ -590,9 +590,9 @@ whole, one string per argument (the launcher's too), `agent` the name of the
 agent's program (`claude`), `launch_failed` `{ "step", "reason" }` for a
 failed launch (its `status` is `done`) and `null` otherwise,
 where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
-`showable` is whether this linear-tui can show it.
+`showable` is whether this lineup can show it.
 
-## `linear-tui agent stop <ISSUE>`
+## `lineup agent stop <ISSUE>`
 
 Ends the issue's hosted agent and everything it started: the agent's process
 group is hung up, and killed 5 seconds later if anything in it still runs.
@@ -601,8 +601,8 @@ out the 5 seconds. Prints
 `ENG-42: agent stopped`. It fails, sending nothing, when no hosted agent
 works on the issue (`No hosted agent is working on ENG-7`).
 
-`linear-tui agent host` and `linear-tui agent launch` are hidden commands for
-linear-tui's own use: a hosted agent's host, and the launcher a built-in
+`lineup agent host` and `lineup agent launch` are hidden commands for
+lineup's own use: a hosted agent's host, and the launcher a built-in
 hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
@@ -612,7 +612,7 @@ with `--features agent-terminal` ``. The Linux and macOS archives of a release
 after 0.13.1 are built with it; the Windows one, and a plain `cargo install`,
 are not ([agents.md](agents.md#install-with-the-embedded-terminal)).
 
-## `linear-tui project list (--team <key> | --view <name>) [--json]`
+## `lineup project list (--team <key> | --view <name>) [--json]`
 
 A team's projects, or a saved project view's:
 
@@ -630,7 +630,7 @@ A `<project>` below is a project's name, in any case, anywhere in the
 workspace, or its id. Two projects of one name fail with both listed, ids
 and teams included; name one by its id then.
 
-## `linear-tui project show <project> [--json]`
+## `lineup project show <project> [--json]`
 
 ```markdown
 # Forecast v2
@@ -664,9 +664,9 @@ A field without a value is left out. `--json` gives `id`, `name`, `url`,
 `start_date`, `target_date`, `progress` (0 to 1), `description`, `content`,
 and `milestones` (`{ id, name, target_date, description }`).
 
-## `linear-tui project create --team <key>... --name <text> [fields] [--json]`
+## `lineup project create --team <key>... --name <text> [fields] [--json]`
 
-## `linear-tui project update <project> [--name <text>] [fields] [--json]`
+## `lineup project update <project> [--name <text>] [fields] [--json]`
 
 | Option | Value |
 | --- | --- |
@@ -684,49 +684,49 @@ prints one line per field changed (`Forecast v2: status Planned → In
 Progress`, `Forecast v2: content rewritten`), and `--json` `{ "project", "id", "changes": [{ "field", "from",
 "to" }] }`.
 
-## `linear-tui project delete <project> [--json]`
+## `lineup project delete <project> [--json]`
 
 Moves the project to Linear's trash; its issues stay, without a project.
 Prints `Deleted project <name> (id <id>); it is in Linear's trash`.
 
-## `linear-tui milestone list <project> [--json]`
+## `lineup milestone list <project> [--json]`
 
 The project's milestones, as `project show` lists them.
 
-## `linear-tui milestone create <project> --name <text> [--description <text>] [--target <date>] [--json]`
+## `lineup milestone create <project> --name <text> [--description <text>] [--target <date>] [--json]`
 
-## `linear-tui milestone update <project> <milestone> [--name <text>] [--description <text>] [--target <date|none>] [--json]`
+## `lineup milestone update <project> <milestone> [--name <text>] [--description <text>] [--target <date|none>] [--json]`
 
-## `linear-tui milestone delete <project> <milestone> [--json]`
+## `lineup milestone delete <project> <milestone> [--json]`
 
 A `<milestone>` is its name, in any case, or its id, within the project.
 `create` prints `Created milestone Beta — target 2026-11-01 (id …) in
 <project>`; `update` one line per change; `delete` `Deleted milestone <name>
 of <project>`. A deleted milestone's issues stay in the project.
 
-## `linear-tui team list [--json]`, `linear-tui team show <key> [--json]`
+## `lineup team list [--json]`, `lineup team show <key> [--json]`
 
 The teams you are in, sub-teams indented under their parent (in JSON, each
 team names its `parent` by key, or `null`); and one team's workflow states
 (in board order, with their category), members (with email), and labels (the
 team's and the workspace's) — what `issue update` and `issue status` resolve names against.
 
-## `linear-tui cycle list --team <key> [--json]`
+## `lineup cycle list --team <key> [--json]`
 
 A team's cycles with their dates and progress, `← current` on the one under
 way.
 
-## `linear-tui view list [--team <key>] [--json]`
+## `lineup view list [--team <key>] [--json]`
 
 The saved views on the workspace's Views page, or a team's: issue views and
 project views, each marked shared or personal.
 
-## `linear-tui favorite list [--json]`
+## `lineup favorite list [--json]`
 
 Your Favorites in Linear's order, indented inside a folder, each with what
 it leads to and the command that reads it:
 
 ```markdown
-- Forecast v2 (project) — `linear-tui project show "Forecast v2"`
-- Open bugs (view) — `linear-tui issue list --view "Open bugs"`
+- Forecast v2 (project) — `lineup project show "Forecast v2"`
+- Open bugs (view) — `lineup issue list --view "Open bugs"`
 ```

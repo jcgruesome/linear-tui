@@ -81,7 +81,7 @@ impl App {
     }
 
     /// Open the issue `identifier` names once the teams are in, over the
-    /// team's list — `linear-tui open ENG-42`. Linear looks an issue up by
+    /// team's list — `lineup open ENG-42`. Linear looks an issue up by
     /// identifier as readily as by ID, so the identifier stands in for the
     /// ID until the detail arrives.
     pub fn open_on_launch(&mut self, identifier: &str) {

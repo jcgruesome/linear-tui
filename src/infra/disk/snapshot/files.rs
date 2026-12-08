@@ -4,7 +4,7 @@
 //! directory under the state dir:
 //!
 //! ```text
-//! ~/.local/state/linear-tui/workspaces/<name>-<hash>/<pid>.json
+//! ~/.local/state/lineup/workspaces/<name>-<hash>/<pid>.json
 //! ```
 //!
 //! Two instances in one repository therefore never overwrite each other. A
@@ -35,8 +35,8 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 /// How many snapshots a workspace keeps besides the live instances' own.
 const KEEP: usize = 4;
 
-/// Where linear-tui keeps state that is neither config nor cache:
-/// `$XDG_STATE_HOME/linear-tui` on Linux, the local data directory elsewhere.
+/// Where lineup keeps state that is neither config nor cache:
+/// `$XDG_STATE_HOME/lineup` on Linux, the local data directory elsewhere.
 pub fn state_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os(STATE_DIR_ENV).filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));

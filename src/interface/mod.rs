@@ -1,4 +1,4 @@
-//! The ways in: who works linear-tui, and how.
+//! The ways in: who works lineup, and how.
 //!
 //! - [`tui`]: a person, in the terminal.
 //! - [`control`]: an agent, working a running TUI the way a person does.

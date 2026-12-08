@@ -1,9 +1,9 @@
 #!/bin/sh
-# List the coding agents running in cmux, for linear-tui's `agents` setting.
+# List the coding agents running in cmux, for lineup's `agents` setting.
 #
 # An agent is a cmux terminal running one of the agent commands in a git
 # checkout whose branch names an issue (feat/eng-42-fix-login is ENG-42).
-# Prints JSON in the shape linear-tui reads: {"version":1,"agents":[...]},
+# Prints JSON in the shape lineup reads: {"version":1,"agents":[...]},
 # each agent's "pane" the cmux surface that `cmux-show.sh` moves and "agent"
 # the command that matched.
 #
@@ -21,9 +21,9 @@
 # match by them would miss real agents started another way.
 #
 # Reads (yours):
-#   LINEAR_TUI_AGENT_COMMANDS   the agent commands to look for, separated by
-#                               spaces (linear-tui sets it; empty is unset)
-#   LINEAR_TUI_AGENT            one more command to look for, beside the list
+#   LINEUP_AGENT_COMMANDS   the agent commands to look for, separated by
+#                               spaces (lineup sets it; empty is unset)
+#   LINEUP_AGENT            one more command to look for, beside the list
 #                               (an agent outside the built-in ones); alone,
 #                               when there is no list (default: claude)
 #
@@ -34,11 +34,11 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-if [ -n "${LINEAR_TUI_AGENT_COMMANDS:-}" ]; then
-  # linear-tui always sets the list; an agent exported by hand is not in it.
-  names="$LINEAR_TUI_AGENT_COMMANDS ${LINEAR_TUI_AGENT:-}"
+if [ -n "${LINEUP_AGENT_COMMANDS:-}" ]; then
+  # lineup always sets the list; an agent exported by hand is not in it.
+  names="$LINEUP_AGENT_COMMANDS ${LINEUP_AGENT:-}"
 else
-  names="${LINEAR_TUI_AGENT:-claude}"
+  names="${LINEUP_AGENT:-claude}"
 fi
 command -v cmux >/dev/null 2>&1 || { echo "cmux is not on PATH" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is not on PATH" >&2; exit 1; }

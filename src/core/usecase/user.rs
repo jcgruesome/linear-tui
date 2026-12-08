@@ -13,7 +13,7 @@ pub enum Request {
     Viewer,
 }
 
-/// **Know who I am.** Asked for as linear-tui starts.
+/// **Know who I am.** Asked for as lineup starts.
 pub fn load() -> Request {
     Request::Viewer
 }

@@ -1,6 +1,6 @@
 name: E2E
 
-# The end-to-end tests run the real linear-tui against two Linear workspaces
+# The end-to-end tests run the real lineup against two Linear workspaces
 # kept for them (see docs/development.md, "End-to-end tests"). Each run
 # empties workspace A and B and seeds them again, so runs must never overlap:
 # one concurrency group for every trigger, and runs queue rather than cancel
@@ -10,7 +10,7 @@ name: E2E
 # They run daily, on demand, on the release PR, and on a pull request only
 # when it carries the `e2e` label: a run takes minutes, queues behind every
 # other, and resets the workspaces a local `mise run e2e` may be using. A
-# change to what linear-tui shows or does is checked locally before it is
+# change to what lineup shows or does is checked locally before it is
 # merged (docs/development.md, "Running them locally").
 
 on:

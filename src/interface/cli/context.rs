@@ -1,4 +1,4 @@
-//! `linear-tui context`: what linear-tui is showing in this repository, for
+//! `lineup context`: what lineup is showing in this repository, for
 //! an agent to resolve "this issue" or "the top three in this list".
 
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ pub fn run(args: &[String], host: &impl Host) -> Result<()> {
     let worktree_issue = worktree_issue(&cwd);
     if found.is_none() && worktree_issue.is_none() {
         bail!(
-            "No linear-tui view recorded for {} — open linear-tui there first.",
+            "No lineup view recorded for {} — open lineup there first.",
             workspace.display()
         );
     }
@@ -165,7 +165,7 @@ pub fn render(
         ));
     }
     let Some((s, running)) = found else {
-        out.push_str("No linear-tui view is recorded for this repository.\n");
+        out.push_str("No lineup view is recorded for this repository.\n");
         return out;
     };
 
@@ -209,7 +209,7 @@ pub fn render(
         "**closed — this is the last view before it quit, and may be stale**".into()
     };
     out.push_str(&format!(
-        "- Updated: {ago} ({}); linear-tui is {state}\n",
+        "- Updated: {ago} ({}); lineup is {state}\n",
         s.updated_at
     ));
 
@@ -308,7 +308,7 @@ mod tests {
         };
         let warning = other_workspace(&snapshot, Some(&account("elsewhere"))).unwrap();
         assert!(
-            warning.contains("`linear-tui auth switch shop`"),
+            warning.contains("`lineup auth switch shop`"),
             "{warning}"
         );
         assert!(other_workspace(&snapshot, Some(&account("b41d…org"))).is_none());
@@ -342,7 +342,7 @@ mod tests {
         );
         assert!(text.contains("2 minutes ago"), "{text}");
         assert!(text.contains("- Linear workspace: Shop (shop)\n"), "{text}");
-        assert!(text.contains("linear-tui is open (pid 48213)"), "{text}");
+        assert!(text.contains("lineup is open (pid 48213)"), "{text}");
         assert!(
             text.contains("## The list it was opened from (2)"),
             "{text}"
@@ -372,6 +372,6 @@ mod tests {
     fn a_worktree_issue_alone_is_still_context() {
         let text = render(None, Some("ENG-7"), 0);
         assert!(text.contains("**ENG-7**"), "{text}");
-        assert!(text.contains("No linear-tui view is recorded"), "{text}");
+        assert!(text.contains("No lineup view is recorded"), "{text}");
     }
 }

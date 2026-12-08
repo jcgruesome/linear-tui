@@ -1,4 +1,4 @@
-//! The launch file: what `linear-tui agent launch` is told about one
+//! The launch file: what `lineup agent launch` is told about one
 //! embedded hand-off, written by the hand-off and taken by the launcher.
 //!
 //! JSON, readable by its owner alone, since it holds the prompt. The
@@ -99,7 +99,7 @@ impl From<WorktreePlanFile> for WorktreePlan {
 /// The folder of the prompt and launch files, `<state_dir>/handoff/`,
 /// made if missing. On Unix it is made readable by its owner alone (`0700`),
 /// as the agents' folder is: it holds first messages. One an older
-/// linear-tui left open to others is tightened to `0700`; one that is not
+/// lineup left open to others is tightened to `0700`; one that is not
 /// the user's own is refused.
 pub fn handoff_dir(state_dir: &Path) -> Result<PathBuf> {
     let dir = state_dir.join("handoff");
@@ -136,7 +136,7 @@ pub fn handoff_dir(state_dir: &Path) -> Result<PathBuf> {
 pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
     if file.version != VERSION {
         bail!(
-            "a launch file of version {} cannot be written; this linear-tui writes version {VERSION}",
+            "a launch file of version {} cannot be written; this lineup writes version {VERSION}",
             file.version
         );
     }
@@ -154,7 +154,7 @@ pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Refuse `path` unless it is a launch file as linear-tui writes one: a
+/// Refuse `path` unless it is a launch file as lineup writes one: a
 /// regular file, not a link, directly inside `<state_dir>/handoff/`, the
 /// user's own and readable by them alone (mode `0600`), named
 /// `<ISSUE>-<milliseconds>.json`. Nothing is read, changed or deleted: the
@@ -273,7 +273,7 @@ pub fn take(path: &Path) -> Result<LaunchFile> {
     match value.get("version").and_then(serde_json::Value::as_u64) {
         Some(version) if version == u64::from(VERSION) => {}
         Some(version) => bail!(
-            "{} is a launch file of version {version}; this linear-tui reads version {VERSION}",
+            "{} is a launch file of version {version}; this lineup reads version {VERSION}",
             path.display()
         ),
         None => bail!("{} holds no launch file version", path.display()),
@@ -288,7 +288,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "linear-tui-launch-file-{}-{name}",
+            "lineup-launch-file-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -322,7 +322,7 @@ mod tests {
         for worktree in [
             sample().worktree,
             WorktreePlanFile::Command {
-                command: "git worktree add \"../w/$LINEAR_TUI_SLUG\"".into(),
+                command: "git worktree add \"../w/$LINEUP_SLUG\"".into(),
             },
             WorktreePlanFile::None,
         ] {
@@ -472,7 +472,7 @@ mod tests {
     }
 
     /// The folder is made readable by its owner alone, and one an older
-    /// linear-tui left open to others is made so.
+    /// lineup left open to others is made so.
     #[cfg(unix)]
     #[test]
     fn the_handoff_folder_is_owner_only() {

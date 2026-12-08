@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use crate::core::entity::{Checkout, GitCheck, Inspect, Remote};
 
 /// Look at what `inspect` names, the program looked up on the `PATH` of
-/// linear-tui's own environment. Runs off the async threads.
+/// lineup's own environment. Runs off the async threads.
 pub async fn inspect(inspect: &Inspect) -> Result<Checkout> {
     let inspect = inspect.clone();
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -213,7 +213,7 @@ mod tests {
     impl Lab {
         fn new(name: &str) -> Lab {
             let dir = std::env::temp_dir()
-                .join(format!("linear-tui-inspect-{}-{name}", std::process::id()));
+                .join(format!("lineup-inspect-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let lab = Lab {

@@ -1,6 +1,6 @@
-//! `linear-tui config list / get / set / unset`: linear-tui's own settings,
+//! `lineup config list / get / set / unset`: lineup's own settings,
 //! as the Settings screen (`g s`) shows and changes them. Credentials are
-//! `linear-tui auth`'s and never appear here.
+//! `lineup auth`'s and never appear here.
 
 use anyhow::{Result, bail};
 use serde_json::{Value as Json, json};
@@ -498,7 +498,7 @@ mod tests {
         let err = run(&args(&["get", "ui.theem"]), &host).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "No such setting: ui.theem (see `linear-tui config list`)"
+            "No such setting: ui.theem (see `lineup config list`)"
         );
     }
 
@@ -547,7 +547,7 @@ mod tests {
             let err = run(&args(command), &host).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                "auth.api_key is not changed here: use `linear-tui auth`"
+                "auth.api_key is not changed here: use `lineup auth`"
             );
         }
         assert!(host.writes.borrow().is_empty());
@@ -645,6 +645,6 @@ mod tests {
         let host = FakeHost::with(&[]);
         assert!(run(&args(&[]), &host).is_err());
         let err = run(&args(&["set", "ui.theme"]), &host).unwrap_err();
-        assert!(err.to_string().starts_with("Usage: linear-tui config set"));
+        assert!(err.to_string().starts_with("Usage: lineup config set"));
     }
 }

@@ -1,5 +1,5 @@
-//! Coding agents beside linear-tui, as herdr's plugin reports them, and
-//! what linear-tui hands to one. Talking to herdr is `crate::infra::herdr`'s job.
+//! Coding agents beside lineup, as herdr's plugin reports them, and
+//! what lineup hands to one. Talking to herdr is `crate::infra::herdr`'s job.
 
 use std::path::PathBuf;
 
@@ -16,9 +16,9 @@ pub enum AgentSource {
     Herdr,
     /// The user's own `agents` command.
     Command,
-    /// A host process of linear-tui's own.
+    /// A host process of lineup's own.
     Host,
-    /// A cmux terminal, listed by linear-tui (`terminal = "cmux"`); which
+    /// A cmux terminal, listed by lineup (`terminal = "cmux"`); which
     /// process is an agent is [`agent_named`]'s rule.
     Cmux,
 }
@@ -81,7 +81,7 @@ pub struct AgentLink {
     pub window: Option<String>,
 }
 
-/// An agent in a host process of linear-tui's own.
+/// An agent in a host process of lineup's own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hosted {
     /// `ENG-42`, upper case.
@@ -92,9 +92,9 @@ pub struct Hosted {
     pub cwd: PathBuf,
     pub status: AgentStatus,
     pub title: String,
-    /// Whether this linear-tui can show it: same protocol and emulator.
+    /// Whether this lineup can show it: same protocol and emulator.
     pub showable: bool,
-    /// Why linear-tui's launcher stopped before the agent started, for a
+    /// Why lineup's launcher stopped before the agent started, for a
     /// host whose launch failed; `None` for any other.
     pub launch_failed: Option<LaunchFailure>,
 }
@@ -111,7 +111,7 @@ pub struct LaunchFailure {
 
 impl Hosted {
     /// The agent's own words: those after `--` when the host runs
-    /// linear-tui's launcher (`<program> agent launch <file> -- …`), else the
+    /// lineup's launcher (`<program> agent launch <file> -- …`), else the
     /// whole command.
     pub fn agent_words(&self) -> &[String] {
         match self.command.as_slice() {
@@ -127,7 +127,7 @@ impl Hosted {
         }
     }
 
-    /// The agent as the rest of linear-tui sees any agent: its pane is its
+    /// The agent as the rest of lineup sees any agent: its pane is its
     /// identifier, and it is named by the program it runs (the agent, not
     /// the launcher that became it).
     pub fn link(&self) -> AgentLink {
@@ -171,7 +171,7 @@ pub enum AgentStatus {
     Blocked,
     Idle,
     Done,
-    /// linear-tui's launcher stopped before the agent started (the
+    /// lineup's launcher stopped before the agent started (the
     /// worktree, `setup`, or the agent itself failed).
     Failed,
     #[serde(other)]
@@ -205,7 +205,7 @@ impl AgentStatus {
 }
 
 /// What the user's `show` command is told: the agent to bring beside
-/// linear-tui, or to send back.
+/// lineup, or to send back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Show {
     pub command: String,
@@ -213,11 +213,11 @@ pub struct Show {
     pub pane: String,
 }
 
-/// What linear-tui asks the plugin to do.
+/// What lineup asks the plugin to do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Handoff {
-    /// Send the user's notes to the agent working next to linear-tui.
+    /// Send the user's notes to the agent working next to lineup.
     Prompt {
         /// The whole prompt, ready to send as it is.
         text: String,
@@ -246,10 +246,10 @@ pub enum Starter {
     /// The user's `handoff` command, shell text run as before
     /// (`terminal = "command"`).
     Command(String),
-    /// linear-tui's own terminal: a hosted agent running linear-tui's
+    /// lineup's own terminal: a hosted agent running lineup's
     /// launcher, which makes the worktree and becomes the agent.
     Embedded(Box<Embedded>),
-    /// A cmux workspace running linear-tui's launcher (`terminal = "cmux"`).
+    /// A cmux workspace running lineup's launcher (`terminal = "cmux"`).
     Cmux(Box<CmuxLaunch>),
 }
 
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn a_host_whose_launch_failed_is_marked_so() {
         let mut host = host_running(&[
-            "/x/linear-tui",
+            "/x/lineup",
             "agent",
             "launch",
             "/s/f.json",
@@ -378,12 +378,12 @@ mod tests {
         assert_eq!(host.link().status, AgentStatus::Failed);
     }
 
-    /// A host running linear-tui's launcher is named after the agent the
+    /// A host running lineup's launcher is named after the agent the
     /// launcher becomes, by the words after `--`.
     #[test]
     fn a_launchers_host_is_named_after_its_agent() {
         let host = host_running(&[
-            "/x/linear-tui",
+            "/x/lineup",
             "agent",
             "launch",
             "/s/f.json",
@@ -402,11 +402,11 @@ mod tests {
         let host = host_running(&["/usr/bin/claude", "--verbose"]);
         assert_eq!(host.agent_words(), ["/usr/bin/claude", "--verbose"]);
         assert_eq!(host.link().agent, "claude");
-        let bare = host_running(&["/x/linear-tui", "agent", "launch", "/s/f.json", "--"]);
+        let bare = host_running(&["/x/lineup", "agent", "launch", "/s/f.json", "--"]);
         assert_eq!(bare.agent_words().len(), 5);
     }
 
-    /// The agent commands linear-tui always looks for, as `tests/recipes.rs`
+    /// The agent commands lineup always looks for, as `tests/recipes.rs`
     /// gives `cmux-agents.sh` them.
     fn all() -> Vec<String> {
         "claude codex gemini pi opencode copilot goose qwen droid mytool"

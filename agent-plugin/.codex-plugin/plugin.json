@@ -1,6 +1,6 @@
 {
-  "name": "linear-tui",
+  "name": "lineup",
   "version": "0.4.2",
-  "description": "Lets a coding agent see what you are looking at in linear-tui and act on Linear with your credentials",
+  "description": "Lets a coding agent see what you are looking at in lineup and act on Linear with your credentials",
   "skills": "./skills/"
 }

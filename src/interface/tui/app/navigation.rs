@@ -300,7 +300,7 @@ impl App {
     }
 
     /// Open the issue `identifier` names over whatever is on screen, as an
-    /// agent asks with `linear-tui tui open`. Linear looks an issue up by
+    /// agent asks with `lineup tui open`. Linear looks an issue up by
     /// identifier as readily as by id, so the identifier stands in for the
     /// id until the detail arrives.
     pub fn open_issue_by_identifier(&mut self, identifier: &str) {

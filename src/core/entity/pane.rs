@@ -1,4 +1,4 @@
-//! A hosted agent's terminal as the rest of linear-tui sees it: a grid of
+//! A hosted agent's terminal as the rest of lineup sees it: a grid of
 //! cells to draw, the keys a person presses in it, and what the pane's
 //! engine and its owner say to each other. Drawing is `interface`'s job and
 //! talking to the host is `infra`'s; these are only the values between them.
@@ -131,7 +131,7 @@ pub struct PaneKey {
     pub text: Option<String>,
 }
 
-/// The key that gives the keyboard back to linear-tui.
+/// The key that gives the keyboard back to lineup.
 pub const DEFAULT_LEAVE_KEY: &str = "ctrl+\\";
 
 /// The named keys a leave key may be, as config.toml spells them, with how
@@ -186,7 +186,7 @@ impl PaneKey {
         }
         if ctrl && code == PaneKeyCode::Char('c') {
             return Err(format!(
-                "`{text}` quits linear-tui, so it would quit on the press meant to go back to the agent"
+                "`{text}` quits lineup, so it would quit on the press meant to go back to the agent"
             ));
         }
         // Many terminals send Backspace as 0x08, which is `Ctrl+H`: the leave
@@ -341,7 +341,7 @@ impl PaneKey {
         }
     }
 
-    /// `Shift+PageUp` or `Shift+PageDown`: kept by linear-tui for scrollback.
+    /// `Shift+PageUp` or `Shift+PageDown`: kept by lineup for scrollback.
     pub fn scrolls(&self) -> bool {
         self.shift
             && !self.ctrl
@@ -408,7 +408,7 @@ pub enum PaneEvent {
         rows: u16,
     },
     /// The agent's terminal took this size: the one this pane asked for, or
-    /// another attacher's (a second linear-tui on the same agent).
+    /// another attacher's (a second lineup on the same agent).
     Resized {
         cols: u16,
         rows: u16,
@@ -495,13 +495,13 @@ mod tests {
         }
     }
 
-    /// Ctrl+C quits linear-tui from the board, so as a leave key it would
+    /// Ctrl+C quits lineup from the board, so as a leave key it would
     /// quit on the press meant to go back to the agent.
     #[test]
     fn ctrl_c_cannot_leave_because_it_quits() {
         for text in ["ctrl+c", "Ctrl+C", "ctrl+alt+c", "ctrl+shift+c"] {
             let refusal = PaneKey::leave_key(text).unwrap_err();
-            assert!(refusal.contains("quits linear-tui"), "{text}: {refusal}");
+            assert!(refusal.contains("quits lineup"), "{text}: {refusal}");
         }
         assert!(PaneKey::leave_key("alt+c").is_ok());
     }
@@ -543,7 +543,7 @@ mod tests {
         }
     }
 
-    /// These reach linear-tui as themselves from a terminal without the Kitty
+    /// These reach lineup as themselves from a terminal without the Kitty
     /// protocol: 0x1C to 0x1F as Ctrl+4 to Ctrl+7 (and Ctrl+\, Ctrl+], read as
     /// them), 0x00 as Ctrl+Space, 0x0A as Ctrl+J, and ESC with a byte as Alt.
     #[test]

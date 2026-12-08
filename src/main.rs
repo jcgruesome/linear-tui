@@ -56,7 +56,7 @@ enum Mode {
     /// In this terminal.
     Terminal,
     /// With no terminal, for agents alone: they read and drive it through
-    /// the control channel (`linear-tui tui …`).
+    /// the control channel (`lineup tui …`).
     Headless { size: (u16, u16) },
 }
 
@@ -180,7 +180,7 @@ async fn run(args: Vec<String>) -> Result<()> {
     );
     let workspace = origin.workspace.clone();
     let mut runtime = Runtime::new(app, client, config_path.clone(), origin.clone(), recorder);
-    // The agents linear-tui hosts, for the terminal and for `--headless`,
+    // The agents lineup hosts, for the terminal and for `--headless`,
     // inside herdr and out.
     #[cfg(all(unix, feature = "agent-terminal"))]
     runtime.watch_hosts(snapshot::state_dir()?);
@@ -214,11 +214,11 @@ async fn run(args: Vec<String>) -> Result<()> {
         Mode::Headless { size } => {
             if endpoint.is_none() {
                 anyhow::bail!(
-                    "A headless linear-tui needs its control channel: set `[agent] control = true`."
+                    "A headless lineup needs its control channel: set `[agent] control = true`."
                 );
             }
             println!(
-                "linear-tui is running headless (pid {}) for {}; drive it with `{COMMAND} tui …` there.",
+                "lineup is running headless (pid {}) for {}; drive it with `{COMMAND} tui …` there.",
                 std::process::id(),
                 workspace.display()
             );
@@ -356,7 +356,7 @@ struct Switcher {
 
 impl Switcher {
     /// Start the session the user asked for, if they picked a workspace.
-    /// Returns whether linear-tui keeps running: false once they quit.
+    /// Returns whether lineup keeps running: false once they quit.
     async fn switch(&mut self, runtime: &mut Runtime) -> bool {
         let Some(target) = runtime.app.switch_to.take() else {
             return false;
@@ -417,7 +417,7 @@ impl Switcher {
     }
 }
 
-/// A mode linear-tui turns on in the terminal it runs in. `TerminalGuard`
+/// A mode lineup turns on in the terminal it runs in. `TerminalGuard`
 /// turns them on in this order, and off in the reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TerminalMode {
@@ -443,7 +443,7 @@ trait Modes {
     fn supports_enhanced_keys(&self) -> bool;
 }
 
-/// The terminal linear-tui runs in, through crossterm.
+/// The terminal lineup runs in, through crossterm.
 struct Crossterm;
 
 impl Modes for Crossterm {
@@ -903,7 +903,7 @@ mod tests {
     /// A config file path inside a fresh temporary directory, holding `text`.
     fn config_file(name: &str, text: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-main-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-main-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");

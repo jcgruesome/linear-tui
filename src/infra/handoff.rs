@@ -1,10 +1,10 @@
 //! Handing an issue off to a coding agent: running the command the user
 //! configured, which opens a terminal pane and starts the agent there.
 //!
-//! linear-tui knows nothing of terminals, checkouts, or agents. It writes
+//! lineup knows nothing of terminals, checkouts, or agents. It writes
 //! the agent's first message to a file only the user can read, and runs the
 //! command with `sh -c` in the workspace, the issue's details in
-//! `LINEAR_TUI_*` environment variables, never spliced into the command's
+//! `LINEUP_*` environment variables, never spliced into the command's
 //! text. The command is expected to return once the pane is open.
 
 #[cfg(unix)]
@@ -98,7 +98,7 @@ async fn launch_in(
 /// Refuse a profile folder the agent could not use, before anything is
 /// written: a missing one would start the agent with a fresh, empty
 /// profile, and so would a relative one, since the agent does not run where
-/// linear-tui does.
+/// lineup does.
 pub(crate) fn check_profile(agent: &AgentStart) -> Result<()> {
     let Some((_, profile)) = &agent.profile else {
         return Ok(());
@@ -128,7 +128,7 @@ pub(crate) fn check_profile(agent: &AgentStart) -> Result<()> {
     Ok(())
 }
 
-/// Run the show command for `show`: it brings an agent beside linear-tui,
+/// Run the show command for `show`: it brings an agent beside lineup,
 /// or sends it back. Returns once it has exited.
 #[cfg(unix)]
 pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
@@ -264,7 +264,7 @@ mod tests {
     /// directory and the workspace.
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-handoff-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-handoff-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(&dir).unwrap()
@@ -310,7 +310,7 @@ mod tests {
         vars
     }
 
-    const WRITE_ENV: &str = "env > \"$LINEAR_TUI_WORKSPACE/env\"";
+    const WRITE_ENV: &str = "env > \"$LINEUP_WORKSPACE/env\"";
 
     #[tokio::test]
     async fn the_command_gets_the_issue_in_its_environment() {
@@ -318,12 +318,12 @@ mod tests {
         let launch = launch(WRITE_ENV);
         launch_in(&launch, &dir, &dir, LIMIT).await.unwrap();
         let env = environment(&dir);
-        assert_eq!(env["LINEAR_TUI_ISSUE"], "ENG-42");
-        assert_eq!(env["LINEAR_TUI_TITLE"], "Checkout fails");
-        assert_eq!(env["LINEAR_TUI_URL"], launch.url);
-        assert_eq!(env["LINEAR_TUI_BRANCH"], launch.branch);
-        assert_eq!(env["LINEAR_TUI_WORKSPACE"], dir.display().to_string());
-        let prompt = PathBuf::from(&env["LINEAR_TUI_PROMPT_FILE"]);
+        assert_eq!(env["LINEUP_ISSUE"], "ENG-42");
+        assert_eq!(env["LINEUP_TITLE"], "Checkout fails");
+        assert_eq!(env["LINEUP_URL"], launch.url);
+        assert_eq!(env["LINEUP_BRANCH"], launch.branch);
+        assert_eq!(env["LINEUP_WORKSPACE"], dir.display().to_string());
+        let prompt = PathBuf::from(&env["LINEUP_PROMPT_FILE"]);
         assert!(prompt.starts_with(dir.join("handoff")), "{prompt:?}");
         assert_eq!(fs::read_to_string(&prompt).unwrap(), launch.prompt);
         let mode = fs::metadata(&prompt).unwrap().permissions().mode();
@@ -348,7 +348,7 @@ mod tests {
             !entries.iter().any(|name| name.starts_with("pwned")),
             "{entries:?}"
         );
-        assert_eq!(environment(&dir)["LINEAR_TUI_TITLE"], title);
+        assert_eq!(environment(&dir)["LINEUP_TITLE"], title);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -468,9 +468,9 @@ mod tests {
             .unwrap();
         let env = environment(&dir);
         for name in [
-            "LINEAR_TUI_AGENT",
-            "LINEAR_TUI_AGENT_COMMAND",
-            "LINEAR_TUI_AGENT_PROFILE_VAR",
+            "LINEUP_AGENT",
+            "LINEUP_AGENT_COMMAND",
+            "LINEUP_AGENT_PROFILE_VAR",
         ] {
             let inherited = std::env::var(name).ok();
             assert_eq!(env.get(name), inherited.as_ref(), "{name}");
@@ -497,8 +497,8 @@ mod tests {
             .await
             .unwrap();
         let env = environment(&dir);
-        assert_eq!(env["LINEAR_TUI_AGENT"], "goose");
-        assert_eq!(env["LINEAR_TUI_AGENT_COMMAND"], "goose run -s -t");
+        assert_eq!(env["LINEUP_AGENT"], "goose");
+        assert_eq!(env["LINEUP_AGENT_COMMAND"], "goose run -s -t");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -512,7 +512,7 @@ mod tests {
             .unwrap();
         let env = environment(&dir);
         assert_eq!(env["CLAUDE_CONFIG_DIR"], folder.display().to_string());
-        assert_eq!(env["LINEAR_TUI_AGENT_PROFILE_VAR"], "CLAUDE_CONFIG_DIR");
+        assert_eq!(env["LINEUP_AGENT_PROFILE_VAR"], "CLAUDE_CONFIG_DIR");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&folder);
     }
@@ -523,7 +523,7 @@ mod tests {
         let missing = dir.join("nowhere");
         let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", missing.clone())));
         let launch = Launch {
-            starter: Starter::Command("touch \"$LINEAR_TUI_WORKSPACE/ran\"".into()),
+            starter: Starter::Command("touch \"$LINEUP_WORKSPACE/ran\"".into()),
             ..agent_launch(Some(agent))
         };
         let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
@@ -566,7 +566,7 @@ mod tests {
             Some(("CLAUDE_CONFIG_DIR", PathBuf::from(folder))),
         );
         let launch = Launch {
-            starter: Starter::Command("touch \"$LINEAR_TUI_WORKSPACE/ran\"".into()),
+            starter: Starter::Command("touch \"$LINEUP_WORKSPACE/ran\"".into()),
             ..agent_launch(Some(agent))
         };
         let error = launch_in(&launch, &dir, &dir, LIMIT).await.unwrap_err();
@@ -583,7 +583,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_relative_profile_folder_is_refused() {
-        // It exists under the workspace, which is not linear-tui's own
+        // It exists under the workspace, which is not lineup's own
         // working directory, so the agent would not find the same folder.
         let (dir, text) = refused_folder("profile-relative", "profile", true).await;
         assert!(text.contains("profile"), "{text}");

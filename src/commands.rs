@@ -3,7 +3,7 @@
 //! for the TUI.
 //!
 //! [`Infra`] is the [`Host`] the subcommands in `crate::interface::cli` run
-//! against. `linear-tui auth …` is handled here in full: signing in sets up
+//! against. `lineup auth …` is handled here in full: signing in sets up
 //! the infra itself, so there is nothing for a subcommand to ask of it.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
 }
 
-/// What the subcommands run against: the credentials `linear-tui auth` set
+/// What the subcommands run against: the credentials `lineup auth` set
 /// up, and the view snapshots on disk.
 struct Infra;
 
@@ -176,7 +176,7 @@ async fn hosted_links(organization: Option<String>) -> Result<Vec<AgentLink>> {
         use anyhow::Context as _;
         agent_host::list()
             .await
-            .context("reading the agents linear-tui hosts")?
+            .context("reading the agents lineup hosts")?
     };
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     let hosted: Vec<Hosted> = Vec::new();
@@ -197,7 +197,7 @@ impl Linear for SignedIn {
     }
 }
 
-/// `linear-tui auth …`: signing in, and seeing which credentials are used.
+/// `lineup auth …`: signing in, and seeing which credentials are used.
 async fn auth(args: &[String]) -> Result<()> {
     let token_store = TokenStore::new()?;
 
@@ -403,7 +403,7 @@ async fn auth_status(token_store: &TokenStore) -> Result<()> {
 
 /// The key the directory `typed` (from `cwd`) has its settings filed
 /// under in `config`: resolved with the repository it belongs to, as the
-/// Settings screen resolves the folder linear-tui runs in
+/// Settings screen resolves the folder lineup runs in
 /// (`usecase::settings::directory_entry`).
 fn filed_directory(config: &Config, typed: &str, cwd: &Path) -> Result<String> {
     let folder = config::directory_named(typed, cwd)?;
@@ -426,7 +426,7 @@ mod tests {
     /// never the real config directory.
     fn config_file(name: &str, text: &str) -> (PathBuf, PathBuf) {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-commands-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -490,7 +490,7 @@ mod tests {
     /// A fresh git repository with the folder `web/src` in it, resolved.
     fn repository(name: &str) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-commands-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("web").join("src")).unwrap();
         git(&root, &["init", "-q"]);
@@ -508,7 +508,7 @@ mod tests {
         .unwrap()
     }
 
-    /// From a subfolder of a repository, `linear-tui config` files a
+    /// From a subfolder of a repository, `lineup config` files a
     /// directory's settings under the entry the Settings screen does: the
     /// repository root's, when the root has one.
     #[test]

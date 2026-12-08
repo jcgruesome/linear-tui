@@ -29,7 +29,7 @@ pub fn poll_interval(app: &App) -> Duration {
     }
 }
 
-/// How long after linear-tui asked its terminal for its colours, and the
+/// How long after lineup asked its terminal for its colours, and the
 /// wait ended without both, an answer that comes late is dropped from the
 /// keys: long enough for a slow ssh link, or a multiplexer that answers
 /// DA1 itself and passes the colour queries on.
@@ -43,7 +43,7 @@ pub const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(5);
 /// (`rgb:ffff/ffff/ffff` is 18).
 const LATE_ANSWER_MAX: usize = 48;
 
-/// Drops a late answer to linear-tui's colour query from the keys. crossterm
+/// Drops a late answer to lineup's colour query from the keys. crossterm
 /// reads `ESC ] 1 1 ; rgb:… BEL` as Alt+], then `1`, `1`, `;`, `r`, `g`,
 /// `b`… as key presses, and several of those letters are bindings.
 ///

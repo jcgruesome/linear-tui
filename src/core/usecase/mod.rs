@@ -12,10 +12,10 @@
 //! | [`favorite`] | a favorite | list, where one leads |
 //! | [`user`] | the signed-in user | know who that is |
 //! | [`notes`] | notes for an agent | write, compose, send, discard |
-//! | [`agent`] | a coding agent beside linear-tui | which one works on an issue, jump to it, hand an issue off to a new one, start, stop and list the ones linear-tui hosts |
-//! | [`instance`] | a running linear-tui and the view it records | which to reopen, which an agent reads |
+//! | [`agent`] | a coding agent beside lineup | which one works on an issue, jump to it, hand an issue off to a new one, start, stop and list the ones lineup hosts |
+//! | [`instance`] | a running lineup and the view it records | which to reopen, which an agent reads |
 //! | [`workspace`] | a signed-in Linear workspace | offer, switch, come back to |
-//! | [`settings`] | linear-tui's own settings | list, change |
+//! | [`settings`] | lineup's own settings | list, change |
 //!
 //! A use case takes the [`Store`](crate::core::store::Store) and explicit
 //! arguments — which issue, which value — applies the optimistic change, and
@@ -46,7 +46,7 @@ pub mod user;
 pub mod view;
 pub mod workspace;
 
-/// What a use case asks of the world outside linear-tui, by the aggregate it
+/// What a use case asks of the world outside lineup, by the aggregate it
 /// is about. The use cases' output port: `dispatch` carries each out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -211,36 +211,36 @@ pub enum Refusal {
         "Reaching an agent needs one started with `{COMMAND} agent start`, herdr, `show` under `[agent]` in config.toml, or terminal = \"cmux\""
     )]
     NoShowCommand,
-    /// A dock in cmux, but linear-tui's own terminal is not one of cmux's.
-    #[error("linear-tui is not running in a cmux terminal")]
+    /// A dock in cmux, but lineup's own terminal is not one of cmux's.
+    #[error("lineup is not running in a cmux terminal")]
     NotInCmux,
     /// The agent to dock is in no cmux terminal any more.
     #[error("The agent's terminal is gone: {0}")]
     AgentGone(String),
     /// With `terminal = "cmux"`, the issue's agent came from the `agents`
-    /// command, which linear-tui does not dock, and no `show` command is set.
+    /// command, which lineup does not dock, and no `show` command is set.
     #[error(
-        "The agent on {0} was listed by your `agents` command, which linear-tui does not dock in cmux: set `show` under `[agent]` to reach it"
+        "The agent on {0} was listed by your `agents` command, which lineup does not dock in cmux: set `show` under `[agent]` to reach it"
     )]
     NotACmuxAgent(String),
-    /// cmux gave linear-tui's window no ref, so no move can name it.
-    #[error("cmux did not say which window linear-tui is in, so nothing is moved")]
+    /// cmux gave lineup's window no ref, so no move can name it.
+    #[error("cmux did not say which window lineup is in, so nothing is moved")]
     NoWindowRef,
-    /// The agent's terminal is in another cmux window than linear-tui's.
+    /// The agent's terminal is in another cmux window than lineup's.
     #[error(
-        "The agent's terminal {0} is in another cmux window: move it to linear-tui's window to dock it"
+        "The agent's terminal {0} is in another cmux window: move it to lineup's window to dock it"
     )]
     OtherWindow(String),
-    /// The terminal to dock is linear-tui's own.
-    #[error("`{0}` is linear-tui's own terminal: it is not docked")]
+    /// The terminal to dock is lineup's own.
+    #[error("`{0}` is lineup's own terminal: it is not docked")]
     OwnTerminal(String),
     /// What names the agent's terminal is not a cmux surface.
     #[error("`{0}` is not a cmux surface")]
     NotASurface(String),
-    /// A hosted agent was started by another version of linear-tui, which
+    /// A hosted agent was started by another version of lineup, which
     /// this one cannot show.
     #[error(
-        "{0}'s agent runs on, but was started by another version of linear-tui: stop it and start it again to show it here"
+        "{0}'s agent runs on, but was started by another version of lineup: stop it and start it again to show it here"
     )]
     NotShowable(String),
     /// This build has no embedded terminal to show a hosted agent in.
@@ -257,7 +257,7 @@ pub enum Refusal {
     /// A person is typing in an agent's pane, so the control channel acts on
     /// nothing on screen.
     #[error(
-        "A person is using an agent's terminal in linear-tui: the control channel changes nothing on screen until they give the board the keys"
+        "A person is using an agent's terminal in lineup: the control channel changes nothing on screen until they give the board the keys"
     )]
     PersonAtThePane,
     /// No hand-off command is configured.
@@ -273,10 +273,10 @@ pub enum Refusal {
     ProfileNeedsHarness,
     /// The coding agent chosen has no variable that names a profile folder.
     #[error(
-        "{0} has no profile folder that linear-tui knows of: unset harness_profile, or start it from a wrapper script"
+        "{0} has no profile folder that lineup knows of: unset harness_profile, or start it from a wrapper script"
     )]
     NoProfileFor(String),
-    /// A hand-off in linear-tui's own terminal, with no coding agent set.
+    /// A hand-off in lineup's own terminal, with no coding agent set.
     #[error(
         "No coding agent is set: choose one under Agents in Settings (g s), or `{COMMAND} config set agent.harness <agent>`"
     )]
@@ -294,7 +294,7 @@ pub enum Refusal {
     /// The first message of an embedded hand-off is too long to pass to the
     /// agent as an argument.
     #[error(
-        "The notes for {0} are too long for linear-tui's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
+        "The notes for {0} are too long for lineup's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
     )]
     PromptTooLong(String),
     /// The worktree is to be made by a command, and none is set.
@@ -319,7 +319,7 @@ pub enum Refusal {
     )]
     UntrustedRepository(String),
     /// The agent's program is a relative path, which would be found from
-    /// linear-tui's folder but run from the worktree.
+    /// lineup's folder but run from the worktree.
     #[error(
         "{0} is a relative path, but the agent starts in its worktree: give agent.harness_command a full path, or a program name on PATH"
     )]
@@ -327,7 +327,7 @@ pub enum Refusal {
     /// The agent's program cannot be found.
     #[error("{0} is not on PATH")]
     NotOnPath(String),
-    /// The cmux program (`agent.cmux`) names no program linear-tui can run.
+    /// The cmux program (`agent.cmux`) names no program lineup can run.
     #[error("{}", cmux_not_found(.0))]
     CmuxNotFound(String),
     /// A worktree of the issue is already in the repository.
@@ -350,7 +350,7 @@ pub enum Refusal {
     /// An agent already works on the issue to hand off.
     #[error("An agent is already working on {0}: `g w` goes to it")]
     AgentAlreadyOn(String),
-    /// linear-tui does not hold the issue to hand off, or no longer holds the
+    /// lineup does not hold the issue to hand off, or no longer holds the
     /// one handed off.
     #[error("That issue is not loaded")]
     IssueNotLoaded,
@@ -387,7 +387,7 @@ pub enum Refusal {
     /// Switching workspace needs another one signed in.
     #[error("Only one workspace is signed in \u{2014} `{COMMAND} auth login` adds another")]
     OnlyOneWorkspace,
-    /// A setting key that linear-tui has no setting for.
+    /// A setting key that lineup has no setting for.
     #[error("No such setting: {0} (see `{COMMAND} config list`)")]
     NoSuchSetting(String),
     /// A credential, which `auth` changes, not the settings.
@@ -402,7 +402,7 @@ pub enum Refusal {
 /// was looked for on `PATH`, a path was looked at as written.
 fn cmux_not_found(program: &str) -> String {
     if program.contains('/') {
-        format!("{program} is not a program linear-tui can run: check agent.cmux")
+        format!("{program} is not a program lineup can run: check agent.cmux")
     } else {
         format!(
             "{program} is not on PATH: set agent.cmux to its full path, such as /Applications/cmux.app/Contents/Resources/bin/cmux"

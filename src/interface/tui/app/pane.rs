@@ -26,7 +26,7 @@ use crate::interface::tui::pane_key::pane_key;
 )]
 pub const EXIT_GUARD: Duration = Duration::from_millis(750);
 
-/// Whose hands are on linear-tui: the person at the keyboard's, or the
+/// Whose hands are on lineup: the person at the keyboard's, or the
 /// control channel's, for the length of one of its commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Hands {
@@ -82,7 +82,7 @@ pub struct PaneView {
     pub keys: Side,
     /// The agent's size as last known: the size last asked of the host, or
     /// the one it reported since, which another attacher (a second
-    /// linear-tui on the same agent) may have given it.
+    /// lineup on the same agent) may have given it.
     pub size: (u16, u16),
     /// The inner size the pane was last fitted to: drawn at that size, with
     /// the agent asked for it when it had another. `None` until the first
@@ -288,7 +288,7 @@ impl App {
     /// nothing, so the agent keeps its size.
     ///
     /// A size another attacher gives the agent is not fought here: two
-    /// linear-tui on one agent would take turns resizing it for ever. The
+    /// lineup on one agent would take turns resizing it for ever. The
     /// pane takes the size back when the person acts on it: a key or a
     /// paste sent to it, or the pane taking the keys.
     pub fn fit_pane(&mut self) -> bool {

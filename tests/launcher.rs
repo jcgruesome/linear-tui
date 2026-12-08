@@ -1,4 +1,4 @@
-//! The launcher, `linear-tui agent launch <launch file> -- <agent words>`,
+//! The launcher, `lineup agent launch <launch file> -- <agent words>`,
 //! end to end: the real binary makes a worktree in a scratch clone, runs
 //! `setup`, and becomes a stub agent.
 //!
@@ -17,7 +17,7 @@ use std::sync::RwLock;
 
 use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_linear-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_lineup");
 const AGENTS: [&str; 2] = ["claude", "mytool"];
 /// Programs a launch could run that must never be the real ones.
 const NEVER_REAL: [&str; 3] = ["claude", "mytool", "nosuch"];
@@ -196,7 +196,7 @@ impl Lab {
             .env("PATH", &self.path)
             .env("HOME", self.dir.join("home"))
             .env("XDG_CONFIG_HOME", self.dir.join("home").join(".config"))
-            .env("LINEAR_TUI_STATE_DIR", self.dir.join("state"))
+            .env("LINEUP_STATE_DIR", self.dir.join("state"))
             .env("TMPDIR", self.dir.join("tmp"))
             .env("OUT", self.dir.join("out"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -275,12 +275,12 @@ impl Lab {
             "prompt": PROMPT,
         });
         fs::write(&file, json.to_string()).unwrap();
-        // Readable by its owner alone, as linear-tui writes it.
+        // Readable by its owner alone, as lineup writes it.
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         file
     }
 
-    /// `linear-tui agent launch <file> -- <words>`, with nothing inherited.
+    /// `lineup agent launch <file> -- <words>`, with nothing inherited.
     fn launch(&self, file: &Path, words: &[&str]) -> Ran {
         let mut command = self.command(BIN);
         command
@@ -296,7 +296,7 @@ impl Lab {
         }
     }
 
-    /// `linear-tui agent launch --keep-open <file> -- <words>`, with
+    /// `lineup agent launch --keep-open <file> -- <words>`, with
     /// `$SHELL` the stub when `shell` (else unset), `input` on stdin, in
     /// `cwd`.
     fn launch_keep_open(
@@ -488,7 +488,7 @@ fn the_profile_reaches_the_agent() {
     let line = format!("CLAUDE_CONFIG_DIR={}", folder.display());
     assert!(env.lines().any(|l| l == line), "env was: {env}");
     assert!(
-        !env.contains("LINEAR_TUI_SLUG="),
+        !env.contains("LINEUP_SLUG="),
         "the agent was told the setup variables: {env}"
     );
     assert_eq!(lab.read("setup-profile"), "unset", "setup saw the profile");
@@ -512,7 +512,7 @@ fn the_launch_file_is_deleted_once_read() {
 fn setup_runs_in_the_worktree_before_the_agent() {
     let lab = Lab::new("setup");
     let (path, plan) = lab.git_plan(&lab.repo());
-    let setup = "pwd -P > \"$OUT/setup-pwd\"; printf '%s' \"$LINEAR_TUI_SLUG $LINEAR_TUI_ISSUE $LINEAR_TUI_BRANCH $LINEAR_TUI_TITLE\" > \"$OUT/setup-vars\"; echo setup >> \"$OUT/order\"";
+    let setup = "pwd -P > \"$OUT/setup-pwd\"; printf '%s' \"$LINEUP_SLUG $LINEUP_ISSUE $LINEUP_BRANCH $LINEUP_TITLE\" > \"$OUT/setup-vars\"; echo setup >> \"$OUT/order\"";
     let file = lab.launch_file(&lab.repo(), plan, Some(setup), None);
     let ran = lab.launch(&file, &["claude"]);
     ran.assert_ok();
@@ -543,7 +543,7 @@ fn a_failed_setup_names_the_step_and_leaves_the_worktree() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: running setup failed:"),
+        stderr.contains("lineup: running setup failed:"),
         "{stderr}"
     );
     assert!(stderr.contains("exit status 3"), "{stderr}");
@@ -568,7 +568,7 @@ fn a_failed_fetch_names_the_worktree_step() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: making the worktree failed:"),
+        stderr.contains("lineup: making the worktree failed:"),
         "{stderr}"
     );
     assert!(stderr.contains("git fetch origin"), "{stderr}");
@@ -580,7 +580,7 @@ fn a_failed_fetch_names_the_worktree_step() {
 #[test]
 fn a_worktree_command_that_adds_one_worktree_is_used() {
     let lab = Lab::new("command-one");
-    let command = "git worktree add -q -b \"$LINEAR_TUI_BRANCH\" \"../w/$LINEAR_TUI_SLUG\"";
+    let command = "git worktree add -q -b \"$LINEUP_BRANCH\" \"../w/$LINEUP_SLUG\"";
     let file = lab.launch_file(
         &lab.repo(),
         json!({"kind": "command", "command": command}),
@@ -663,7 +663,7 @@ fn an_agent_that_is_not_there_fails_at_the_agent_step() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: starting the agent failed:") && stderr.contains("nosuch"),
+        stderr.contains("lineup: starting the agent failed:") && stderr.contains("nosuch"),
         "{stderr}"
     );
     assert!(!stderr.contains("was left in place"), "{stderr}");
@@ -680,7 +680,7 @@ fn a_launch_file_of_another_version_is_refused() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: reading the launch file failed:")
+        stderr.contains("lineup: reading the launch file failed:")
             && stderr.contains("version 2"),
         "{stderr}"
     );
@@ -688,8 +688,8 @@ fn a_launch_file_of_another_version_is_refused() {
     assert!(!lab.agent_ran());
 }
 
-/// A path that is not a launch file linear-tui wrote (here a note outside
-/// the state directory, as `linear-tui agent launch ~/notes.txt -- true`
+/// A path that is not a launch file lineup wrote (here a note outside
+/// the state directory, as `lineup agent launch ~/notes.txt -- true`
 /// would name) is refused without being read or deleted, and nothing runs.
 #[test]
 fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
@@ -700,7 +700,7 @@ fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: reading the launch file failed:")
+        stderr.contains("lineup: reading the launch file failed:")
             && stderr.contains("is not named as a launch file"),
         "{stderr}"
     );
@@ -769,7 +769,7 @@ fn a_missing_launch_file_is_refused() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("linear-tui: reading the launch file failed:")
+        stderr.contains("lineup: reading the launch file failed:")
             && stderr.contains("nothing.json"),
         "{stderr}"
     );

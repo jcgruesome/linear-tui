@@ -148,7 +148,7 @@ pub fn title(pane: &PaneView) -> String {
 
 /// Where the terminal cursor goes: the agent's cursor, moved by the same
 /// offset `paint` applies, while the pane is open and has the keys.
-/// `has_keys` is `App::pane_has_keys`: not while an overlay of linear-tui
+/// `has_keys` is `App::pane_has_keys`: not while an overlay of lineup
 /// (the help, a popup, a field being typed in) is over the pane.
 pub fn cursor_at(pane: &PaneView, has_keys: bool, inner: Rect) -> Option<Position> {
     if pane.phase != PanePhase::Open || !has_keys {
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(shown(board, inner), None);
     }
 
-    /// An overlay of linear-tui over a pane that holds the keys has the keys
+    /// An overlay of lineup over a pane that holds the keys has the keys
     /// itself, so the agent's cursor does not blink inside or beside it.
     #[test]
     fn the_agents_cursor_is_not_shown_under_an_overlay() {

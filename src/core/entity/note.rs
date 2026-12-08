@@ -1,5 +1,5 @@
 //! Notes the user writes for a coding agent while reading. Not Linear data:
-//! they live in linear-tui until sent.
+//! they live in lineup until sent.
 
 /// The issue a note is about.
 #[derive(Debug, Clone, PartialEq)]

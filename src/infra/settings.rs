@@ -1,7 +1,7 @@
-//! linear-tui's own settings in `config.toml`, read and changed one key at
+//! lineup's own settings in `config.toml`, read and changed one key at
 //! a time, every other byte of the file kept.
 //!
-//! Credentials (`auth`) are neither read nor written here: `linear-tui auth`
+//! Credentials (`auth`) are neither read nor written here: `lineup auth`
 //! writes them through `config::edit_file`.
 
 use std::path::Path;
@@ -16,7 +16,7 @@ use crate::core::usecase::settings::Change;
 /// The settings in the file at `path`; an absent file is no settings.
 /// `revision` is a hash of the file's bytes (0 for an absent file).
 ///
-/// Only keys linear-tui has a setting for are kept. A value whose TOML type
+/// Only keys lineup has a setting for are kept. A value whose TOML type
 /// does not fit its setting is an error naming the key.
 pub fn read(path: &Path) -> Result<Settings> {
     let Some(text) = config::read_file(path)? else {
@@ -36,7 +36,7 @@ pub fn read(path: &Path) -> Result<Settings> {
 /// under way, from this process or another, is waited for a short while
 /// (`config::while_writing`).
 ///
-/// Refused too, with the file untouched, for a key linear-tui has no
+/// Refused too, with the file untouched, for a key lineup has no
 /// setting for (credentials among them), a value of the wrong kind, or a
 /// file that would no longer parse. A change that leaves the text as it was
 /// (unsetting a key the file does not hold) writes nothing, so an absent
@@ -158,7 +158,7 @@ mod tests {
     /// does not exist yet.
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-settings-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-settings-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join("config.toml")
     }
@@ -303,7 +303,7 @@ mod tests {
     }
 
     /// Writes from two tasks of one process take turns: a write waits while
-    /// another (here, `linear-tui auth`'s kind) holds config.toml, so the
+    /// another (here, `lineup auth`'s kind) holds config.toml, so the
     /// two never interleave their read, check, and write.
     #[test]
     fn a_write_waits_for_another_under_way() {

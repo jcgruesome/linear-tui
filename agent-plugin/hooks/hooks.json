@@ -1,5 +1,5 @@
 {
-  "description": "Tell the agent about linear-tui when the repository has a linear-tui view",
+  "description": "Tell the agent about lineup when the repository has a lineup view",
   "hooks": {
     "SessionStart": [
       {

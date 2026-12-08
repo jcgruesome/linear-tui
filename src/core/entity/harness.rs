@@ -4,7 +4,7 @@
 //! what goes between the command and the prompt. None of them skips a trust
 //! or permission prompt, and none may.
 
-/// One coding agent linear-tui knows how to start.
+/// One coding agent lineup knows how to start.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Harness {
     /// The value of the `harness` setting, such as `gemini`.

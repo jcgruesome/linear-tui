@@ -1,8 +1,8 @@
-//! linear-tui's own hand-off to a coding agent: looking at the repository
+//! lineup's own hand-off to a coding agent: looking at the repository
 //! before anything changes ([`inspect`]), the private file a hand-off
 //! hands its launcher ([`file`]), the launcher itself, which makes the
 //! worktree, runs `setup` and becomes the agent ([`launcher`]), and
-//! starting that launcher in a host of linear-tui's own ([`start`]).
+//! starting that launcher in a host of lineup's own ([`start`]).
 //!
 //! Every git call here is run as a program with its arguments, never
 //! through a shell. Looking at a repository never fetches; the launcher
@@ -33,13 +33,13 @@ pub async fn start(launch: &Launch) -> Result<()> {
 /// written; a host that does not start takes its launch file with it.
 async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
     let Starter::Embedded(embedded) = &launch.starter else {
-        bail!("a hand-off command is not run in linear-tui's own terminal");
+        bail!("a hand-off command is not run in lineup's own terminal");
     };
     if !PANES {
         return Err(anyhow!(NO_TERMINAL));
     }
     let path = write_file(launch, embedded, state_dir)?;
-    let started = match std::env::current_exe().context("could not find linear-tui's own program") {
+    let started = match std::env::current_exe().context("could not find lineup's own program") {
         Ok(exe) => agent_host::start(&host_start(launch, &exe, &path)).await,
         Err(error) => Err(error),
     };
@@ -61,7 +61,7 @@ pub(crate) fn write_file(
     let agent = launch
         .agent
         .as_ref()
-        .expect("a launch of linear-tui's own launcher always names its agent");
+        .expect("a launch of lineup's own launcher always names its agent");
     crate::infra::handoff::check_profile(agent)?;
     let dir = file::handoff_dir(state_dir)?;
     let written = LaunchFile {
@@ -83,7 +83,7 @@ pub(crate) fn write_file(
     Ok(path)
 }
 
-/// The host an embedded launch starts: linear-tui's own program `exe`
+/// The host an embedded launch starts: lineup's own program `exe`
 /// running `agent launch <file> -- <agent words>` in the repository, under
 /// the organisation the launch names.
 pub fn host_start(launch: &Launch, exe: &Path, file: &Path) -> HostStart {
@@ -148,7 +148,7 @@ mod tests {
     /// An empty state directory of the test's own.
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-launch-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-launch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -163,13 +163,13 @@ mod tests {
         );
     }
 
-    /// The host runs linear-tui's own launcher in the repository, the
+    /// The host runs lineup's own launcher in the repository, the
     /// agent's words after `--`, under the launch's organisation.
     #[test]
-    fn the_host_runs_linear_tuis_own_launcher() {
+    fn the_host_runs_lineups_own_launcher() {
         let start = host_start(
             &embedded(None),
-            Path::new("/x/linear-tui"),
+            Path::new("/x/lineup"),
             Path::new("/s/handoff/ENG-42-1.json"),
         );
         assert_eq!(
@@ -178,7 +178,7 @@ mod tests {
                 identifier: "ENG-42".into(),
                 cwd: PathBuf::from("/r/acme-app"),
                 command: [
-                    "/x/linear-tui",
+                    "/x/lineup",
                     "agent",
                     "launch",
                     "/s/handoff/ENG-42-1.json",

@@ -137,7 +137,7 @@ pub enum Screen {
     CycleDetail,
     /// The index of saved views.
     ViewList,
-    /// linear-tui's own settings (`g s`). It is never recorded: a snapshot
+    /// lineup's own settings (`g s`). It is never recorded: a snapshot
     /// taken on it records the screen it was opened from.
     Settings,
 }
@@ -202,7 +202,7 @@ pub struct App {
     /// Requests and effects waiting for the main loop.
     pub outbox: Outbox,
     pub should_quit: bool,
-    /// Whether linear-tui runs inside herdr, which enables the actions that
+    /// Whether lineup runs inside herdr, which enables the actions that
     /// hand work to its plugin.
     pub herdr: bool,
     /// Whether there is a terminal to lend `$EDITOR`. A headless instance
@@ -212,12 +212,12 @@ pub struct App {
     /// organisation, then `cmux_agents`, then `watched`. Composed by
     /// `compose_agents`.
     pub agents: Vec<crate::core::entity::AgentLink>,
-    /// The agents in cmux terminals, as linear-tui last listed them, while
+    /// The agents in cmux terminals, as lineup last listed them, while
     /// the terminal is cmux.
     cmux_agents: Vec<crate::core::entity::AgentLink>,
     /// What herdr or the `agents` command last said.
     watched: Vec<crate::core::entity::AgentLink>,
-    /// The cmux agent this linear-tui docked beside itself last, in this
+    /// The cmux agent this lineup docked beside itself last, in this
     /// run: the only one a dock ever sends back. Never kept on disk, so
     /// after a restart nothing is sent back until something is docked.
     pub cmux_docked: Option<crate::core::entity::Docked>,
@@ -232,7 +232,7 @@ pub struct App {
     /// Key presses are swallowed until then: those typed for an agent that
     /// has just ended must not run as the board's bindings.
     pub pane_guard: Option<std::time::Instant>,
-    /// Whose hands are on linear-tui: the control channel's only while the
+    /// Whose hands are on lineup: the control channel's only while the
     /// runtime carries out one of its commands.
     pub hands: Hands,
     /// Whether the control channel was refused during the command it is
@@ -247,12 +247,12 @@ pub struct App {
     pub notes: Notes,
     /// Notes pasted into an agent's pane that it has not yet said it took.
     pub notes_pasting: Option<NotesPasting>,
-    /// Everything a hand-off judges, for the directory linear-tui runs in;
+    /// Everything a hand-off judges, for the directory lineup runs in;
     /// `None` until the main loop says where that is.
     pub handoff_settings: Option<crate::core::entity::HandoffSettings>,
     /// The command that lists the agents at work, outside herdr.
     pub agents_command: Option<String>,
-    /// The command that brings an agent beside linear-tui or sends it back,
+    /// The command that brings an agent beside lineup or sends it back,
     /// outside herdr.
     pub show: Option<String>,
     /// The issue whose hand-off is under way (its repository is being looked
@@ -267,10 +267,10 @@ pub struct App {
     /// opens a new one there, since nothing loaded here belongs to it.
     pub switch_to: Option<OrganizationId>,
 
-    /// The directory linear-tui runs in, which config.toml can give its own
+    /// The directory lineup runs in, which config.toml can give its own
     /// team and commands. `None` until the main loop says where that is.
     pub directory: Option<Directory>,
-    /// linear-tui's settings, as config.toml held them when last read or
+    /// lineup's settings, as config.toml held them when last read or
     /// written.
     pub settings: Settings,
     /// Whether a settings request (a read or a write) is under way. At
@@ -291,7 +291,7 @@ pub struct App {
     // Taken from the config by `apply_config`.
     pub theme: Theme,
     pub items_per_page: u32,
-    /// The key that moves the keyboard between an agent's pane and linear-tui.
+    /// The key that moves the keyboard between an agent's pane and lineup.
     pub leave_key: PaneKey,
     default_team: Option<String>,
     /// What the config said when last applied, so a saved setting changes
@@ -315,7 +315,7 @@ struct Applied {
 }
 
 impl Applied {
-    /// What `config` says for linear-tui running in `directory`. The
+    /// What `config` says for lineup running in `directory`. The
     /// directory's own team and commands win over the general ones; with no
     /// directory known there are no commands.
     fn read(config: &Config, directory: Option<&Directory>) -> Self {
@@ -345,7 +345,7 @@ impl Applied {
     }
 }
 
-/// Where linear-tui runs: the repository and the directory it was started
+/// Where lineup runs: the repository and the directory it was started
 /// in, the more specific of which config.toml's `[workspaces]` entry is
 /// looked up by.
 #[derive(Debug, Clone, PartialEq)]
@@ -420,7 +420,7 @@ impl App {
     /// hand-off, agents, and show commands for the directory (see
     /// [`Applied::read`]), and where the settings screen files this
     /// directory's settings. The one place config reaches the app: `new` calls
-    /// it, the main loop again once it has said where linear-tui runs, and
+    /// it, the main loop again once it has said where lineup runs, and
     /// again once a setting is saved.
     ///
     /// The first time, everything is taken. After that, only what differs
@@ -472,7 +472,7 @@ impl App {
     }
 
     /// The words of the custom agent, when set, for the directory
-    /// linear-tui runs in.
+    /// lineup runs in.
     pub fn harness_command(&self) -> Option<&str> {
         self.handoff_settings
             .as_ref()

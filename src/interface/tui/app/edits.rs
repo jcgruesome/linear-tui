@@ -79,7 +79,7 @@ impl App {
     }
 
     /// `e`: rewrite the description of the issue under the cursor — in
-    /// `$EDITOR` when linear-tui has a terminal to lend it, otherwise in a
+    /// `$EDITOR` when lineup has a terminal to lend it, otherwise in a
     /// field of its own (a headless instance, driven by an agent).
     pub fn start_description(&mut self) {
         let Some(issue) = self.focused_issue() else {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep linear-tui's list of herdr agents current: $STATE/herdr/agents.json.
+# Keep lineup's list of herdr agents current: $STATE/herdr/agents.json.
 #
 # Run on every agent state change, on pane and worktree lifecycle events, and
 # at startup. Each agent is tied to the issue its checkout's branch names
@@ -9,7 +9,7 @@ set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 
-state="$(linear_tui_state)" || exit 0
+state="$(lineup_state)" || exit 0
 agents="$("$H" agent list 2>/dev/null)" || exit 0
 labels="$("$H" workspace list 2>/dev/null | jq -c '[.result.workspaces[]? | {key: .workspace_id, value: .label}] | from_entries' 2>/dev/null)"
 [ -n "$labels" ] || labels='{}'

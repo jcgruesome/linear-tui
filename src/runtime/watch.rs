@@ -1,4 +1,4 @@
-//! The watches on the agents outside linear-tui: the user's own `agents`
+//! The watches on the agents outside lineup: the user's own `agents`
 //! command's, and cmux's.
 
 use crate::core::entity::Origin;
@@ -22,7 +22,7 @@ pub(super) fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> 
 pub(super) type StartCmux = Box<dyn Fn(crate::core::entity::Cmux) -> CmuxWatch>;
 
 /// The watch on the agents in cmux, while the terminal of the directory
-/// linear-tui runs in is cmux; none otherwise.
+/// lineup runs in is cmux; none otherwise.
 pub(super) fn cmux_watch(
     app: &App,
     start: &StartCmux,

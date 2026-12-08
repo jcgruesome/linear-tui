@@ -251,7 +251,7 @@ fn a_key_goes_to_the_agent_and_to_no_binding() {
     );
 }
 
-/// Ctrl+C reaches the agent and does not quit linear-tui.
+/// Ctrl+C reaches the agent and does not quit lineup.
 #[test]
 fn ctrl_c_goes_to_the_agent_and_does_not_quit() {
     let mut app = app();
@@ -776,9 +776,9 @@ fn a_changed_pane_size_asks_for_a_resize_once() {
     assert_eq!(pane(&app).size, (86, 38));
 }
 
-/// Another attacher (a second linear-tui on the same agent) that gives
+/// Another attacher (a second lineup on the same agent) that gives
 /// the agent its size is learned, and not fought: no resize is asked
-/// for back, so two linear-tui never take turns resizing the agent.
+/// for back, so two lineup never take turns resizing the agent.
 #[test]
 fn a_size_another_attacher_gives_the_agent_is_learned_not_fought() {
     let mut app = app();

@@ -1,13 +1,13 @@
-//! The systems outside linear-tui that it calls on.
+//! The systems outside lineup that it calls on.
 //!
 //! - [`linear`]: Linear's GraphQL API, and signing in to it.
 //! - [`agent_host`]: the background host that runs an agent in a terminal of its own.
 //! - [`herdr`]: the herdr plugin, for the actions that exist only inside it.
-//! - [`disk`]: what linear-tui keeps in files: the view snapshots.
+//! - [`disk`]: what lineup keeps in files: the view snapshots.
 //! - [`settings`]: the settings in `config.toml`, read and written one key at a time.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
 //! - [`handoff`]: the user's hand-off command, which starts a coding agent.
-//! - [`launch`]: linear-tui's own hand-off: looking at the repository first.
+//! - [`launch`]: lineup's own hand-off: looking at the repository first.
 //! - [`cmux`]: cmux, for `terminal = "cmux"`: a workspace per agent.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
 //!

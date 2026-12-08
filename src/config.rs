@@ -101,12 +101,12 @@ const TEAM_KEYS: &[&str] = &["repositories"];
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamConfig {
     /// The repositories the team's issues are worked in, each a full path
-    /// or from `~/`. The first is used unless linear-tui runs in another.
+    /// or from `~/`. The first is used unless lineup runs in another.
     #[serde(default)]
     pub repositories: Vec<String>,
 }
 
-/// How linear-tui opens in one directory. An entry here wins over the view
+/// How lineup opens in one directory. An entry here wins over the view
 /// remembered for the directory.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
@@ -146,23 +146,23 @@ pub struct WorkspaceConfig {
     pub setup: Option<String>,
 }
 
-/// How coding agents may work with linear-tui.
+/// How coding agents may work with lineup.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AgentConfig {
     /// Whether a running instance takes commands from agents on its control
-    /// channel (`linear-tui tui …`). On unless turned off.
+    /// channel (`lineup tui …`). On unless turned off.
     #[serde(default = "default_true")]
     pub control: bool,
     /// The shell command that starts a coding agent on an issue
-    /// (`linear-tui issue handoff`). Unset, there is no hand-off.
+    /// (`lineup issue handoff`). Unset, there is no hand-off.
     #[serde(default)]
     pub handoff: Option<String>,
     /// The shell command that prints the agents at work, as JSON in the
     /// shape of the herdr plugin's `agents.json`. Outside herdr it is how
-    /// linear-tui knows which issues have an agent.
+    /// lineup knows which issues have an agent.
     #[serde(default)]
     pub agents: Option<String>,
-    /// The shell command that brings an agent beside linear-tui, or sends
+    /// The shell command that brings an agent beside lineup, or sends
     /// it back (`g w` outside herdr).
     #[serde(default)]
     pub show: Option<String>,
@@ -199,7 +199,7 @@ pub struct AgentConfig {
     #[serde(default)]
     pub setup: Option<String>,
     /// The key that moves the keyboard between an agent's terminal and
-    /// linear-tui, as the file spells it (`leave_key`), spelled as
+    /// lineup, as the file spells it (`leave_key`), spelled as
     /// `PaneKey::leave_key` reads it. A value that does not read as a key
     /// fails the load ([`Config::parse`]).
     #[serde(rename = "leave_key", default = "default_leave_key")]
@@ -688,7 +688,7 @@ impl Config {
     /// filed under: the spelling the file already has for the entry that
     /// applies ([`Config::workspace_key`]), else `workspace` from `~` when
     /// it is under the home directory, else `workspace` as an absolute path.
-    /// The Settings screen and `linear-tui config` both file a directory's
+    /// The Settings screen and `lineup config` both file a directory's
     /// settings here, given the folder and its repository alike, so they
     /// reach one entry from any subfolder and neither makes a second entry
     /// for one directory.
@@ -707,7 +707,7 @@ impl Config {
 
     /// Where a hand-off for `workspace` (or `cwd`) starts its agent: the
     /// directory's own `terminal`, else `[agent]`'s, else the rule: the
-    /// hand-off command when one is set for the directory, else linear-tui's
+    /// hand-off command when one is set for the directory, else lineup's
     /// own terminal. A blank value counts as none.
     pub fn terminal(&self, workspace: &Path, cwd: &Path) -> Terminal {
         let set_here = self
@@ -722,7 +722,7 @@ impl Config {
         }
     }
 
-    /// Everything a hand-off judges, for linear-tui run in `cwd` of the
+    /// Everything a hand-off judges, for lineup run in `cwd` of the
     /// repository `workspace`. `here` is `workspace`; it, each team's
     /// repositories, and each directory's path are expanded from `~/` and
     /// resolved as [`Config::workspace_key`] resolves them, a path that does
@@ -993,7 +993,7 @@ pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result
                 return Err(e).with_context(|| format!("Failed to lock {}", lock_path.display()));
             }
             Err(_) if std::time::Instant::now() >= deadline => anyhow::bail!(
-                "config.toml is being changed by another linear-tui ({} has been locked for \
+                "config.toml is being changed by another lineup ({} has been locked for \
                  over {}s): nothing was written, try again",
                 lock_path.display(),
                 LOCK_PATIENCE.as_secs()
@@ -1709,7 +1709,7 @@ mod tests {
         assert!(text.contains("upper-case letters and digits"), "{text}");
     }
 
-    /// A key under a team that linear-tui does not know warns, as any
+    /// A key under a team that lineup does not know warns, as any
     /// unknown key does.
     #[test]
     fn an_unknown_key_under_a_team_warns() {
@@ -1729,7 +1729,7 @@ mod tests {
     }
 
     /// Unset, where agents start is the hand-off command when one is set
-    /// (under `[agent]` or for the directory), else linear-tui's own terminal.
+    /// (under `[agent]` or for the directory), else lineup's own terminal.
     #[test]
     fn the_terminal_follows_the_rule_when_unset() {
         let (r, other) = (Path::new("/r"), Path::new("/other"));
@@ -1813,7 +1813,7 @@ mod tests {
     /// folders `names`, each made; the scratch folder resolved.
     fn scratch_folders(name: &str, names: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "linear-tui-handoff-settings-{}-{name}",
+            "lineup-handoff-settings-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -1861,12 +1861,12 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// When the hand-off chose the repository linear-tui runs in, the entry
+    /// When the hand-off chose the repository lineup runs in, the entry
     /// that applies to the folder it runs in is that repository's, as the
     /// Settings screen's "This directory" shows it: a subfolder's own entry
     /// wins over the repository root's.
     #[test]
-    fn here_the_entry_that_applies_to_the_folder_linear_tui_runs_in_is_used() {
+    fn here_the_entry_that_applies_to_the_folder_lineup_runs_in_is_used() {
         let root = scratch_folders("here-entry", &["app/web"]);
         let (app, web) = (root.join("app"), root.join("app/web"));
         let text = format!(
@@ -1906,7 +1906,7 @@ mod tests {
     }
 
     /// A team's repository written through a symbolic link is still the
-    /// repository linear-tui runs in.
+    /// repository lineup runs in.
     #[cfg(unix)]
     #[test]
     fn a_team_repository_through_a_symlink_is_still_here() {
@@ -1929,7 +1929,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A repository with a space in its path is still the one linear-tui
+    /// A repository with a space in its path is still the one lineup
     /// runs in.
     #[test]
     fn a_repository_with_a_space_in_its_path_is_here() {
@@ -2072,7 +2072,7 @@ mod tests {
     }
 
     /// Every key config.toml understands outside `auth` is a setting the
-    /// Settings screen and `linear-tui config` show, so a new key cannot be
+    /// Settings screen and `lineup config` show, so a new key cannot be
     /// left out of them unnoticed.
     #[test]
     fn every_known_key_outside_auth_is_a_setting() {
@@ -2200,7 +2200,7 @@ mod tests {
     /// and with it the table's header.
     #[test]
     fn unsetting_the_only_key_of_the_first_table_keeps_the_files_top_comment() {
-        let before = "# my linear-tui\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
+        let before = "# my lineup\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
         let after = edit(before, &key("auth.api_key"), None).unwrap();
         assert_eq!(after, before.replace("api_key = \"k\"\n", ""));
         assert_eq!(comment_lines(&after), comment_lines(before));
@@ -2286,7 +2286,7 @@ mod tests {
     /// is no team. Nothing is taken from the entry further up.
     #[test]
     fn the_nearest_entry_applies_whole_and_nothing_is_inherited() {
-        let root = std::env::temp_dir().join(format!("linear-tui-whole-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lineup-whole-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let app = root.join("app");
         let docs = app.join("docs");
@@ -2321,7 +2321,7 @@ mod tests {
             .unwrap()
             .home_dir()
             .to_path_buf();
-        let name = format!("linear-tui-no-such-dir-{}", std::process::id());
+        let name = format!("lineup-no-such-dir-{}", std::process::id());
         let absolute = home.join(&name);
         let tilde = format!("~/{name}");
         let cwd = std::env::temp_dir();
@@ -2370,7 +2370,7 @@ mod tests {
     fn an_edit_of_the_file_that_changes_nothing_writes_nothing() {
         use std::os::unix::fs::PermissionsExt;
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-config-no-op-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-config-no-op-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
         let logout: &[(&[&str], Option<toml_edit::Value>)] = &[
@@ -2388,11 +2388,11 @@ mod tests {
         assert_eq!(mode & 0o777, 0o644, "the file was rewritten");
     }
 
-    /// `linear-tui auth`'s writes take their turn with the settings' own.
+    /// `lineup auth`'s writes take their turn with the settings' own.
     #[test]
     fn an_edit_of_the_file_waits_for_another_under_way() {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-config-turns-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-config-turns-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
         let other = held_here(&path);
@@ -2435,7 +2435,7 @@ mod tests {
     /// A config file path in a fresh temporary directory, holding `text`.
     fn config_in(name: &str, text: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-config-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-config-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -2477,7 +2477,7 @@ mod tests {
             started.elapsed()
         );
         assert!(
-            error.to_string().contains("another linear-tui"),
+            error.to_string().contains("another lineup"),
             "{error:#}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -2491,7 +2491,7 @@ mod tests {
     fn through_a_symbolic_link_the_lock_is_beside_the_real_file() {
         let real = config_in("link-real", "[ui]\ntheme = \"ocean\"\n");
         let link_dir =
-            std::env::temp_dir().join(format!("linear-tui-config-link-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-config-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&link_dir);
         fs::create_dir_all(&link_dir).unwrap();
         let link = link_dir.join("config.toml");

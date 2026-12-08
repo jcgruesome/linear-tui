@@ -1,12 +1,12 @@
 {
-  "name": "linear-tui",
+  "name": "lineup",
   "interface": {
-    "displayName": "linear-tui"
+    "displayName": "lineup"
   },
   "plugins": [
     {
-      "name": "linear-tui",
-      "description": "Lets a coding agent see what you are looking at in linear-tui and act on Linear with your credentials",
+      "name": "lineup",
+      "description": "Lets a coding agent see what you are looking at in lineup and act on Linear with your credentials",
       "source": {
         "source": "local",
         "path": "./agent-plugin"

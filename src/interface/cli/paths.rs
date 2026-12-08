@@ -1,4 +1,4 @@
-//! `linear-tui paths`: where linear-tui keeps its files, for scripts such
+//! `lineup paths`: where lineup keeps its files, for scripts such
 //! as the herdr plugin that read them.
 
 use anyhow::Result;

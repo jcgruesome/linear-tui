@@ -69,8 +69,8 @@ pub(crate) fn agent_on(
 }
 
 /// The agents in cmux terminals now: [`agent_on`] for each terminal of the
-/// tree, in tree order, but for the terminal on `own_tty`, linear-tui's own
-/// (an agent sharing it, as one suspended in linear-tui's shell, is never
+/// tree, in tree order, but for the terminal on `own_tty`, lineup's own
+/// (an agent sharing it, as one suspended in lineup's shell, is never
 /// listed). cmux failing to answer is an error.
 #[cfg(unix)]
 pub fn list_with(
@@ -99,7 +99,7 @@ pub fn list_with(
     anyhow::bail!(super::NEEDS_UNIX)
 }
 
-/// linear-tui's own tty, to leave out of the listing.
+/// lineup's own tty, to leave out of the listing.
 #[cfg(unix)]
 fn own_tty(pid: u32, path: &OsStr) -> Result<String> {
     super::own_tty_with(pid, path)
@@ -131,8 +131,8 @@ pub struct CmuxAnswer {
 
 impl CmuxWatch {
     /// Start listing the agents of `cmux`, every [`EVERY`] and [`SETTLE`]
-    /// after being asked, on the `PATH` of linear-tui's own environment,
-    /// leaving out linear-tui's own terminal. It stops when this is
+    /// after being asked, on the `PATH` of lineup's own environment,
+    /// leaving out lineup's own terminal. It stops when this is
     /// dropped. A listing that fails counts as no agents and is logged;
     /// the answer says so once when it starts failing and once when it
     /// works again, never on every look.
@@ -247,10 +247,10 @@ mod tests {
         );
     }
 
-    /// The terminal on linear-tui's own tty is never listed, though an
+    /// The terminal on lineup's own tty is never listed, though an
     /// agent shares it.
     #[test]
-    fn linear_tuis_own_terminal_is_never_listed() {
+    fn lineups_own_terminal_is_never_listed() {
         let lab = Lab::new("agents-own");
         lab.terminals(&[
             Term::new("claude x", "feat/eng-1-x"),

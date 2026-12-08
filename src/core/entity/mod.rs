@@ -1,4 +1,4 @@
-//! What linear-tui is about: Linear's issues, teams, projects, cycles, saved
+//! What lineup is about: Linear's issues, teams, projects, cycles, saved
 //! views, and favorites, and the notes and agents it adds beside them.
 //!
 //! The innermost layer. It depends on nothing else in the crate, and on

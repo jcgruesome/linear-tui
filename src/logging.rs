@@ -5,7 +5,7 @@ use crate::name;
 
 /// Initialize file-based logging.
 ///
-/// Logs are written to `~/.config/linear-tui/debug.log`.
+/// Logs are written to `~/.config/lineup/debug.log`.
 /// The default level is `info`; override with `RUST_LOG` env var.
 ///
 /// Returns a `WorkerGuard` that **must** be held for the lifetime of the program

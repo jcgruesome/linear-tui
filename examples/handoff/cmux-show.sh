@@ -1,22 +1,22 @@
 #!/bin/sh
-# Bring an agent's terminal beside linear-tui in cmux, or send it back, for
-# linear-tui's `show` setting (`g w`).
+# Bring an agent's terminal beside lineup in cmux, or send it back, for
+# lineup's `show` setting (`g w`).
 #
 # The agent keeps running throughout: cmux moves its terminal, nothing is
-# restarted. Run from the terminal linear-tui is in, this script
+# restarted. Run from the terminal lineup is in, this script
 #   - docks: moves the agent's terminal into a split to the right of
-#     linear-tui, sending back any agent docked there before;
-#   - undocks: when the agent is already beside linear-tui, moves it to a
+#     lineup, sending back any agent docked there before;
+#   - undocks: when the agent is already beside lineup, moves it to a
 #     workspace of its own, named after the issue.
 #
-# Reads (set by linear-tui):
-#   LINEAR_TUI_ISSUE   issue identifier, e.g. ENG-42
-#   LINEAR_TUI_PANE    the agent's cmux surface, from cmux-agents.sh
-# linear-tui's own terminal is found by its tty, so this must be run from
+# Reads (set by lineup):
+#   LINEUP_ISSUE   issue identifier, e.g. ENG-42
+#   LINEUP_PANE    the agent's cmux surface, from cmux-agents.sh
+# lineup's own terminal is found by its tty, so this must be run from
 # a terminal cmux owns.
 # Reads (yours):
-#   LINEAR_TUI_DOCK_FOCUS   "true" to move the keyboard to the agent when it
-#                           docks (default: false, it stays on linear-tui)
+#   LINEUP_DOCK_FOCUS   "true" to move the keyboard to the agent when it
+#                           docks (default: false, it stays on lineup)
 #
 #   [agent]
 #   show = "/path/to/cmux-show.sh"
@@ -33,15 +33,15 @@ fail() {
 
 command -v cmux >/dev/null 2>&1 || fail "cmux is not on PATH"
 command -v jq >/dev/null 2>&1 || fail "jq is not on PATH"
-case "${LINEAR_TUI_ISSUE:-}" in
-'' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEAR_TUI_ISSUE:-}" ;;
+case "${LINEUP_ISSUE:-}" in
+'' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEUP_ISSUE:-}" ;;
 esac
-case "${LINEAR_TUI_PANE:-}" in
-surface:*[!0-9]* | '') fail "not a cmux surface: ${LINEAR_TUI_PANE:-}" ;;
+case "${LINEUP_PANE:-}" in
+surface:*[!0-9]* | '') fail "not a cmux surface: ${LINEUP_PANE:-}" ;;
 surface:*) ;;
-*) fail "not a cmux surface: ${LINEAR_TUI_PANE:-}" ;;
+*) fail "not a cmux surface: ${LINEUP_PANE:-}" ;;
 esac
-agent="$LINEAR_TUI_PANE"
+agent="$LINEUP_PANE"
 
 tree="$(cmux tree --all --json)" || fail "cmux did not answer"
 # The workspace ref a surface is in.
@@ -50,13 +50,13 @@ workspace_of() {
     '.windows[].workspaces[] | select(any(.panes[].surfaces[]; .ref == $s)) | .ref' |
     head -n 1
 }
-# linear-tui's own pane and workspace, by the terminal this runs on.
+# lineup's own pane and workspace, by the terminal this runs on.
 tty="$(ps -o tty= -p $$ | tr -d ' ')"
 me="$(printf '%s' "$tree" | jq -r --arg tty "$tty" \
   '.windows[].workspaces[].panes[] | select(any(.surfaces[]; .tty == $tty)) | .ref' | head -n 1)"
 here="$(printf '%s' "$tree" | jq -r --arg tty "$tty" \
   '.windows[].workspaces[] | select(any(.panes[].surfaces[]; .tty == $tty)) | .ref' | head -n 1)"
-[ -n "$me" ] && [ -n "$here" ] || fail "linear-tui is not running in a cmux terminal"
+[ -n "$me" ] && [ -n "$here" ] || fail "lineup is not running in a cmux terminal"
 agent_ws="$(workspace_of "$agent")"
 [ -n "$agent_ws" ] || fail "the agent's terminal is gone: $agent"
 
@@ -73,17 +73,17 @@ undock() {
     tree="$(cmux tree --all --json)"
     moved="$(workspace_of "$1")"
   done
-  # Only ever name the agent's new workspace, never linear-tui's own.
+  # Only ever name the agent's new workspace, never lineup's own.
   if [ -n "$moved" ] && [ "$moved" != "$here" ]; then
     cmux rename-workspace --workspace "$moved" "$2" >/dev/null 2>&1 || true
   fi
 }
 
 # Which agent this workspace has docked, if any: "<surface> <issue>".
-state="${TMPDIR:-/tmp}/linear-tui-dock-$(printf '%s' "$here" | tr -c 'A-Za-z0-9' '-')"
+state="${TMPDIR:-/tmp}/lineup-dock-$(printf '%s' "$here" | tr -c 'A-Za-z0-9' '-')"
 
 if [ "$agent_ws" = "$here" ]; then
-  undock "$agent" "$LINEAR_TUI_ISSUE"
+  undock "$agent" "$LINEUP_ISSUE"
   rm -f "$state"
   exit 0
 fi
@@ -100,9 +100,9 @@ fi
 out="$(cmux move-surface --pane "$me" --surface "$agent" --workspace "$here" --focus false 2>&1)" ||
   fail "cmux could not bring the agent here: $out"
 out="$(cmux split-off --surface "$agent" right --workspace "$here" \
-  --focus "${LINEAR_TUI_DOCK_FOCUS:-false}" 2>&1)" ||
+  --focus "${LINEUP_DOCK_FOCUS:-false}" 2>&1)" ||
   fail "cmux could not split the agent off: $out"
-printf '%s %s\n' "$agent" "$LINEAR_TUI_ISSUE" >"$state"
+printf '%s %s\n' "$agent" "$LINEUP_ISSUE" >"$state"
 # The workspace the agent left holds nothing of ours now; cmux refuses to
 # close it if anything else still runs there.
 cmux close-workspace --workspace "$agent_ws" >/dev/null 2>&1 || true

@@ -139,7 +139,7 @@ fn an_issue_is_edited_from_the_command_line_and_the_tui() {
     assert!(unknown.contains("no label No such label"), "{unknown}");
 
     // Renamed, and the description rewritten, in the TUI; headless, the
-    // description is written in linear-tui's own field.
+    // description is written in lineup's own field.
     let renamed = format!("{FOR_UPDATE} (renamed)");
     tui.open(id);
     let field = tui.press("r");

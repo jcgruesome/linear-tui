@@ -18,7 +18,7 @@ const SUCCESS_BODY: &str = concat!(
     title!(),
     "</title>\
 <body style=\"font:16px system-ui;padding:3rem\"><h1>Authorized</h1>\
-<p>linear-tui is connected. You can close this tab and return to your terminal.</p>"
+<p>lineup is connected. You can close this tab and return to your terminal.</p>"
 );
 
 /// How long one connection may take to send its request line. A browser does

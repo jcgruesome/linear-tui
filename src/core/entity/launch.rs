@@ -12,11 +12,11 @@ use super::{IssueId, ProfileFolder};
 /// Where a hand-off starts its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
-    /// linear-tui's own terminal: a hosted agent, shown in its pane.
+    /// lineup's own terminal: a hosted agent, shown in its pane.
     Embedded,
     /// The user's `handoff` command, run as before.
     Command,
-    /// A cmux workspace per agent, running linear-tui's launcher.
+    /// A cmux workspace per agent, running lineup's launcher.
     Cmux,
 }
 
@@ -98,11 +98,11 @@ pub struct Resolved {
 }
 
 /// Everything a hand-off judges, read from config.toml for the directory
-/// linear-tui runs in. Every path in here is canonical where it exists, and
+/// lineup runs in. Every path in here is canonical where it exists, and
 /// as written (the home directory expanded) where it does not.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandoffSettings {
-    /// Where the hand-off starts its agent, for the directory linear-tui
+    /// Where the hand-off starts its agent, for the directory lineup
     /// runs in.
     pub terminal: Terminal,
     /// The hand-off command for that directory, for `Terminal::Command`.
@@ -118,14 +118,14 @@ pub struct HandoffSettings {
     /// "cmux"`: a name found on `PATH`, or a full path with `~/` expanded;
     /// `cmux` unless set.
     pub cmux: String,
-    /// The repository linear-tui runs in.
+    /// The repository lineup runs in.
     pub here: PathBuf,
     /// Each team's repositories, by the team's key, in the order written.
     pub teams: BTreeMap<String, Vec<PathBuf>>,
     /// What `[agent]` sets.
     pub general: RepoSettings,
     /// What the `[workspaces."<path>"]` entry that applies to the folder
-    /// linear-tui runs in sets (the nearest one within its repository, as
+    /// lineup runs in sets (the nearest one within its repository, as
     /// the Settings screen's "This directory" shows); empty with none.
     pub here_entry: RepoSettings,
     /// What each `[workspaces."<path>"]` entry sets, by its folder.
@@ -137,14 +137,14 @@ pub struct HandoffSettings {
 pub enum RepoFrom {
     /// The team's own list of repositories.
     Team,
-    /// The repository linear-tui runs in, the team having no entry.
+    /// The repository lineup runs in, the team having no entry.
     Here,
 }
 
 impl HandoffSettings {
     /// The repository the team `team_key`'s issues are worked in: the one
-    /// linear-tui runs in when it is one of the team's, else the team's
-    /// first; the one linear-tui runs in for a team with no entry.
+    /// lineup runs in when it is one of the team's, else the team's
+    /// first; the one lineup runs in for a team with no entry.
     pub fn repository_for(&self, team_key: &str) -> (PathBuf, RepoFrom) {
         match self.teams.get(team_key).filter(|list| !list.is_empty()) {
             None => (self.here.clone(), RepoFrom::Here),
@@ -155,7 +155,7 @@ impl HandoffSettings {
 
     /// The settings of `repository`: each key from the repository's own
     /// entry, else from `[agent]`, else its default. The repository's own
-    /// entry is, for the repository linear-tui runs in, the one that applies
+    /// entry is, for the repository lineup runs in, the one that applies
     /// to the folder it runs in (so a subfolder's or a worktree's own entry
     /// counts, as in Settings); for any other, the entry of its root.
     pub fn resolve(&self, repository: &Path) -> Resolved {
@@ -371,7 +371,7 @@ pub fn is_issue_worktree(path: &Path, identifier: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Settings with `here` as the repository linear-tui runs in, the team
+    /// Settings with `here` as the repository lineup runs in, the team
     /// `ENG` working in `eng`, and nothing else set.
     fn settings(here: &str, eng: &[&str]) -> HandoffSettings {
         HandoffSettings {
@@ -391,10 +391,10 @@ mod tests {
         }
     }
 
-    /// The repository linear-tui runs in takes the entry that applies to the
+    /// The repository lineup runs in takes the entry that applies to the
     /// folder it runs in; another repository takes the entry of its root.
     #[test]
-    fn here_takes_the_entry_of_the_folder_linear_tui_runs_in() {
+    fn here_takes_the_entry_of_the_folder_lineup_runs_in() {
         let mut settings = settings("/r/here", &[]);
         settings.here_entry = RepoSettings {
             harness: Some("codex".into()),

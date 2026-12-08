@@ -243,7 +243,7 @@ async fn a_second_attacher_sees_the_same_output() {
 async fn the_agent_is_told_its_issue_and_not_the_outer_terminal() {
     let host = start_with(
         "host-env",
-        "echo \"$LINEAR_TUI_ISSUE|$TERM|$COLORTERM|${TMUX:-none}|${TERM_PROGRAM:-none}|$KEPT\"; cat",
+        "echo \"$LINEUP_ISSUE|$TERM|$COLORTERM|${TMUX:-none}|${TERM_PROGRAM:-none}|$KEPT\"; cat",
         |config| {
             config.env.retain(|(key, _)| key != "TERM_PROGRAM");
             config
@@ -411,7 +411,7 @@ async fn another_version_can_ask_and_stop_but_not_attach() {
     assert_eq!(
         read_frame(&mut stream).await.unwrap(),
         Frame::Refused(
-            "ENG-42's agent runs on, but was started by another version of linear-tui: \
+            "ENG-42's agent runs on, but was started by another version of lineup: \
              stop it and start it again to show it here"
                 .into()
         )

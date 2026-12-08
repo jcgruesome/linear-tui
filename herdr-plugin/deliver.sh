@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# The `deliver` action: hand over what linear-tui left in its outbox.
+# The `deliver` action: hand over what lineup left in its outbox.
 #
-# linear-tui writes one JSON file per request to $STATE/herdr/outbox/ and then
+# lineup writes one JSON file per request to $STATE/herdr/outbox/ and then
 # invokes this action (the format is in docs/herdr.md). Each file is claimed by
 # renaming it, so two deliveries running at once never send one twice.
 set -uo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 
-state="$(linear_tui_state)" || fail "linear-tui is not installed; set LINEAR_TUI_BIN in config.env"
+state="$(lineup_state)" || fail "lineup is not installed; set LINEUP_BIN in config.env"
 outbox="$state/herdr/outbox"
 [ -d "$outbox" ] || exit 0
 
@@ -18,8 +18,8 @@ keep() {
   mkdir -p "$outbox/undelivered"
   kept="$outbox/undelivered/$(basename "${file%.sending}").md"
   jq -r '.text' "$file" >"$kept"
-  notify "linear-tui: notes not sent" "$why — saved to $kept"
-  printf 'linear-tui plugin: %s (saved to %s)\n' "$why" "$kept" >&2
+  notify "lineup: notes not sent" "$why — saved to $kept"
+  printf 'lineup plugin: %s (saved to %s)\n' "$why" "$kept" >&2
 }
 
 # The agent a prompt from pane $1 in workspace $2, started in $3, goes to:
@@ -63,7 +63,7 @@ deliver_prompt() {
   fi
   text="$(render "$file")"
   if out="$("$H" agent prompt "$target" "$text" 2>&1)"; then
-    notify "linear-tui" "Notes sent to the agent in $target"
+    notify "lineup" "Notes sent to the agent in $target"
   else
     keep "$file" "the agent in $target did not take them ($(printf '%s' "$out" | jq -r '.error.code // empty' 2>/dev/null || true))"
   fi
@@ -77,9 +77,9 @@ for file in "$outbox"/*.json; do
   prompt) deliver_prompt "$claimed" ;;
   focus)
     pane="$(jq -r '.pane // empty' "$claimed")"
-    "$H" agent focus "$pane" >/dev/null 2>&1 || notify "linear-tui" "Could not switch to $pane"
+    "$H" agent focus "$pane" >/dev/null 2>&1 || notify "lineup" "Could not switch to $pane"
     ;;
-  *) printf 'linear-tui plugin: unknown request in %s\n' "$claimed" >&2 ;;
+  *) printf 'lineup plugin: unknown request in %s\n' "$claimed" >&2 ;;
   esac
   rm -f "$claimed"
 done

@@ -1,4 +1,4 @@
-//! cmux as linear-tui reads and drives it (`terminal = "cmux"`): the shape
+//! cmux as lineup reads and drives it (`terminal = "cmux"`): the shape
 //! of `cmux tree --all --json`, the text a new workspace runs, and the moves
 //! a dock makes. Running cmux is `crate::infra::cmux`'s job.
 //!
@@ -80,10 +80,10 @@ impl CmuxTree {
     /// The tree cmux printed, or why it is not one.
     pub fn parse(json: &str) -> Result<CmuxTree, String> {
         serde_json::from_str(json)
-            .map_err(|e| format!("cmux printed a tree linear-tui cannot read: {e}"))
+            .map_err(|e| format!("cmux printed a tree lineup cannot read: {e}"))
     }
 
-    /// The windows with a ref linear-tui may hand on, or none; a window
+    /// The windows with a ref lineup may hand on, or none; a window
     /// whose ref is odd is left out.
     fn windows(&self) -> impl Iterator<Item = (&Window, Option<&str>)> {
         self.windows
@@ -143,7 +143,7 @@ impl CmuxTree {
             .collect()
     }
 
-    /// What the tree holds that linear-tui leaves out, each said in words
+    /// What the tree holds that lineup leaves out, each said in words
     /// for the log: refs and ttys that are not what cmux prints.
     #[cfg_attr(
         not(unix),
@@ -232,7 +232,7 @@ impl CmuxTree {
     }
 
     /// Whether `workspace` of `window` is in the tree and holds no surface
-    /// of any kind: only then may linear-tui close it.
+    /// of any kind: only then may lineup close it.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "read only by the cmux of a Unix system")
@@ -402,12 +402,12 @@ pub struct CmuxLaunch {
     pub cmux: Cmux,
     pub checkout: Embedded,
     /// Filled in once the workspace opened: its terminal and window, when
-    /// linear-tui runs in cmux and found it there, else why it is not
+    /// lineup runs in cmux and found it there, else why it is not
     /// docked. `None` until then.
     pub opened: Option<Result<Opened, String>>,
 }
 
-/// The terminal of a hand-off's new workspace, in linear-tui's window.
+/// The terminal of a hand-off's new workspace, in lineup's window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
     pub surface: String,
@@ -415,7 +415,7 @@ pub struct Opened {
 }
 
 /// A dock asked for: the cmux it is made in, the issue, the agent's
-/// terminal, and the agent linear-tui itself docked last in this run, if
+/// terminal, and the agent lineup itself docked last in this run, if
 /// any, which is the only one it ever sends back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dock {
@@ -427,12 +427,12 @@ pub struct Dock {
     /// The window the agent's terminal is in, as the tree gave it; `None`
     /// when cmux gave none, which no dock accepts.
     pub window: Option<String>,
-    /// What linear-tui docked last in this run; `None` after a restart,
+    /// What lineup docked last in this run; `None` after a restart,
     /// and once that agent was sent back.
     pub docked: Option<Docked>,
 }
 
-/// An agent linear-tui docked beside itself: its terminal, and its issue.
+/// An agent lineup docked beside itself: its terminal, and its issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Docked {
     pub surface: String,
@@ -441,7 +441,7 @@ pub struct Docked {
 
 /// One move of a dock or a send-back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Every move names the window it is made in (`--window`), linear-tui's.
+/// Every move names the window it is made in (`--window`), lineup's.
 pub enum CmuxStep {
     BreakPane {
         surface: String,
@@ -477,7 +477,7 @@ impl CmuxStep {
     #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
     /// cmux's arguments, as `cmux-show.sh` gives them; for
     /// `RenameWhenMoved`, `moved_to` is the workspace found, which it must
-    /// be given (the one name never given is linear-tui's own workspace).
+    /// be given (the one name never given is lineup's own workspace).
     pub fn args(&self, moved_to: Option<&str>) -> Vec<String> {
         let words: Vec<&str> = match self {
             Self::BreakPane {
@@ -558,7 +558,7 @@ mod tests {
     /// The tree the recipes' stub prints: one terminal, no pane ref.
     const RECIPES_TREE: &str = r#"{"windows":[{"workspaces":[{"ref":"workspace:1","title":"w","panes":[{"surfaces":[{"ref":"surface:0","type":"terminal","tty":"/dev/ttys000"}]}]}]}]}"#;
 
-    /// A tree of two workspaces: linear-tui on `ttys001` in `pane:2` of
+    /// A tree of two workspaces: lineup on `ttys001` in `pane:2` of
     /// `workspace:1`, an agent on `ttys003` in `workspace:3`.
     fn two_workspaces() -> CmuxTree {
         CmuxTree::parse(
@@ -587,7 +587,7 @@ mod tests {
         );
     }
 
-    /// Fields linear-tui does not read are ignored.
+    /// Fields lineup does not read are ignored.
     #[test]
     fn unknown_fields_are_ignored() {
         let tree = CmuxTree::parse(
@@ -672,9 +672,9 @@ mod tests {
         assert!(!same_tty("ttys003", "ttys004"));
     }
 
-    /// linear-tui's pane and workspace are found by the tty it runs on.
+    /// lineup's pane and workspace are found by the tty it runs on.
     #[test]
-    fn linear_tuis_place_is_found_by_its_tty() {
+    fn lineups_place_is_found_by_its_tty() {
         let tree = two_workspaces();
         assert_eq!(
             tree.place_of_tty("/dev/ttys001"),
@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn each_word_is_quoted() {
         let words: Vec<String> = [
-            "/Users/a b/linear-tui",
+            "/Users/a b/lineup",
             "agent",
             "launch",
             "--keep-open",
@@ -777,7 +777,7 @@ mod tests {
         .to_vec();
         assert_eq!(
             command_text(&words).unwrap(),
-            "'/Users/a b/linear-tui' 'agent' 'launch' '--keep-open' '/s/h/ENG-42-1.json' '--' 'goose' 'run' '-s' '-t'"
+            "'/Users/a b/lineup' 'agent' 'launch' '--keep-open' '/s/h/ENG-42-1.json' '--' 'goose' 'run' '-s' '-t'"
         );
     }
 

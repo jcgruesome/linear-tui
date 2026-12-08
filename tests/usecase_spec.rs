@@ -235,9 +235,9 @@ fn all_use_cases() -> Vec<String> {
 
 /// Each use case can be carried out from the command line, headless: a
 /// subcommand names it on its `Covers:` line (in `src/interface/cli/`, or
-/// `src/commands.rs` for `linear-tui auth …`), or it is listed under "Not
+/// `src/commands.rs` for `lineup auth …`), or it is listed under "Not
 /// from the command line" in `src/interface/cli/mod.rs` with the reason.
-/// Working the running TUI (`linear-tui tui …`) does not count: an agent
+/// Working the running TUI (`lineup tui …`) does not count: an agent
 /// should not need a TUI open to do what a person can.
 #[test]
 fn each_use_case_can_be_done_from_the_command_line() {

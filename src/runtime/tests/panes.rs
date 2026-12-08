@@ -157,7 +157,7 @@ async fn the_agent_is_attached_at_the_panes_size() {
 }
 
 /// An agent that asks for the background colour hears the outer
-/// terminal's, once linear-tui has learned it. The stub asks once a
+/// terminal's, once lineup has learned it. The stub asks once a
 /// key comes, which is after the attach, and `cat -v` shows the
 /// answer the host wrote to it, whole once canonical mode is off.
 #[tokio::test]

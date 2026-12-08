@@ -1,6 +1,6 @@
-# Working with a coding agent: linear-tui on the left, the agent's shell on
+# Working with a coding agent: lineup on the left, the agent's shell on
 # the right. Note what you read, then see what the agent reads with
-# `linear-tui context` and `linear-tui issue show`. Record it through
+# `lineup context` and `lineup issue show`. Record it through
 # demo/record.sh:
 #
 #   LINEAR_DEMO_TEAM=<team name> demo/record.sh demo/agents.tape
@@ -11,7 +11,7 @@
 
 Output assets/agents.gif
 
-Require linear-tui
+Require lineup
 Require tmux
 
 Set Shell "bash"
@@ -27,7 +27,7 @@ Hide
 Type "tmux -f demo/tmux.conf -L lt-demo new-session \; split-window -h -l 72 \; select-pane -L"
 Enter
 Sleep 1s
-Type "clear && linear-tui"
+Type "clear && lineup"
 Enter
 Wait+Screen@20s /In Progress/
 Ctrl+B
@@ -39,7 +39,7 @@ Type "o"
 Sleep 500ms
 Show
 
-# In linear-tui: find an issue and open it.
+# In lineup: find an issue and open it.
 Sleep 1s
 Type "/"
 Sleep 300ms
@@ -77,11 +77,11 @@ Sleep 1s
 Ctrl+B
 Type "o"
 Sleep 600ms
-Type "linear-tui context"
+Type "lineup context"
 Sleep 400ms
 Enter
 Sleep 4s
-Type "clear && linear-tui issue show LIN-12 | head -18"
+Type "clear && lineup issue show LIN-12 | head -18"
 Sleep 400ms
 Enter
 Sleep 5s

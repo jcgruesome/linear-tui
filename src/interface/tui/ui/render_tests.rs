@@ -307,14 +307,14 @@ fn the_status_bar_says_the_agent_has_the_keys() {
     app.pane.as_mut().unwrap().keys = crate::interface::tui::app::Side::Pane;
     let lines = render(&mut app, 200, 40);
     assert!(
-        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ back to linear-tui"),
+        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ back to lineup"),
         "{}",
         status_bar(&lines)
     );
     app.leave_key = crate::core::entity::PaneKey::leave_key("alt+x").unwrap();
     let lines = render(&mut app, 200, 40);
     assert!(
-        status_bar(&lines).contains("agent has the keys \u{b7} Alt+x back to linear-tui"),
+        status_bar(&lines).contains("agent has the keys \u{b7} Alt+x back to lineup"),
         "{}",
         status_bar(&lines)
     );
@@ -805,7 +805,7 @@ fn settings_app() -> App {
         cwd: "/r".into(),
     });
     app.apply_config(&Config::default());
-    app.config_file = Some("~/.config/linear-tui/config.toml".into());
+    app.config_file = Some("~/.config/lineup/config.toml".into());
     app.open_settings();
     app.outbox.requests.clear();
     app
@@ -824,8 +824,8 @@ fn the_settings_screen_shows_sections_rows_and_help() {
         "50",
         "(default)",
         "(none)",
-        "The team linear-tui opens on",
-        "~/.config/linear-tui/config.toml",
+        "The team lineup opens on",
+        "~/.config/lineup/config.toml",
         "\u{2191}\u{2193} move",
         "enter change",
         "x unset",

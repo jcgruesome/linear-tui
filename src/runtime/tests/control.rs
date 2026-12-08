@@ -446,7 +446,7 @@ async fn the_report_says_the_pane_has_the_keys() {
     assert!(screen["keys"].as_array().unwrap().is_empty());
 }
 
-/// An overlay over the pane is linear-tui's own, and is read whole;
+/// An overlay over the pane is lineup's own, and is read whole;
 /// the pane around it is not.
 #[tokio::test]
 async fn an_overlay_over_the_pane_is_read_whole() {
@@ -876,7 +876,7 @@ fn offered_titles(state: State) -> Vec<&'static str> {
     .collect()
 }
 
-/// `g h` asked through the control channel, in linear-tui's own
+/// `g h` asked through the control channel, in lineup's own
 /// terminal: the agent starts, but no pane opens, the keys stay on
 /// the board, and the status line says `g w` opens its terminal.
 /// The look and the launch are answered here, through the runtime's
@@ -1211,10 +1211,10 @@ async fn a_carried_out_command_ends_a_launch_restore() {
     assert!(!runtime.app.outbox.requests.is_empty());
 }
 
-/// How `g w` shows an agent outside linear-tui: herdr's plugin
+/// How `g w` shows an agent outside lineup: herdr's plugin
 /// focuses its pane, the `show` command brings its terminal beside
-/// linear-tui, or, with `terminal = "cmux"`, a cmux agent is docked
-/// beside linear-tui.
+/// lineup, or, with `terminal = "cmux"`, a cmux agent is docked
+/// beside lineup.
 #[derive(Debug, Clone, Copy)]
 enum Route {
     Herdr,

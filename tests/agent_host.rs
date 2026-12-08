@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal};
 use serde_json::Value;
 
-const BIN: &str = env!("CARGO_BIN_EXE_linear-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_lineup");
 /// `STATE_DIR_ENV` in `src/infra/disk/snapshot/files.rs`.
-const STATE_DIR_ENV: &str = "LINEAR_TUI_STATE_DIR";
+const STATE_DIR_ENV: &str = "LINEUP_STATE_DIR";
 /// How long a test waits for a host to come to what it expects.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -615,7 +615,7 @@ fn agent_host_by_hand_says_how_it_is_used() {
     let out = lab.run(&["agent", "host", "ENG-1"]);
     assert!(!out.status.success());
     assert!(
-        text(&out.stderr).contains("Usage: linear-tui agent host <ISSUE> --cwd <dir>"),
+        text(&out.stderr).contains("Usage: lineup agent host <ISSUE> --cwd <dir>"),
         "{}",
         text(&out.stderr)
     );

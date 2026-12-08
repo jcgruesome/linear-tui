@@ -1,6 +1,6 @@
 //! Reaching hosts from outside: starting one as a detached process, asking
 //! every host what it runs, and stopping one. Also the hidden
-//! `linear-tui agent host …` that the started process runs.
+//! `lineup agent host …` that the started process runs.
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -138,7 +138,7 @@ pub async fn stop(identifier: &str) -> Result<()> {
     client::stop(&socket, STOP_LIMIT).await
 }
 
-/// `linear-tui agent host …`: become the host. Never returns while it serves.
+/// `lineup agent host …`: become the host. Never returns while it serves.
 ///
 /// Prints one line on stdout, `ready` or `error: <reason>`, and nothing
 /// after it: the starter reads that line and leaves. From then on nobody
@@ -232,7 +232,7 @@ fn host_command(start: &HostStart, state: &Path) -> Result<tokio::process::Comma
         "the state directory {} is not absolute",
         state.display()
     );
-    let program = std::env::current_exe().context("finding linear-tui's own program")?;
+    let program = std::env::current_exe().context("finding lineup's own program")?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(["agent", "host", &start.identifier, "--cwd"])
@@ -312,7 +312,7 @@ async fn wait_until_free(agents: &Agents, identifier: &str) -> Result<()> {
     Ok(())
 }
 
-/// A host's answer, as linear-tui lists it.
+/// A host's answer, as lineup lists it.
 fn hosted(identifier: String, hello: HostHello) -> Hosted {
     Hosted {
         showable: hello.protocol == PROTOCOL && hello.emulator == EMULATOR,

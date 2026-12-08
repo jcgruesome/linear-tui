@@ -1,6 +1,6 @@
 # View snapshot
 
-A view snapshot records what one linear-tui instance is showing. linear-tui
+A view snapshot records what one lineup instance is showing. lineup
 writes it as you move around and reads it back on the next launch in the same
 repository; other programs, such as an agent or a herdr plugin, can read it to
 learn what you are looking at.
@@ -15,10 +15,10 @@ they do not know.
 $STATE/workspaces/<name>-<hash>/<pid>.json
 ```
 
-- `$STATE` is `$XDG_STATE_HOME/linear-tui` (default `~/.local/state/linear-tui`)
+- `$STATE` is `$XDG_STATE_HOME/lineup` (default `~/.local/state/lineup`)
   on Linux and the local data directory elsewhere
-  (`~/Library/Application Support/linear-tui` on macOS). The environment
-  variable `LINEAR_TUI_STATE_DIR` overrides it.
+  (`~/Library/Application Support/lineup` on macOS). The environment
+  variable `LINEUP_STATE_DIR` overrides it.
 - `<name>-<hash>` identifies the **workspace**: the repository the working
   directory belongs to, found with `git rev-parse --git-common-dir`, so every
   worktree of one repository shares a directory. Outside git it is the
@@ -29,15 +29,15 @@ $STATE/workspaces/<name>-<hash>/<pid>.json
 
 The file is written owner-only (`0600`) and atomically, so a reader does not see
 a half-written one. It is rewritten at most every half second while the view
-changes, and a last time when linear-tui quits, with `closed_at` set. The newest
+changes, and a last time when lineup quits, with `closed_at` set. The newest
 four files of instances that are gone are kept; older ones are deleted.
 
 ### Which file to read
 
-- **Reopening** (what linear-tui does on launch): the file with the latest
+- **Reopening** (what lineup does on launch): the file with the latest
   `closed_at`; if none has one, because every earlier instance crashed or is
   still running, the one with the latest `updated_at`.
-- **Reporting** (what `linear-tui context` does): the file of a running instance
+- **Reporting** (what `lineup context` does): the file of a running instance
   (`closed_at` absent and process `pid` alive) with the latest `updated_at`;
   failing that, the newest file of all, reported as stale.
 
@@ -152,7 +152,7 @@ issue's assignee or a project's lead.
 
 ## Reopening
 
-On launch linear-tui follows the recorded path as Linear answers: the
+On launch lineup follows the recorded path as Linear answers: the
 team, then the destination, then the project or cycle page, then the issue, and
 puts each list's cursor back on its issue. Whatever no longer exists opens its
 parent instead:

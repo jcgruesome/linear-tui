@@ -3,7 +3,7 @@
 //! directory of each test's own.
 //!
 //! Nothing real runs: `claude`, `gemini`, `goose`, `pi`, `mytool`, `cmux` and
-//! `linear-tui` are tiny stubs in a scratch `bin/`, which is first on `PATH`
+//! `lineup` are tiny stubs in a scratch `bin/`, which is first on `PATH`
 //! followed only by the system directories `sh` and `git` need. No real git
 //! config is read.
 #![cfg(unix)]
@@ -18,7 +18,7 @@ const CMUX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/cmux.s
 const HOST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/host.sh");
 const AGENTS: [&str; 5] = ["claude", "gemini", "goose", "pi", "mytool"];
 /// Programs a recipe could run that must never be the real ones.
-const NEVER_REAL: [&str; 3] = ["claude", "cmux", "linear-tui"];
+const NEVER_REAL: [&str; 3] = ["claude", "cmux", "lineup"];
 /// A prompt of two lines with every character a shell would read.
 const PROMPT: &str = "first 'line'\nsecond \"line\" $HOME * `x`";
 
@@ -42,7 +42,7 @@ struct Outcome {
     success: bool,
     stderr: String,
     /// The agent's name then its arguments, as the agent saw them (for
-    /// `host.sh`, as `linear-tui agent start` was given them after `--`).
+    /// `host.sh`, as `lineup agent start` was given them after `--`).
     argv: Vec<String>,
     /// The environment the agent ran in; empty for `host.sh`.
     env: String,
@@ -149,7 +149,7 @@ impl Lab {
             );
         }
         self.stub(
-            "linear-tui",
+            "lineup",
             &format!(
                 "while [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\n\
                  for a in \"$@\"; do printf '%s\\000' \"$a\"; done > '{}'\n",
@@ -166,7 +166,7 @@ impl Lab {
     }
 
     fn assert_stubs_win(&self) {
-        for name in ["claude", "cmux", "linear-tui"] {
+        for name in ["claude", "cmux", "lineup"] {
             let found = output(
                 Command::new("sh")
                     .args(["-c", &format!("command -v {name}")])
@@ -225,15 +225,15 @@ impl Lab {
         words
     }
 
-    /// Run a recipe with `extra` set on top of what linear-tui always sets.
+    /// Run a recipe with `extra` set on top of what lineup always sets.
     fn run(&self, recipe: Recipe, extra: &[(&str, &str)]) -> Outcome {
         let output = output(
             self.command("sh")
                 .arg(recipe.script())
-                .env("LINEAR_TUI_ISSUE", "ENG-42")
-                .env("LINEAR_TUI_BRANCH", "feat/eng-42")
-                .env("LINEAR_TUI_PROMPT_FILE", self.dir.join("prompt"))
-                .env("LINEAR_TUI_WORKSPACE", self.dir.join("ws"))
+                .env("LINEUP_ISSUE", "ENG-42")
+                .env("LINEUP_BRANCH", "feat/eng-42")
+                .env("LINEUP_PROMPT_FILE", self.dir.join("prompt"))
+                .env("LINEUP_WORKSPACE", self.dir.join("ws"))
                 .envs(extra.iter().copied()),
         );
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -298,14 +298,14 @@ fn with_nothing_set_claude_is_run_with_the_prompt(recipe: Recipe, name: &str) {
 
 fn an_exported_agent_is_run_when_no_command_is_given(recipe: Recipe, name: &str) {
     let lab = Lab::new(name);
-    let ran = lab.run(recipe, &[("LINEAR_TUI_AGENT", "pi")]);
+    let ran = lab.run(recipe, &[("LINEUP_AGENT", "pi")]);
     assert!(ran.success, "{}", ran.stderr);
     assert_eq!(ran.argv, ["pi", PROMPT]);
 }
 
 fn the_command_given_is_run_with_the_prompt_last(recipe: Recipe, name: &str) {
     let lab = Lab::new(name);
-    let ran = lab.run(recipe, &[("LINEAR_TUI_AGENT_COMMAND", "goose run -s -t")]);
+    let ran = lab.run(recipe, &[("LINEUP_AGENT_COMMAND", "goose run -s -t")]);
     assert!(ran.success, "{}", ran.stderr);
     assert_eq!(ran.argv, ["goose", "run", "-s", "-t", PROMPT]);
 }
@@ -315,8 +315,8 @@ fn the_command_wins_over_the_name(recipe: Recipe, name: &str) {
     let ran = lab.run(
         recipe,
         &[
-            ("LINEAR_TUI_AGENT", "pi"),
-            ("LINEAR_TUI_AGENT_COMMAND", "gemini -i"),
+            ("LINEUP_AGENT", "pi"),
+            ("LINEUP_AGENT_COMMAND", "gemini -i"),
         ],
     );
     assert!(ran.success, "{}", ran.stderr);
@@ -327,7 +327,7 @@ fn a_command_is_never_read_as_shell(recipe: Recipe, name: &str) {
     let lab = Lab::new(name);
     let pwned = lab.dir.join("pwned");
     let command = format!("mytool * ;touch {}", pwned.display());
-    let ran = lab.run(recipe, &[("LINEAR_TUI_AGENT_COMMAND", &command)]);
+    let ran = lab.run(recipe, &[("LINEUP_AGENT_COMMAND", &command)]);
     assert!(ran.success, "{}", ran.stderr);
     assert_eq!(
         ran.argv,
@@ -338,7 +338,7 @@ fn a_command_is_never_read_as_shell(recipe: Recipe, name: &str) {
 
 fn a_missing_agent_is_named(recipe: Recipe, name: &str) {
     let lab = Lab::new(name);
-    let ran = lab.run(recipe, &[("LINEAR_TUI_AGENT_COMMAND", "nosuch -i")]);
+    let ran = lab.run(recipe, &[("LINEUP_AGENT_COMMAND", "nosuch -i")]);
     assert!(!ran.success);
     assert!(
         ran.stderr.contains("nosuch is not on PATH"),
@@ -352,8 +352,8 @@ fn an_agent_that_starts_with_a_dash_is_refused(recipe: Recipe, name: &str) {
     // `command -v -v` succeeds, so the word must be refused before the PATH
     // check, whichever variable it comes from.
     for (i, extra) in [
-        ("LINEAR_TUI_AGENT_COMMAND", "-v x"),
-        ("LINEAR_TUI_AGENT", "-v"),
+        ("LINEUP_AGENT_COMMAND", "-v x"),
+        ("LINEUP_AGENT", "-v"),
     ]
     .into_iter()
     .enumerate()
@@ -377,7 +377,7 @@ fn cmux_the_named_profile_variable_reaches_the_new_terminal() {
     let ran = lab.run(
         Recipe::Cmux,
         &[
-            ("LINEAR_TUI_AGENT_PROFILE_VAR", "CODEX_HOME"),
+            ("LINEUP_AGENT_PROFILE_VAR", "CODEX_HOME"),
             ("CODEX_HOME", "/x y"),
         ],
     );
@@ -404,7 +404,7 @@ fn cmux_claude_s_folder_still_crosses_with_no_name_given() {
 #[test]
 fn cmux_a_profile_variable_with_a_bad_name_is_refused() {
     let lab = Lab::new("cmux-bad-profile");
-    let ran = lab.run(Recipe::Cmux, &[("LINEAR_TUI_AGENT_PROFILE_VAR", "X;rm")]);
+    let ran = lab.run(Recipe::Cmux, &[("LINEUP_AGENT_PROFILE_VAR", "X;rm")]);
     assert!(!ran.success);
     assert!(ran.stderr.contains("not a variable name"), "{}", ran.stderr);
     assert!(!lab.worktree().exists(), "a worktree was left");
@@ -414,7 +414,7 @@ const AGENTS_SH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/handoff/cmux-agents.sh"
 );
-/// What linear-tui always gives `cmux-agents.sh`.
+/// What lineup always gives `cmux-agents.sh`.
 const ALL_COMMANDS: &str = "claude codex gemini pi opencode copilot goose qwen droid mytool";
 
 /// `cmux-agents.sh` against a stub `cmux`, `ps` and `lsof` that answer from
@@ -565,7 +565,7 @@ mod cmux_agents {
         (issue.to_string(), agent.to_string())
     }
 
-    const ALL: &[(&str, &str)] = &[("LINEAR_TUI_AGENT_COMMANDS", ALL_COMMANDS)];
+    const ALL: &[(&str, &str)] = &[("LINEUP_AGENT_COMMANDS", ALL_COMMANDS)];
 
     #[test]
     fn a_native_agent_is_found() {
@@ -630,8 +630,8 @@ mod cmux_agents {
 
     #[test]
     fn an_exported_agent_outside_the_list_is_found_with_the_built_ins() {
-        // linear-tui always sets the list, so an agent only exported as
-        // LINEAR_TUI_AGENT must be looked for as well.
+        // lineup always sets the list, so an agent only exported as
+        // LINEUP_AGENT must be looked for as well.
         let lab = Lab::new("agents-exported");
         let terms = [
             Term("aider x", "feat/eng-26-x"),
@@ -640,8 +640,8 @@ mod cmux_agents {
         let got = lab.agents(
             &terms,
             &[
-                ("LINEAR_TUI_AGENT_COMMANDS", ALL_COMMANDS),
-                ("LINEAR_TUI_AGENT", "aider"),
+                ("LINEUP_AGENT_COMMANDS", ALL_COMMANDS),
+                ("LINEUP_AGENT", "aider"),
             ],
         );
         assert_eq!(got, [found("ENG-26", "aider"), found("ENG-27", "claude")]);
@@ -661,7 +661,7 @@ mod cmux_agents {
             Term("claude Work on ENG-8", "feat/eng-8-x"),
             Term("pi Work on ENG-9", "feat/eng-9-x"),
         ];
-        let got = lab.agents(&terms, &[("LINEAR_TUI_AGENT", "pi")]);
+        let got = lab.agents(&terms, &[("LINEUP_AGENT", "pi")]);
         assert_eq!(got, [found("ENG-9", "pi")]);
     }
 
@@ -672,7 +672,7 @@ mod cmux_agents {
             Term("claude Work on ENG-8", "feat/eng-8-x"),
             Term("pi Work on ENG-9", "feat/eng-9-x"),
         ];
-        let got = lab.agents(&terms, &[("LINEAR_TUI_AGENT_COMMANDS", "")]);
+        let got = lab.agents(&terms, &[("LINEUP_AGENT_COMMANDS", "")]);
         assert_eq!(got, [found("ENG-8", "claude")]);
     }
 
@@ -701,7 +701,7 @@ mod cmux_agents {
         let lab = Lab::new("agents-dash");
         let got = lab.agents(
             &[Term("claude x", "feat/eng-14-x")],
-            &[("LINEAR_TUI_AGENT_COMMANDS", "-x claude")],
+            &[("LINEUP_AGENT_COMMANDS", "-x claude")],
         );
         assert_eq!(got, [found("ENG-14", "claude")]);
     }
@@ -713,7 +713,7 @@ mod cmux_agents {
         let lab = Lab::new("agents-glob-name");
         let got = lab.agents(
             &[Term("claude x", "feat/eng-20-x")],
-            &[("LINEAR_TUI_AGENT_COMMANDS", "*")],
+            &[("LINEUP_AGENT_COMMANDS", "*")],
         );
         assert!(got.is_empty(), "{got:?}");
     }
@@ -735,7 +735,7 @@ mod cmux_agents {
         ];
         let got = lab.agents(
             &terms,
-            &[("LINEAR_TUI_AGENT_COMMANDS", "claude /opt/bin/mytool")],
+            &[("LINEUP_AGENT_COMMANDS", "claude /opt/bin/mytool")],
         );
         assert_eq!(got, [found("ENG-22", "mytool"), found("ENG-23", "mytool")]);
     }
@@ -745,7 +745,7 @@ mod cmux_agents {
         let lab = Lab::new("agents-single-path");
         let got = lab.agents(
             &[Term("pi x", "feat/eng-24-x")],
-            &[("LINEAR_TUI_AGENT", "/usr/local/bin/pi")],
+            &[("LINEUP_AGENT", "/usr/local/bin/pi")],
         );
         assert_eq!(got, [found("ENG-24", "pi")]);
     }

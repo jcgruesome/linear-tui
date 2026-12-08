@@ -22,7 +22,7 @@ use crate::interface::tui::keys::{self, Binding};
 /// in the context on screen, exactly as its key would. The title matches in
 /// any case, with or without its trailing `…`; a part of a title will do
 /// when it names one command only. Otherwise the error says what is on
-/// offer. For `linear-tui tui run`.
+/// offer. For `lineup tui run`.
 pub fn run_command(app: &mut App, title: &str) -> Result<(), String> {
     let chosen = find_command(app, title)?;
     if let Some(command) = chosen.command {

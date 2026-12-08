@@ -1,5 +1,5 @@
 # "Picks up where you left off": quit a few pages deep, launch again, and
-# linear-tui reopens there. Record it through demo/record.sh:
+# lineup reopens there. Record it through demo/record.sh:
 #
 #   LINEAR_DEMO_TEAM=<team name> demo/record.sh demo/resume.tape
 #
@@ -9,7 +9,7 @@
 
 Output assets/resume.gif
 
-Require linear-tui
+Require lineup
 
 Set Shell "bash"
 Set FontSize 15
@@ -21,7 +21,7 @@ Set TypingSpeed 90ms
 Set CursorBlink false
 
 Hide
-Type "clear && linear-tui"
+Type "clear && lineup"
 Enter
 Wait+Screen@20s /In Progress/
 Sleep 500ms
@@ -48,7 +48,7 @@ Sleep 2s
 # Quit, and start it again.
 Ctrl+C
 Sleep 1s
-Type "linear-tui"
+Type "lineup"
 Sleep 400ms
 Enter
 Wait+Screen@20s /Properties/

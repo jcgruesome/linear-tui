@@ -90,7 +90,7 @@ mod tests {
 
     fn session(access: &str, refresh: &str) -> OAuthSession {
         let store = TokenStore::at(std::env::temp_dir().join(format!(
-            "linear-tui-session-{}-{access}.json",
+            "lineup-session-{}-{access}.json",
             std::process::id()
         )));
         OAuthSession::new(

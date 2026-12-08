@@ -1,4 +1,4 @@
-//! linear-tui's own settings: seeing them all, and changing one.
+//! lineup's own settings: seeing them all, and changing one.
 //!
 //! [`list`] shows every setting with its value and where the value is from;
 //! [`change`] judges one new value and answers the [`Change`] to write;
@@ -58,7 +58,7 @@ pub struct Row {
 /// follows a rule rather than a default, and the row says which: the
 /// hand-off command when one is set (under `[agent]`, or with a directory,
 /// that directory's own), "because a hand-off command is set"; else
-/// linear-tui's own terminal, "because no hand-off command is set". No
+/// lineup's own terminal, "because no hand-off command is set". No
 /// other row gives a reason. Credentials (`auth`) are never listed, even when the file holds some.
 pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec<Row> {
     DEFINITIONS
@@ -104,7 +104,7 @@ pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec
 
 /// Where agents start when the file does not say, and why: the hand-off
 /// command when one is set under `[agent]` or for `directory`, else
-/// linear-tui's own terminal. A blank command counts as none, as config
+/// lineup's own terminal. A blank command counts as none, as config
 /// reads it.
 fn unset_terminal(settings: &Settings, directory: Option<&str>) -> (&'static str, &'static str) {
     let set = |key: Key| matches!(settings.values.get(&key), Some(Value::Text(text)) if !text.trim().is_empty());
@@ -148,10 +148,10 @@ fn default_value(definition: &Definition) -> Option<Value> {
 
 /// **Change a setting**: give one a new value, or unset it.
 ///
-/// A key that does not parse or that linear-tui has no setting for is
+/// A key that does not parse or that lineup has no setting for is
 /// refused, and so is a directory placeholder (`*`) used as if it were a
 /// path. A key under `auth` is refused too: credentials are changed with
-/// `linear-tui auth`. Text is kept as typed, trimmed, and text that is empty
+/// `lineup auth`. Text is kept as typed, trimmed, and text that is empty
 /// after trimming is refused: unset it instead. A number must be a whole
 /// number inside its range, and the refusal names the range. A custom
 /// agent command (`Words`) is text too, but only plain words separated by
@@ -189,7 +189,7 @@ fn default_value(definition: &Definition) -> Option<Value> {
 /// its turn, and is judged and written once that one is done; switching
 /// workspace or quitting waits until every change asked for is written, so
 /// none is dropped. Two programs changing config.toml at once (the screen
-/// and `linear-tui config`, or two linear-tuis) take turns, so neither loses
+/// and `lineup config`, or two lineups) take turns, so neither loses
 /// the other's change; a change that cannot take its turn within a couple
 /// of seconds fails, saying so, and writes nothing.
 pub fn change(settings: &Settings, key: &str, value: Option<&str>) -> Result<Change, Refusal> {
@@ -276,7 +276,7 @@ pub struct DirectoryEntry<'a> {
 }
 
 /// **Find a folder's directory settings**: which `[workspaces."<path>"]`
-/// entry applies to linear-tui run in `folder`, of the repository
+/// entry applies to lineup run in `folder`, of the repository
 /// `repository` (the folder itself outside git).
 ///
 /// The folder's own entry wins. Else the entry of the nearest folder above
@@ -293,7 +293,7 @@ pub struct DirectoryEntry<'a> {
 /// repository's: an entry for the worktree's top folder does not apply in
 /// its subfolders. With no entry that applies, the
 /// answer is none, and a setting changed there is filed under a new entry
-/// for the repository's root. The Settings screen, `linear-tui config`, and
+/// for the repository's root. The Settings screen, `lineup config`, and
 /// the directory's commands all resolve a folder this way, so a subfolder
 /// reaches the same entry from each. This is how a folder is read, and how
 /// a change is filed when no path is named (the screen's "This directory",
@@ -320,7 +320,7 @@ pub fn directory_entry<'a>(
 
 /// **Name a folder's directory settings**: the entry a change goes to when
 /// the key names the folder's path outright
-/// (`linear-tui config set 'workspaces."~/dev/app/web".team' WEB`).
+/// (`lineup config set 'workspaces."~/dev/app/web".team' WEB`).
 ///
 /// It is exactly that folder's own entry, whatever applies to the folder
 /// when it is read: an entry of a folder above it is never set or unset in
@@ -502,7 +502,7 @@ mod tests {
             let refusal = change(&Settings::default(), text, Some("x")).unwrap_err();
             assert_eq!(
                 refusal.to_string(),
-                format!("No such setting: {text} (see `linear-tui config list`)"),
+                format!("No such setting: {text} (see `lineup config list`)"),
             );
         }
     }
@@ -523,7 +523,7 @@ mod tests {
         let refusal = change(&Settings::default(), "auth.api_key", Some("x")).unwrap_err();
         assert_eq!(
             refusal.to_string(),
-            "auth.api_key is not changed here: use `linear-tui auth`"
+            "auth.api_key is not changed here: use `lineup auth`"
         );
     }
 
@@ -717,7 +717,7 @@ mod tests {
         rows.iter().find(|r| r.key == key(key_text)).unwrap()
     }
 
-    /// Unset, where agents start is linear-tui's own terminal when no
+    /// Unset, where agents start is lineup's own terminal when no
     /// hand-off command is set, and the row says why.
     #[test]
     fn an_unset_terminal_is_embedded_with_no_hand_off_command() {

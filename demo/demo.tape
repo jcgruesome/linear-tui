@@ -1,5 +1,5 @@
 # Demo recording for the README. Run through demo/record.sh, which points
-# linear-tui at the demo workspace and builds the binary first:
+# lineup at the demo workspace and builds the binary first:
 #
 #   LINEAR_DEMO_TEAM=<team name> demo/record.sh
 #
@@ -8,7 +8,7 @@
 
 Output assets/demo.gif
 
-Require linear-tui
+Require lineup
 
 Set Shell "bash"
 Set FontSize 15
@@ -21,7 +21,7 @@ Set CursorBlink false
 
 # Launch off camera so the recording opens on a loaded list.
 Hide
-Type "clear && linear-tui"
+Type "clear && lineup"
 Enter
 Wait+Screen@20s /In Progress/
 Sleep 500ms

@@ -94,23 +94,23 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf ../../../linear-tui-${{ matrix.target }}.tar.gz linear-tui
+          tar czf ../../../lineup-${{ matrix.target }}.tar.gz lineup
           cd ../../..
-          shasum -a 256 linear-tui-${{ matrix.target }}.tar.gz > linear-tui-${{ matrix.target }}.tar.gz.sha256
+          shasum -a 256 lineup-${{ matrix.target }}.tar.gz > lineup-${{ matrix.target }}.tar.gz.sha256
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/linear-tui.exe" -DestinationPath "linear-tui-${{ matrix.target }}.zip"
-          (Get-FileHash "linear-tui-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower() + "  linear-tui-${{ matrix.target }}.zip" | Out-File "linear-tui-${{ matrix.target }}.zip.sha256" -Encoding utf8
+          Compress-Archive -Path "target/${{ matrix.target }}/release/lineup.exe" -DestinationPath "lineup-${{ matrix.target }}.zip"
+          (Get-FileHash "lineup-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower() + "  lineup-${{ matrix.target }}.zip" | Out-File "lineup-${{ matrix.target }}.zip.sha256" -Encoding utf8
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ fromJSON(needs.release-plz.outputs.releases)[0].tag }}
           files: |
-            linear-tui-*.tar.gz
-            linear-tui-*.tar.gz.sha256
-            linear-tui-*.zip
-            linear-tui-*.zip.sha256
+            lineup-*.tar.gz
+            lineup-*.tar.gz.sha256
+            lineup-*.zip
+            lineup-*.zip.sha256
