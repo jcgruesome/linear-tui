@@ -1,6 +1,6 @@
 [package]
 name = "lineup-tui"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.88"
 description = "An unofficial terminal client for Linear: issues, projects, and cycles with Linear's shortcuts, and context for your coding agent"
