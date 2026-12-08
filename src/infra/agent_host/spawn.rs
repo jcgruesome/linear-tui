@@ -244,7 +244,7 @@ fn host_command(start: &HostStart, state: &Path) -> Result<tokio::process::Comma
         .arg("--")
         .args(&start.command)
         .current_dir("/")
-        .env(STATE_DIR_ENV, state)
+        .envs(crate::name::twinned([(STATE_DIR_ENV, state)]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

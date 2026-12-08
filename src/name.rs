@@ -89,6 +89,45 @@ pub mod env {
     pub const STATE_DIR: &str = concat!(env_prefix!(), "STATE_DIR");
 }
 
+/// The names the app went by as linear-tui, before Lineup. Lineup never
+/// reads its folders silently: `lineup migrate` copies them, and the start
+/// check refuses until that is done. Its variables are handed out beside
+/// Lineup's for one minor release ([`twinned`]), and one set alone in place
+/// of Lineup's is refused.
+pub mod old {
+    /// The prefix of its variables.
+    pub const ENV_PREFIX: &str = "LINEAR_TUI_";
+}
+
+/// The name `var`, one of Lineup's variables, had under linear-tui
+/// (`LINEUP_ISSUE` → `LINEAR_TUI_ISSUE`); `None` for any other variable.
+pub fn twin(var: &str) -> Option<String> {
+    var.strip_prefix(env_prefix!())
+        .map(|rest| format!("{}{rest}", old::ENV_PREFIX))
+}
+
+/// `vars` with each of Lineup's variables followed by its linear-tui twin,
+/// set to the same value, so recipes written for linear-tui keep working
+/// for one minor release. Other variables pass through alone. Every
+/// variable the app hands out goes through here, so the two names can
+/// never differ.
+pub fn twinned<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Vec<(String, V)>
+where
+    K: AsRef<str>,
+    V: Clone,
+{
+    let mut out = Vec::new();
+    for (key, value) in vars {
+        let key = key.as_ref();
+        let twin = twin(key);
+        out.push((key.to_string(), value.clone()));
+        if let Some(twin) = twin {
+            out.push((twin, value));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +157,45 @@ mod tests {
         assert_eq!(env::AGENT_COMMANDS, "LINEUP_AGENT_COMMANDS");
         assert_eq!(env::PANE, "LINEUP_PANE");
         assert_eq!(env::STATE_DIR, "LINEUP_STATE_DIR");
+        assert_eq!(old::ENV_PREFIX, "LINEAR_TUI_");
+    }
+
+    /// Every variable Lineup hands out is handed out under linear-tui's
+    /// name too, with the same value, right after its own.
+    #[test]
+    fn every_variable_has_its_linear_tui_twin() {
+        let all = [
+            env::ISSUE,
+            env::TITLE,
+            env::URL,
+            env::BRANCH,
+            env::SLUG,
+            env::PROMPT_FILE,
+            env::WORKSPACE,
+            env::AGENT,
+            env::AGENT_COMMAND,
+            env::AGENT_PROFILE_VAR,
+            env::AGENT_COMMANDS,
+            env::PANE,
+            env::STATE_DIR,
+        ];
+        for var in all {
+            let rest = var.strip_prefix("LINEUP_").unwrap();
+            assert_eq!(
+                twinned([(var, "v")]),
+                [(var.to_string(), "v"), (format!("LINEAR_TUI_{rest}"), "v")]
+            );
+        }
+    }
+
+    /// A variable that is not Lineup's, such as an agent's profile
+    /// variable, is handed out alone.
+    #[test]
+    fn another_variable_has_no_twin() {
+        assert_eq!(twin("CLAUDE_CONFIG_DIR"), None);
+        assert_eq!(
+            twinned([("CLAUDE_CONFIG_DIR", "/p")]),
+            [("CLAUDE_CONFIG_DIR".to_string(), "/p")]
+        );
     }
 }

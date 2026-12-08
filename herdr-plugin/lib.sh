@@ -32,6 +32,12 @@ fail() {
 
 command -v jq >/dev/null 2>&1 || fail "jq is required but not on PATH"
 
+# config.env written for linear-tui names the binary LINEAR_TUI_BIN, which
+# this plugin does not read: refuse rather than run some other lineup.
+if [ -n "${LINEAR_TUI_BIN:-}" ] && [ -z "$LINEUP_BIN" ]; then
+  fail "LINEAR_TUI_BIN is set, but the plugin reads LINEUP_BIN; rename it in config.env"
+fi
+
 # The lineup binary: LINEUP_BIN, else the first on PATH.
 lineup_bin() {
   if [ -n "$LINEUP_BIN" ]; then

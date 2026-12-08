@@ -162,6 +162,13 @@ pub fn start_with(
             // written, whatever set the state directory.
             "--env".to_string(),
             format!("{}={}", crate::name::env::STATE_DIR, utf8(state_dir)?),
+            // And under linear-tui's name, for one release.
+            "--env".to_string(),
+            format!(
+                "{}={}",
+                crate::name::twin(crate::name::env::STATE_DIR).expect("Lineup's own variable"),
+                utf8(state_dir)?
+            ),
             "--command".to_string(),
             text,
         ])
@@ -548,6 +555,8 @@ mod tests {
                 lab.repo().display().to_string(),
                 "--env".into(),
                 format!("LINEUP_STATE_DIR={}", lab.state().display()),
+                "--env".into(),
+                format!("LINEAR_TUI_STATE_DIR={}", lab.state().display()),
                 "--command".into(),
                 text,
             ]]

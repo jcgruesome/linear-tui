@@ -241,16 +241,17 @@ mod unix {
     use crate::core::entity::{WorktreePlan, slug};
     use crate::infra::launch::file::LaunchFile;
 
-    /// The variables `worktree_command` and `setup` are told the issue in.
-    type IssueVars = [(&'static str, String); 4];
+    /// The variables `worktree_command` and `setup` are told the issue in,
+    /// each with its linear-tui twin.
+    type IssueVars = Vec<(String, String)>;
 
     pub(super) fn run(launch: &LaunchFile, words: &[String]) -> Failure {
-        let vars: IssueVars = [
+        let vars: IssueVars = crate::name::twinned([
             (crate::name::env::ISSUE, launch.identifier.clone()),
             (crate::name::env::BRANCH, launch.branch.clone()),
             (crate::name::env::TITLE, launch.title.clone()),
             (crate::name::env::SLUG, slug(&launch.branch)),
-        ];
+        ]);
         let plan = WorktreePlan::from(launch.worktree.clone());
         let (worktree, made) = match make_worktree(&launch.repository, &plan, &vars) {
             Ok(found) => found,

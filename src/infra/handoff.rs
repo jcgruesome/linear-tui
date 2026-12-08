@@ -92,7 +92,15 @@ async fn launch_in(
             envs.push((crate::name::env::AGENT_PROFILE_VAR, (*var).into()));
         }
     }
-    run(command, envs, &dir, &name, workspace, limit).await
+    run(
+        command,
+        crate::name::twinned(envs),
+        &dir,
+        &name,
+        workspace,
+        limit,
+    )
+    .await
 }
 
 /// Refuse a profile folder the agent could not use, before anything is
@@ -144,7 +152,15 @@ pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
         (crate::name::env::PANE, show.pane.clone().into()),
         (crate::name::env::WORKSPACE, workspace.clone().into()),
     ];
-    run(&show.command, envs, &dir, &name, &workspace, LIMIT).await
+    run(
+        &show.command,
+        crate::name::twinned(envs),
+        &dir,
+        &name,
+        &workspace,
+        LIMIT,
+    )
+    .await
 }
 
 /// Run the show command for `show`.
@@ -158,7 +174,7 @@ pub async fn show(_show: &crate::core::entity::Show) -> Result<()> {
 #[cfg(unix)]
 async fn run(
     command: &str,
-    envs: Vec<(&str, std::ffi::OsString)>,
+    envs: Vec<(String, std::ffi::OsString)>,
     dir: &Path,
     name: &str,
     workspace: &Path,

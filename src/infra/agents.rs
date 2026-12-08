@@ -77,7 +77,10 @@ fn list(command: &str, workspace: &Path, commands: &str, limit: Duration) -> Vec
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
-        .env(crate::name::env::AGENT_COMMANDS, commands)
+        .envs(crate::name::twinned([(
+            crate::name::env::AGENT_COMMANDS,
+            commands,
+        )]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
