@@ -1351,6 +1351,7 @@ dependencies = [
  "directories",
  "fd-lock",
  "ghostty-vt",
+ "libc",
  "open",
  "portable-pty",
  "proptest",
