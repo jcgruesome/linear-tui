@@ -1,4 +1,4 @@
-//! What linear-tui tells the terminal it runs in, beyond drawing: that a
+//! What lineup tells the terminal it runs in, beyond drawing: that a
 //! hand-off is under way, and how it ended; and what it asks of it: its
 //! colours, for an agent's pane.
 //!
@@ -15,7 +15,7 @@ pub enum Signal {
     Busy,
     /// The work is over.
     Idle,
-    /// A desktop notification. Terminals show it when linear-tui is not the
+    /// A desktop notification. Terminals show it when lineup is not the
     /// pane in front.
     Notify { title: String, body: String },
 }
@@ -81,7 +81,7 @@ pub struct OuterColours {
 #[cfg(all(unix, feature = "agent-terminal"))]
 const COLOUR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 
-/// Ask the terminal linear-tui runs in for its default colours, so an
+/// Ask the terminal lineup runs in for its default colours, so an
 /// agent's pane can answer the agent's colour queries with them. Call with
 /// raw mode on and before anything else reads the terminal's input: the
 /// query goes to `output` and the answers are read straight from `input`,
@@ -90,7 +90,7 @@ const COLOUR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 /// `limit` whatever the terminal does: `input` is read only once poll says
 /// it has input, and a signal that interrupts the wait (a window resize)
 /// only resumes it. A terminal that has not answered DA1 within `limit`
-/// gives no colours; an answer that comes later reaches linear-tui as key
+/// gives no colours; an answer that comes later reaches lineup as key
 /// presses, which `event::LateAnswer` drops.
 ///
 /// Everything else read during the wait is lost: keys typed in that moment,
@@ -98,7 +98,7 @@ const COLOUR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 /// back to crossterm, which reads the terminal from then on.
 ///
 /// The colours are a capability a terminal may or may not offer, not
-/// something linear-tui needs: one that cannot be asked (an error writing
+/// something lineup needs: one that cannot be asked (an error writing
 /// the query, polling or reading) gives no colours, with a warning in the
 /// log, and the launch goes on. The agent then hears the host's own.
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -279,7 +279,7 @@ mod tests {
             [
                 Signal::Idle,
                 Signal::Notify {
-                    title: "linear-tui".into(),
+                    title: "Lineup".into(),
                     body: "ENG-42: handed off".into()
                 }
             ]
@@ -376,8 +376,8 @@ mod tests {
         assert_eq!(readiness(F::empty()), Ready::Wait);
     }
 
-    /// A pseudo-terminal pair, in raw mode as linear-tui keeps its own:
-    /// `ours` is linear-tui's side, `theirs` the terminal's.
+    /// A pseudo-terminal pair, in raw mode as lineup keeps its own:
+    /// `ours` is lineup's side, `theirs` the terminal's.
     #[cfg(all(unix, feature = "agent-terminal"))]
     fn terminal_pair() -> (std::fs::File, std::fs::File) {
         use rustix::fs::{Mode, OFlags, open};
@@ -520,12 +520,9 @@ mod tests {
     #[test]
     fn a_notification_cannot_break_out_of_its_sequence() {
         let signal = Signal::Notify {
-            title: "linear-tui".into(),
+            title: "lineup".into(),
             body: "a;b\x07c\x1bd".into(),
         };
-        assert_eq!(
-            encode(&signal, false),
-            "\x1b]777;notify;linear-tui;a b c d\x07"
-        );
+        assert_eq!(encode(&signal, false), "\x1b]777;notify;lineup;a b c d\x07");
     }
 }

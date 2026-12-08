@@ -4,7 +4,7 @@
 //! directory under the state dir:
 //!
 //! ```text
-//! ~/.local/state/linear-tui/workspaces/<name>-<hash>/<pid>.json
+//! ~/.local/state/lineup/workspaces/<name>-<hash>/<pid>.json
 //! ```
 //!
 //! Two instances in one repository therefore never overwrite each other. A
@@ -35,11 +35,21 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 /// How many snapshots a workspace keeps besides the live instances' own.
 const KEEP: usize = 4;
 
-/// Where linear-tui keeps state that is neither config nor cache:
-/// `$XDG_STATE_HOME/linear-tui` on Linux, the local data directory elsewhere.
+/// Where lineup keeps state that is neither config nor cache:
+/// `$XDG_STATE_HOME/lineup` on Linux, the local data directory elsewhere.
+///
+/// Only [`STATE_DIR_ENV`] is read. linear-tui's name for it, set alone or
+/// to another folder, is refused rather than ignored: the user meant a
+/// folder, and silently using another would hide their state.
 pub fn state_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(STATE_DIR_ENV).filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir));
+    let old = name::twin(STATE_DIR_ENV).expect("Lineup's own variable");
+    let chosen = chosen_state_dir(
+        std::env::var_os(STATE_DIR_ENV),
+        std::env::var_os(&old),
+        &old,
+    )?;
+    if let Some(dir) = chosen {
+        return Ok(dir);
     }
     let dirs = ProjectDirs::from(name::QUALIFIER, name::ORGANIZATION, name::APPLICATION)
         .context("Failed to determine state directory")?;
@@ -47,6 +57,68 @@ pub fn state_dir() -> Result<PathBuf> {
         .state_dir()
         .unwrap_or_else(|| dirs.data_local_dir())
         .to_path_buf())
+}
+
+/// The state folder the environment chooses: `new`, Lineup's variable,
+/// with `old`, linear-tui's (named `old_name`), set to the same folder or
+/// not at all. An empty value counts as unset. `None` when neither is set.
+fn chosen_state_dir(
+    new: Option<std::ffi::OsString>,
+    old: Option<std::ffi::OsString>,
+    old_name: &str,
+) -> Result<Option<PathBuf>> {
+    let new = new.filter(|d| !d.is_empty());
+    let old = old.filter(|d| !d.is_empty());
+    match (new, old) {
+        (None, Some(_)) => {
+            anyhow::bail!("{old_name} is set, but Lineup reads {STATE_DIR_ENV}; rename it.")
+        }
+        (Some(new), Some(old)) if new != old => anyhow::bail!(
+            "{old_name} and {STATE_DIR_ENV} name different folders; Lineup reads \
+             {STATE_DIR_ENV}: unset {old_name}."
+        ),
+        (new, _) => Ok(new.map(PathBuf::from)),
+    }
+}
+
+#[cfg(test)]
+mod state_dir_tests {
+    use super::*;
+
+    /// linear-tui's state variable set alone is refused, naming the one
+    /// Lineup reads.
+    #[test]
+    fn the_old_state_variable_alone_is_refused() {
+        let error = chosen_state_dir(None, Some("/s".into()), "LINEAR_TUI_STATE_DIR")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "LINEAR_TUI_STATE_DIR is set, but Lineup reads LINEUP_STATE_DIR; rename it."
+        );
+    }
+
+    /// The two variables naming different folders are refused.
+    #[test]
+    fn the_two_state_variables_differing_are_refused() {
+        let error = chosen_state_dir(Some("/a".into()), Some("/b".into()), "LINEAR_TUI_STATE_DIR")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("name different folders"), "{error}");
+    }
+
+    /// The two variables naming one folder, as a host started by Lineup
+    /// is given them, choose it; Lineup's alone chooses it too, and empty
+    /// values count as unset.
+    #[test]
+    fn the_state_variable_chooses_its_folder() {
+        let both = chosen_state_dir(Some("/a".into()), Some("/a".into()), "OLD").unwrap();
+        assert_eq!(both, Some(PathBuf::from("/a")));
+        let alone = chosen_state_dir(Some("/a".into()), None, "OLD").unwrap();
+        assert_eq!(alone, Some(PathBuf::from("/a")));
+        let empty = chosen_state_dir(Some("".into()), Some("".into()), "OLD").unwrap();
+        assert_eq!(empty, None);
+    }
 }
 
 /// The workspace `cwd` belongs to: the repository it is checked out from,

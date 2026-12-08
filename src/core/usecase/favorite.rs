@@ -13,7 +13,7 @@ use crate::core::store::Store;
 pub enum Request {
     /// The user's favorites.
     Favorites,
-    /// Show a favorite linear-tui has no page for on linear.app.
+    /// Show a favorite lineup has no page for on linear.app.
     OpenInBrowser(String),
 }
 
@@ -40,7 +40,7 @@ pub enum Target {
     Project(Box<Project>),
     Cycle(Cycle),
     Issue(IssueRef),
-    /// Something linear-tui has no page for — a document, a label — on
+    /// Something lineup has no page for — a document, a label — on
     /// linear.app.
     Browser(String),
     /// Something with neither a page here nor a URL.
@@ -64,7 +64,7 @@ impl PartialEq for Target {
     }
 }
 
-/// **Know my favorites.** Asked for as linear-tui starts: the sidebar shows
+/// **Know my favorites.** Asked for as lineup starts: the sidebar shows
 /// them whatever page is open.
 pub fn load() -> Request {
     Request::Favorites
@@ -273,7 +273,7 @@ mod tests {
     }
 
     /// A team's projects open as its Projects page; a predefined page
-    /// linear-tui has no page for opens on linear.app.
+    /// lineup has no page for opens on linear.app.
     #[test]
     fn a_teams_projects_open_as_the_page_and_other_pages_in_the_browser() {
         assert_eq!(

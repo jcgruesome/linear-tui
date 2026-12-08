@@ -1,8 +1,8 @@
 //! The hand-off to herdr, for the few actions that exist only inside it.
 //!
-//! linear-tui does not drive herdr. It leaves a request in its own state
+//! lineup does not drive herdr. It leaves a request in its own state
 //! directory and asks the plugin to pick it up with
-//! `herdr plugin action invoke k1-c.linear-tui.deliver`; the plugin's scripts
+//! `herdr plugin action invoke jcgruesome.lineup.deliver`; the plugin's scripts
 //! do the herdr work. Outside herdr (`HERDR_BIN_PATH` unset) none of this is
 //! reachable. The file formats are in `docs/herdr.md`.
 
@@ -18,7 +18,7 @@ use crate::infra::disk::snapshot;
 /// The plugin action that delivers what is in the outbox.
 pub const DELIVER: &str = concat!(crate::name::herdr_plugin!(), ".deliver");
 
-/// The running herdr, when linear-tui is inside one.
+/// The running herdr, when lineup is inside one.
 pub fn bin() -> Option<PathBuf> {
     std::env::var_os("HERDR_BIN_PATH")
         .filter(|p| !p.is_empty())
@@ -154,7 +154,7 @@ pub async fn deliver(handoff: &Handoff) -> Result<()> {
         } else {
             stderr
         };
-        bail!("the linear-tui herdr plugin did not run: {}", reason.trim());
+        bail!("the Lineup herdr plugin did not run: {}", reason.trim());
     }
     Ok(())
 }

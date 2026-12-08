@@ -7,7 +7,7 @@
 
 Output assets/palette.gif
 
-Require linear-tui
+Require lineup
 
 Set Shell "bash"
 Set FontSize 15
@@ -20,7 +20,7 @@ Set CursorBlink false
 
 # Launch off camera so the recording opens on a loaded list.
 Hide
-Type "clear && linear-tui"
+Type "clear && lineup"
 Enter
 Wait+Screen@20s /In Progress/
 Sleep 500ms

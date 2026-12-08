@@ -14,12 +14,12 @@ use crate::name::command;
 /// What the notes use cases ask of herdr.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Hand the notes' prompt to the agent beside linear-tui.
+    /// Hand the notes' prompt to the agent beside lineup.
     Deliver(Handoff),
 }
 
 /// Every prompt ends with this, so an agent that has never heard of
-/// linear-tui can still look closer.
+/// lineup can still look closer.
 pub const HINT: &str = concat!(
     "`",
     command!(),
@@ -35,7 +35,7 @@ act on Linear."
 /// Where sent notes went.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Delivery {
-    /// Inside herdr: handed to the agent beside linear-tui by this request.
+    /// Inside herdr: handed to the agent beside lineup by this request.
     Herdr(Request),
     /// Anywhere else: this text, for the clipboard.
     Clipboard(String),
@@ -105,7 +105,7 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
         .collect();
     let notes = lines.join("\n");
     let text =
-        format!("My notes on what I am looking at in linear-tui ({view}):\n\n{notes}\n\n({HINT})");
+        format!("My notes on what I am looking at in Lineup ({view}):\n\n{notes}\n\n({HINT})");
     Handoff::Prompt {
         text,
         notes,
@@ -126,7 +126,7 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// modes are not known, so the notes wait. A pane whose agent has exited, or
 /// whose connection is gone, takes nothing, and the notes go where they go
 /// with no pane: inside herdr the prompt is handed to the agent beside
-/// linear-tui; anywhere else it goes to the clipboard, to paste into
+/// lineup; anywhere else it goes to the clipboard, to paste into
 /// whichever agent the user runs. Once sent, the notes are gone.
 ///
 /// Notes pasted into a pane are not gone yet: they travel with the prompt
@@ -141,17 +141,17 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// to it: they wait, kept, so one paste never lands inside another.
 ///
 /// Handing the notes to an agent is the person's alone. Asked through the
-/// control channel (`control`: `linear-tui tui press` or `run`), sending is
+/// control channel (`control`: `lineup tui press` or `run`), sending is
 /// refused before anything else, the notes kept and nothing pasted or
 /// queued, wherever the prompt would reach an agent: inside herdr, where
 /// herdr's plugin prompts the agent with it, and while an agent's pane is
-/// open in linear-tui (`pane`, in any state), where the prompt would be
+/// open in lineup (`pane`, in any state), where the prompt would be
 /// pasted into the agent or the person's next paste would go to it. Outside
 /// herdr with no pane open the prompt only goes to the clipboard, which
 /// reaches no agent until the person pastes it, so the control channel may
 /// do that. Writing and discarding notes are never refused. Handing an issue
 /// off (`hand_off`) carries its notes to the new agent it starts, from the
-/// control channel too: `linear-tui issue handoff --note` does as much from
+/// control channel too: `lineup issue handoff --note` does as much from
 /// the command line.
 pub fn send(
     notes: &mut Notes,
@@ -285,13 +285,11 @@ mod tests {
              - **This view**: the top three are one bug"
         );
         assert!(
-            text.starts_with(
-                "My notes on what I am looking at in linear-tui (Engineering › Issues):"
-            )
+            text.starts_with("My notes on what I am looking at in Lineup (Engineering › Issues):")
         );
     }
 
-    /// Every prompt ends with the hint on linear-tui's own commands.
+    /// Every prompt ends with the hint on lineup's own commands.
     #[test]
     fn the_prompt_ends_with_the_hint() {
         let Handoff::Prompt { text, hint, .. } = prompt(&two_notes(), "Views".into()) else {

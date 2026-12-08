@@ -1,4 +1,4 @@
-//! `linear-tui agent launch [--keep-open] <launch file> -- <agent words…>`:
+//! `lineup agent launch [--keep-open] <launch file> -- <agent words…>`:
 //! run inside the agent's terminal, so everything slow or failing is seen
 //! there.
 //!
@@ -6,15 +6,15 @@
 //! make the worktree (or use the repository, for none); run `setup` in it
 //! with `sh -c`; then replace this process with the agent, the prompt its
 //! last argument. `worktree_command` and `setup` are the user's own shell
-//! text, told the issue in `LINEAR_TUI_ISSUE`, `LINEAR_TUI_BRANCH`,
-//! `LINEAR_TUI_TITLE` and `LINEAR_TUI_SLUG`; nothing is ever spliced into
+//! text, told the issue in `LINEUP_ISSUE`, `LINEUP_BRANCH`,
+//! `LINEUP_TITLE` and `LINEUP_SLUG`; nothing is ever spliced into
 //! them. The agent's words come from the command line, after `--`, and the
 //! profile variable reaches the agent alone.
 //!
 //! A step that fails stops the launch: nothing after it runs, and the
 //! failure names the step and any worktree already made, which is left in
 //! place. Before anything, the path given is checked to be a launch file
-//! linear-tui wrote ([`file::check`]); one that is not is refused untouched.
+//! lineup wrote ([`file::check`]); one that is not is refused untouched.
 //! Replacing the process needs a Unix system; elsewhere the launch is
 //! refused before the file is read.
 //!
@@ -141,7 +141,7 @@ pub fn launch_from_args(args: &[String]) -> Failure {
     failure
 }
 
-/// Refuse a path that is not a launch file linear-tui wrote, under the
+/// Refuse a path that is not a launch file lineup wrote, under the
 /// state directory the app uses, before it is read or deleted; the
 /// launch files' folder when it is one.
 #[cfg(unix)]
@@ -181,9 +181,7 @@ pub fn keep_open(failure: &Failure) -> i32 {
         None => match std::env::current_dir() {
             Ok(dir) => dir,
             Err(error) => {
-                return wait_for_enter(&format!(
-                    "linear-tui could not tell where it runs ({error})"
-                ));
+                return wait_for_enter(&format!("Lineup could not tell where it runs ({error})"));
             }
         },
     };
@@ -243,16 +241,17 @@ mod unix {
     use crate::core::entity::{WorktreePlan, slug};
     use crate::infra::launch::file::LaunchFile;
 
-    /// The variables `worktree_command` and `setup` are told the issue in.
-    type IssueVars = [(&'static str, String); 4];
+    /// The variables `worktree_command` and `setup` are told the issue in,
+    /// each with its linear-tui twin.
+    type IssueVars = Vec<(String, String)>;
 
     pub(super) fn run(launch: &LaunchFile, words: &[String]) -> Failure {
-        let vars: IssueVars = [
+        let vars: IssueVars = crate::name::twinned([
             (crate::name::env::ISSUE, launch.identifier.clone()),
             (crate::name::env::BRANCH, launch.branch.clone()),
             (crate::name::env::TITLE, launch.title.clone()),
             (crate::name::env::SLUG, slug(&launch.branch)),
-        ];
+        ]);
         let plan = WorktreePlan::from(launch.worktree.clone());
         let (worktree, made) = match make_worktree(&launch.repository, &plan, &vars) {
             Ok(found) => found,
@@ -465,13 +464,13 @@ mod tests {
         };
         assert_eq!(
             failure.to_string(),
-            "linear-tui: running setup failed: setup ended with exit status 3\n\
+            "lineup: running setup failed: setup ended with exit status 3\n\
              The worktree /w/eng-42 was left in place."
         );
         let reading = super::reading("x".into());
         assert_eq!(
             reading.to_string(),
-            "linear-tui: reading the launch file failed: x"
+            "lineup: reading the launch file failed: x"
         );
     }
 

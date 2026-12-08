@@ -192,7 +192,7 @@ impl Runtime {
         if ready.is_empty() {
             return;
         }
-        // The agent may read `linear-tui context` next: record the view it
+        // The agent may read `lineup context` next: record the view it
         // is about to be told of, rather than after the usual rest.
         if let Some(recorder) = &mut self.recorder
             && let Some(snapshot) = self.app.snapshot(&self.origin, timestamp_now())
@@ -271,7 +271,7 @@ impl Reach {
 
 /// Whether `request` would show an agent's terminal, send one back, or hand
 /// an agent text: open or close a pane, ask herdr to focus an agent's pane,
-/// run the `show` command, dock a cmux agent beside linear-tui or send it
+/// run the `show` command, dock a cmux agent beside lineup or send it
 /// back, or hand the notes to herdr's agent.
 pub(super) fn reaches_an_agent(request: &Request) -> bool {
     matches!(

@@ -30,7 +30,7 @@ pub(super) fn typed(code: KeyCode) -> KeyEvent {
 
 impl App {
     /// Text the person pasted, which reaches one of four places: the agent,
-    /// a text field of linear-tui, the filter of the palette or a picker, or
+    /// a text field of lineup, the filter of the palette or a picker, or
     /// nowhere. It only ever comes from the terminal, so the control channel
     /// is not asked about. A paste never submits, confirms, picks, or moves
     /// between fields.

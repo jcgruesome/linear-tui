@@ -55,7 +55,7 @@ mod watch;
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub use watch::HostWatch;
 
-/// The agents hosted by linear-tui. This build has none to list.
+/// The agents hosted by lineup. This build has none to list.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub async fn list() -> Result<Vec<Hosted>> {
     Err(anyhow!(NO_TERMINAL))
@@ -73,7 +73,7 @@ pub async fn stop(_identifier: &str) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))
 }
 
-/// `linear-tui agent host …`. This build cannot be a host.
+/// `lineup agent host …`. This build cannot be a host.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub fn serve_from_args(_args: &[String]) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))

@@ -250,8 +250,7 @@ mod tests {
     }
 
     fn store(name: &str) -> TokenStore {
-        let dir =
-            std::env::temp_dir().join(format!("linear-tui-tokens-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-tokens-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TokenStore::at(dir.join("tokens.json"))

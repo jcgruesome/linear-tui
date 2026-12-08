@@ -1,3 +1,3 @@
-//! What linear-tui keeps in files.
+//! What lineup keeps in files.
 
 pub mod snapshot;

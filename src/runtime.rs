@@ -63,7 +63,7 @@ pub struct Runtime {
     /// How a watch on cmux is started: [`CmuxWatch::start`], but in tests,
     /// where it is a stub's and the real cmux can never be reached.
     start_cmux: StartCmux,
-    /// The hosts linear-tui started, listed in the background; only once
+    /// The hosts lineup started, listed in the background; only once
     /// `watch_hosts` is called.
     #[cfg(all(unix, feature = "agent-terminal"))]
     hosts: Option<HostWatch>,
@@ -80,7 +80,7 @@ pub struct Runtime {
     /// Where the hosts are, for a pane to attach to; set by `watch_hosts`.
     #[cfg(all(unix, feature = "agent-terminal"))]
     state_dir: Option<PathBuf>,
-    /// The terminal linear-tui runs in's default colours, for a pane to
+    /// The terminal lineup runs in's default colours, for a pane to
     /// attach with, so the agent's colour queries are answered with them.
     /// None known until `set_outer_colours`: headless there are none.
     #[cfg(all(unix, feature = "agent-terminal"))]
@@ -99,7 +99,7 @@ pub struct Runtime {
     /// The frame last drawn, as text, for agents.
     frame: Vec<String>,
     size: (u16, u16),
-    /// What would act outside linear-tui — a browser, herdr — is held
+    /// What would act outside lineup — a browser, herdr — is held
     /// rather than done, when nobody is at the desktop (headless).
     hold_external: bool,
     held: Vec<String>,
@@ -193,7 +193,7 @@ impl Runtime {
         self.state_dir = Some(state_dir);
     }
 
-    /// The terminal linear-tui runs in's default colours, as it answered.
+    /// The terminal lineup runs in's default colours, as it answered.
     #[cfg(all(unix, feature = "agent-terminal"))]
     pub fn set_outer_colours(&mut self, colours: OuterColours) {
         self.outer_colours = colours;
@@ -204,7 +204,7 @@ impl Runtime {
         self.control = Some(commands);
     }
 
-    /// Hold what would act outside linear-tui instead of doing it.
+    /// Hold what would act outside lineup instead of doing it.
     pub fn hold_external(&mut self) {
         self.hold_external = true;
     }
@@ -450,7 +450,7 @@ impl Runtime {
     }
 }
 
-/// For a request that acts outside linear-tui rather than on Linear: what
+/// For a request that acts outside lineup rather than on Linear: what
 /// it would do, and the status line it ends with. A headless instance is
 /// worked only through the control channel, which is refused herdr's
 /// focus, the `show` command and the notes for herdr (`agent::jump`,
@@ -472,7 +472,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
                     format!("would hand {} off with `{command}`", launch.identifier)
                 }
                 Starter::Embedded(_) => format!(
-                    "would start the agent on {} in linear-tui's own terminal",
+                    "would start the agent on {} in Lineup's own terminal",
                     launch.identifier
                 ),
                 Starter::Cmux(_) => {
@@ -482,10 +482,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
             "Hand-off held: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::Dock(dock)) => Some((
-            format!(
-                "would dock the agent on {} beside linear-tui",
-                dock.identifier
-            ),
+            format!("would dock the agent on {} beside Lineup", dock.identifier),
             "Agent not moved: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((

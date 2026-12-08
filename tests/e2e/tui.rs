@@ -1,6 +1,6 @@
-//! A linear-tui for one scenario: the real binary, headless, signed in to a
+//! A lineup for one scenario: the real binary, headless, signed in to a
 //! test workspace with an API key, in a directory of its own — worked
-//! through `linear-tui tui …` exactly as an agent works one.
+//! through `lineup tui …` exactly as an agent works one.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,7 +21,7 @@ pub struct Tui {
     dir: PathBuf,
 }
 
-/// The screen as `linear-tui tui … --json` reports it.
+/// The screen as `lineup tui … --json` reports it.
 #[derive(Debug, Clone)]
 pub struct Screen(pub Value);
 
@@ -31,16 +31,16 @@ impl Tui {
     pub fn start(account: &Account, config: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "linear-tui-e2e-{}-{}",
+            "lineup-e2e-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        for sub in ["config/linear-tui", "state", "workspace"] {
+        for sub in ["config/lineup", "state", "workspace"] {
             std::fs::create_dir_all(dir.join(sub)).expect("the temp dir is writable");
         }
         std::fs::write(
-            dir.join("config/linear-tui/config.toml"),
+            dir.join("config/lineup/config.toml"),
             format!("[auth]\napi_key = {:?}\n\n{config}\n", account.api_key),
         )
         .expect("the temp dir is writable");
@@ -58,7 +58,7 @@ impl Tui {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
-            .expect("linear-tui starts");
+            .expect("Lineup starts");
         self.child = Some(child);
         self.wait_until_ready();
     }
@@ -79,7 +79,7 @@ impl Tui {
             }
             assert!(
                 Instant::now() < deadline,
-                "linear-tui did not come up within {STARTUP:?}"
+                "Lineup did not come up within {STARTUP:?}"
             );
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -98,7 +98,7 @@ impl Tui {
     fn tui(&self, args: &[&str]) -> Screen {
         let screen = self
             .try_tui(args)
-            .unwrap_or_else(|e| panic!("linear-tui tui {}: {e}", args.join(" ")));
+            .unwrap_or_else(|e| panic!("lineup tui {}: {e}", args.join(" ")));
         screen.fail_if_rate_limited();
         screen
     }
@@ -107,7 +107,7 @@ impl Tui {
         self.tui(&["screen"])
     }
 
-    /// Press keys, in linear-tui's notation (`g m`, `<Enter>`, `<C-k>`).
+    /// Press keys, in lineup's notation (`g m`, `<Enter>`, `<C-k>`).
     pub fn press(&self, keys: &str) -> Screen {
         self.tui(&["press", keys])
     }
@@ -131,7 +131,7 @@ impl Tui {
         self.tui(&["open", issue])
     }
 
-    /// Any linear-tui command, as an agent in this workspace runs it.
+    /// Any lineup command, as an agent in this workspace runs it.
     pub fn cli(&self, args: &[&str]) -> Result<String, String> {
         let out = Command::new(bin())
             .args(args)
@@ -146,7 +146,7 @@ impl Tui {
         }
     }
 
-    /// An issue as Linear holds it now (`linear-tui issue show --json`).
+    /// An issue as Linear holds it now (`lineup issue show --json`).
     pub fn issue(&self, id: &str) -> Value {
         let text = self
             .cli(&["issue", "show", id, "--json"])
@@ -206,7 +206,7 @@ const SEARCH_INDEX_LAG: Duration = Duration::from_secs(120);
 
 /// The binary under test.
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_linear-tui")
+    env!("CARGO_BIN_EXE_lineup")
 }
 
 /// The environment an instance and its commands share: its own config and
@@ -214,14 +214,14 @@ fn bin() -> &'static str {
 fn env(dir: &Path) -> Vec<(&'static str, PathBuf)> {
     vec![
         ("XDG_CONFIG_HOME", dir.join("config")),
-        ("LINEAR_TUI_STATE_DIR", dir.join("state")),
+        ("LINEUP_STATE_DIR", dir.join("state")),
         ("HERDR_BIN_PATH", PathBuf::new()),
         ("HERDR_PANE_ID", PathBuf::new()),
     ]
 }
 
 impl Screen {
-    /// Stop the scenario, saying why, when linear-tui shows that Linear is
+    /// Stop the scenario, saying why, when lineup shows that Linear is
     /// rate limiting it: nothing after that would test what it claims to.
     pub fn fail_if_rate_limited(&self) {
         if self.text().contains("rate limiting requests") {

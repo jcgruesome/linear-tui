@@ -1,13 +1,14 @@
-# linear-tui documentation
+# Lineup documentation
 
-## Using linear-tui
+## Using Lineup
 
 | | |
 | --- | --- |
 | [Signing in](authentication.md) | Browser login, API keys, and your own Linear application |
 | [Keybindings](keybindings.md) | Shortcuts, the command palette, the mouse, and where they differ from Linear |
 | [Configuration](configuration.md) | `config.toml`, per-directory settings, themes, and file locations |
-| [Troubleshooting](troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents, `linear-tui tui`, and herdr |
+| [Upgrading from linear-tui](upgrading.md) | `lineup migrate`, the renamed variables, and reinstalling the plugins |
+| [Troubleshooting](troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents, `lineup tui`, and herdr |
 
 ## With coding agents
 
@@ -15,11 +16,11 @@
 | --- | --- |
 | [Working with coding agents](agents.md) | What an agent can see and do, how you hand it notes and issues, the agent's pane, hosted agents, and installing with the embedded terminal |
 | [Headless commands](cli.md) | `context`, `issue show / create / comment / status`, `tui` (working a running TUI), `--headless`, `open`, `paths`, and the output contract |
-| [Agent plugin](agent-plugin.md) | Teaching Claude Code and Codex about linear-tui through a SessionStart hook |
-| [herdr plugin](herdr.md) | linear-tui in a herdr pane: notes to the agent, agent states on issues, links, restarts |
-| [View snapshot](view-snapshot.md) | The file format behind "where you left off" and `linear-tui context` |
+| [Agent plugin](agent-plugin.md) | Teaching Claude Code and Codex about Lineup through a SessionStart hook |
+| [herdr plugin](herdr.md) | Lineup in a herdr pane: notes to the agent, agent states on issues, links, restarts |
+| [View snapshot](view-snapshot.md) | The file format behind "where you left off" and `lineup context` |
 
-## Working on linear-tui
+## Working on Lineup
 
 | | |
 | --- | --- |

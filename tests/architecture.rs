@@ -2,7 +2,7 @@
 //! where each layer is a directory:
 //!
 //! ```text
-//! src/core/         entity · store · usecase · message   what linear-tui is: no I/O
+//! src/core/         entity · store · usecase · message   what lineup is: no I/O
 //! src/interface/    tui · control · cli                  the ways in: a person, an agent, a script
 //! src/infra/        linear · herdr · disk · dispatch     the systems it calls on
 //! src/main.rs, src/runtime.rs, src/commands.rs          wire the ways in to the systems

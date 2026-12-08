@@ -1,8 +1,8 @@
-//! linear-tui instances and the views they record: which one a launch
+//! lineup instances and the views they record: which one a launch
 //! reopens, and which one an agent reads.
 //!
 //! [`to_reopen`] picks the view a new instance reopens ("relaunch where I
-//! left off"); [`to_report`] picks the view `linear-tui context` shows an
+//! left off"); [`to_report`] picks the view `lineup context` shows an
 //! agent ("what am I looking at"). Reading the records from disk and asking
 //! the system which processes run is for `crate::infra::disk::snapshot`.
 
@@ -51,7 +51,7 @@ pub fn to_reopen<'a>(
 }
 
 /// **An agent reads what I am looking at**: the instance whose view
-/// `linear-tui context` reports, and whether it is still open.
+/// `lineup context` reports, and whether it is still open.
 ///
 /// An instance still open comes first — the one that moved last, when
 /// several are. With none open, the last view recorded is reported, marked

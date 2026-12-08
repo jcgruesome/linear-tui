@@ -457,7 +457,9 @@ fn agent_command(start: &HostStart, env: &[(OsString, OsString)]) -> Result<Comm
     }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    command.env(crate::name::env::ISSUE, &start.identifier);
+    for (key, value) in crate::name::twinned([(crate::name::env::ISSUE, &start.identifier)]) {
+        command.env(key, value);
+    }
     Ok(command)
 }
 

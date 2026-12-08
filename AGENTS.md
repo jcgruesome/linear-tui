@@ -1,4 +1,4 @@
-# linear-tui
+# Lineup
 
 Linear.app TUI client written in Rust, built on ratatui, crossterm, tokio, and
 the Linear GraphQL API.
@@ -45,7 +45,7 @@ the pins current, so never add one by tag or branch.
 ## Project Structure
 
 `src/` is three directories, one per layer (see [Architecture](#architecture)):
-`core/` (what linear-tui is), `interface/` (the ways in), and `infra/` (the
+`core/` (what Lineup is), `interface/` (the ways in), and `infra/` (the
 systems it calls on). Beside them sit the entry point, the main loop that
 wires the two outer layers together, and what every outer layer is handed.
 
@@ -56,21 +56,22 @@ wires the two outer layers together, and what every outer layer is handed.
   carried out and answered, `pane.rs` the agent's pane served, `watch.rs`
   the watches on the `agents` command and on cmux, and `tests.rs` (with
   `tests/control.rs` and `tests/panes.rs`); `src/commands.rs` — the subcommands, assembled: `Infra`, the
-  `cli::Host` they run against, and `linear-tui auth …` in full (signing in
-  sets up the infra itself); `src/config.rs` — config file + theme
-  (`~/.config/linear-tui/config.toml`), and the writer that changes one key
+  `cli::Host` they run against, `lineup auth …` in full (signing in
+  sets up the infra itself), and `check_start`, which refuses to start
+  beside linear-tui's settings until `lineup migrate` has run; `src/config.rs` — config file + theme
+  (`~/.config/lineup/config.toml`), and the writer that changes one key
   of it at a time, every comment kept (`edit`, `edit_file`), each write
   taking `while_writing`'s lock so two processes take turns;
   `src/logging.rs`;
   `src/private_file.rs` — files only the user may read
 - `src/core/` — no terminal, no network, no files:
-  - `entity/` — what linear-tui is about: entities (with an id: `Issue`,
+  - `entity/` — what Lineup is about: entities (with an id: `Issue`,
     `Team`, `User`, `Project`, `Cycle`, `CustomView`, `Favorite`,
     `Instance`) and value objects (`Preset`, `Priority`, `IssueFilter`,
     `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
     `snapshot.rs`, and an agent's pane in `pane.rs`: `PaneScreen`, `PaneKey`
     with the leave key's spelling, `PaneCommand`, `PaneEvent`), one file per
-    aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as linear-tui reads
+    aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as Lineup reads
     and drives it (the shape of `cmux tree`, the workspace's command text,
     the moves of a dock). They
     keep serde derives with Linear's field names, so the API decodes
@@ -102,7 +103,7 @@ wires the two outer layers together, and what every outer layer is handed.
       target and call a use case), `cursor.rs`, `lists.rs` (list shapes,
       grouping, prefetch margins), `sidebar.rs`, `mouse.rs` (`App::click`),
       `input.rs`, `snapshot.rs` (capture the view) and `restore.rs` (reopen
-      it on launch, or open the issue `linear-tui open` names), `notes.rs`,
+      it on launch, or open the issue `lineup open` names), `notes.rs`,
       `agents.rs` (agents on issues, `g w`), `pane.rs` (an agent's pane as
       the app holds it: who has the keys, the exit guard, paste, scrolling,
       the wheel; `pane/paste.rs` a paste, `pane/tests.rs` its tests),
@@ -128,27 +129,28 @@ wires the two outer layers together, and what every outer layer is handed.
       `grouping.rs` — grouping of issue lists
   - `control/` — an agent working a running TUI: `mod.rs` the channel (a
     loopback port, a token in `<pid>.control`); `screen.rs` — the screen as
-    an agent reads it (`linear-tui tui screen`): the frame as text, focus,
+    an agent reads it (`lineup tui screen`): the frame as text, focus,
     what is open, the keys and commands here; `notation.rs` — the key
     notation agents press keys in. An agent's pane is reported as one line:
     `runtime/control.rs` blanks the pane's area in the frame
   - `cli/` — the headless commands for agents (`docs/cli.md`), against
     the `Host` port in `mod.rs` (Linear, the recorded views, the clock) —
     `context.rs` renders the view snapshot, `tui.rs` works the running TUI
-    (`linear-tui tui …`), `issue.rs` lists, searches, shows, creates,
+    (`lineup tui …`), `issue.rs` lists, searches, shows, creates,
     updates, comments on, and moves issues, and edits and deletes comments;
     `project.rs` lists, shows, creates, updates, and deletes projects and
-    their milestones; `config.rs` lists, reads, sets, and unsets settings;
+    their milestones; `config.rs` lists, reads, sets, and unsets settings; `migrate.rs` copies
+    linear-tui's settings to Lineup;
     `browse.rs` lists teams (and shows one), cycles, saved
     views, and favorites — all through `headless.rs`'s `Linear` port, which
     `commands.rs` backs with `dispatch::execute_request`; `agent.rs` starts,
-    lists, and stops hosted agents (`linear-tui agent …`), never asking
+    lists, and stops hosted agents (`lineup agent …`), never asking
     Linear; `resolve.rs` turns
     the names typed into teams, members, labels, projects, milestones,
     statuses, cycles, views, and parents; `args.rs` parses their arguments.
     Each command names the use cases it serves on a `Covers:` line, and
     `mod.rs` lists, with the reason, those no command needs
-- `src/infra/` — the systems linear-tui calls on:
+- `src/infra/` — the systems Lineup calls on:
   - `linear/` — Linear's GraphQL client (`client.rs`, `error.rs`;
     `decode_tests.rs` checks decoding against `tests/fixtures/`) and
     `auth/` — OAuth2 + PKCE, token storage, API key fallback
@@ -165,32 +167,34 @@ wires the two outer layers together, and what every outer layer is handed.
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
     binding marked `.herdr_only()` neither answers nor is listed unless
     `App::herdr` is set
-  - `settings.rs`: linear-tui's own settings in config.toml, read and
+  - `migrate.rs`: linear-tui's folders, surveyed and copied once into
+    Lineup's (`lineup migrate`); they are only ever read
+  - `settings.rs`: Lineup's own settings in config.toml, read and
     written one key at a time for the settings use cases; credentials are
     never read or written here
   - `handoff.rs`: the hand-off command (`terminal = "command"`): writes the
     first message to a private file under the state dir and runs the user's
-    `handoff` command with `sh -c`, the issue in `LINEAR_TUI_*` variables,
+    `handoff` command with `sh -c`, the issue in `LINEUP_*` variables,
     within a time limit
   - `cmux/`: `terminal = "cmux"`. `mod.rs` runs cmux as a program (never
     through a shell) and opens a workspace running the launcher; `agents.rs`
     lists the agents in cmux terminals (`ps`, `lsof`, `git`, no `jq`) in the
     background for the main loop (`CmuxWatch`); `dock.rs` docks an agent
-    beside linear-tui and sends one back; `support.rs` the stub `cmux`, `ps`
+    beside Lineup and sends one back; `support.rs` the stub `cmux`, `ps`
     and `lsof` its tests run against
-  - `launch/`: linear-tui's own hand-off (`terminal = "embedded"`).
+  - `launch/`: Lineup's own hand-off (`terminal = "embedded"`).
     `inspect.rs` looks at a repository before anything changes (git, its
     worktrees and remotes, the branch, the agent on `PATH`; never fetches);
     `file.rs` the private launch file a hand-off hands its launcher;
-    `launcher.rs` the hidden `linear-tui agent launch <file> -- <agent
+    `launcher.rs` the hidden `lineup agent launch <file> -- <agent
     words>`, which `main` runs before any runtime, as `agent host`: it makes
     the worktree, runs `setup`, and replaces itself with the agent; `mod.rs`
     writes the launch file and starts the launcher in a host
-  - `agent_host/`: agents in host processes of linear-tui's own, which
+  - `agent_host/`: agents in host processes of Lineup's own, which
     outlive it (behind the `agent-terminal` feature; without it every entry
     point fails with `NO_TERMINAL`). `host.rs` (with `host/connection.rs`)
     is the host: the agent on a PTY, a libghostty-vt terminal, a Unix
-    socket; `spawn.rs` starts one detached (`linear-tui agent host …`, which
+    socket; `spawn.rs` starts one detached (`lineup agent host …`, which
     `main` runs before any runtime), lists every host and stops one;
     `client.rs` asks, stops, and attaches; `protocol.rs` the frames;
     `files.rs` the sockets and the lock that keeps one host per issue;
@@ -253,7 +257,7 @@ does I/O:
 ```
 interface/   tui · control · cli                   the ways in       ─┐ both depend on core,
 infra/       linear · herdr · disk · dispatch      what it calls on  ─┘ not on each other
-core/        usecase → store → entity; message     what linear-tui is: no I/O
+core/        usecase → store → entity; message     what lineup is: no I/O
 main.rs, runtime.rs, commands.rs                  wire the ways in to what it calls on
 ```
 

@@ -190,7 +190,7 @@ async fn a_held_hand_off_is_no_longer_under_way() {
     assert_eq!(runtime.held, ["would hand ENG-42 off with `run`"]);
 }
 
-/// A headless instance holds a hand-off in linear-tui's own terminal as
+/// A headless instance holds a hand-off in lineup's own terminal as
 /// it holds a command's: nothing starts, the hand-off is no longer under
 /// way, and the answer says nobody is at the desktop.
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn a_headless_instance_holds_an_embedded_hand_off() {
     assert!(runtime.app.handing_off.is_none());
     assert_eq!(
         runtime.held,
-        ["would start the agent on ENG-42 in linear-tui's own terminal"]
+        ["would start the agent on ENG-42 in Lineup's own terminal"]
     );
     assert!(runtime.receive());
     assert_eq!(
@@ -280,7 +280,7 @@ async fn a_headless_instance_holds_a_cmux_hand_off() {
 /// the app takes it on: the change shows without a restart.
 #[tokio::test]
 async fn a_saved_setting_is_read_back_and_applied() {
-    let dir = std::env::temp_dir().join(format!("linear-tui-runtime-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lineup-runtime-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
@@ -320,10 +320,8 @@ fn runtime_watching_cmux(
     PathBuf,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
-    let dir = std::env::temp_dir().join(format!(
-        "linear-tui-runtime-cmux-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("lineup-runtime-cmux-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
@@ -466,11 +464,9 @@ async fn a_new_session_lists_the_agents_with_its_own_command() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
-    let path = std::env::temp_dir().join(format!(
-        "linear-tui-runtime-custom-{}.toml",
-        std::process::id()
-    ));
-    let agents = "agents = \"printf '{\\\"version\\\":1,\\\"agents\\\":[{\\\"pane\\\":\\\"p\\\",\\\"agent\\\":\\\"%s\\\",\\\"status\\\":\\\"working\\\"}]}' \\\"${LINEAR_TUI_AGENT_COMMANDS##* }\\\"\"\n";
+    let path =
+        std::env::temp_dir().join(format!("lineup-runtime-custom-{}.toml", std::process::id()));
+    let agents = "agents = \"printf '{\\\"version\\\":1,\\\"agents\\\":[{\\\"pane\\\":\\\"p\\\",\\\"agent\\\":\\\"%s\\\",\\\"status\\\":\\\"working\\\"}]}' \\\"${LINEUP_AGENT_COMMANDS##* }\\\"\"\n";
     std::fs::write(&path, format!("[agent]\n{agents}")).unwrap();
     let origin = Origin {
         workspace: std::env::temp_dir(),
@@ -479,7 +475,7 @@ async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
         herdr_pane: None,
     };
     let mut app = App::new(&Config::default());
-    // The custom agent's words are read for the directory linear-tui
+    // The custom agent's words are read for the directory lineup
     // runs in, as every hand-off setting is.
     app.directory = Some(crate::interface::tui::app::Directory {
         workspace: origin.workspace.clone(),
@@ -595,7 +591,7 @@ async fn answered(runtime: &mut Runtime) {
 /// and the next change saved is judged against the new reading.
 #[tokio::test]
 async fn a_file_changed_by_hand_is_read_again_and_written_against() {
-    let dir = std::env::temp_dir().join(format!("linear-tui-runtime-read-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lineup-runtime-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
@@ -666,8 +662,7 @@ async fn settle(runtime: &mut Runtime) {
 }
 
 fn scratch_config(name: &str, text: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("linear-tui-runtime-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lineup-runtime-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");

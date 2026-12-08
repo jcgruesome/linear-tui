@@ -1,16 +1,16 @@
 //! Coding agents working on issues, as herdr's plugin, the user's own
-//! command, or a host process of linear-tui's own report them.
+//! command, or a host process of lineup's own report them.
 //!
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
-//! opens a hosted agent's pane inside linear-tui, or [`dock`]s a cmux agent
+//! opens a hosted agent's pane inside lineup, or [`dock`]s a cmux agent
 //! beside it, for a person only. [`hand_off`] starts a new agent on an issue, and
 //! [`handed_off`] marks the issue picked up once it has started. [`start`],
-//! [`stop`] and [`list`] run the agents hosted by linear-tui itself.
+//! [`stop`] and [`list`] run the agents hosted by lineup itself.
 //! [`scroll`] says where a scroll in a hosted agent's pane goes.
 //! [`covering_pane_takes_the_keys`] says when a pane over the whole board
 //! takes the keys, and [`drive`] what an agent may do to a running
-//! linear-tui through its control channel while a pane is open.
+//! lineup through its control channel while a pane is open.
 
 use std::path::Path;
 
@@ -32,23 +32,23 @@ pub enum Request {
     /// Bring an agent's pane to the front.
     Focus { pane: String },
     /// Start a coding agent on an issue: run the user's hand-off command,
-    /// or linear-tui's launcher in its own terminal.
+    /// or lineup's launcher in its own terminal.
     Launch(Launch),
-    /// Look at a repository before a hand-off in linear-tui's own terminal.
+    /// Look at a repository before a hand-off in lineup's own terminal.
     Inspect(Inspect),
-    /// Run the user's show command, which brings an agent beside linear-tui
+    /// Run the user's show command, which brings an agent beside lineup
     /// or sends it back.
     Show(Show),
     /// Ask the host process to start an agent.
     StartHost(HostStart),
     /// Ask the host process to stop the agent on an issue.
     StopHost { identifier: String },
-    /// Show a hosted agent's terminal in a pane of linear-tui, in place of
+    /// Show a hosted agent's terminal in a pane of lineup, in place of
     /// any pane already open.
     OpenPane { identifier: String },
     /// Close the pane that shows an agent's terminal.
     ClosePane,
-    /// Dock a cmux agent beside linear-tui, or send it back ([`dock`]).
+    /// Dock a cmux agent beside lineup, or send it back ([`dock`]).
     Dock(Dock),
 }
 
@@ -71,7 +71,7 @@ pub struct HostedRows {
 /// that has exited marks its row as done for as long as its host keeps its
 /// last screen, which `g w` shows; it does not count as working, so its issue
 /// can be handed off again. One whose launch failed before the agent started
-/// (the worktree, `setup`, or the agent itself, in linear-tui's own
+/// (the worktree, `setup`, or the agent itself, in lineup's own
 /// terminal) marks its row as a failed launch, not as done, so it is not
 /// taken for an agent that finished; it counts as exited too.
 pub fn hosted_rows(hosted: &[Hosted], organization: Option<&str>) -> HostedRows {
@@ -101,7 +101,7 @@ fn has_exited(status: AgentStatus) -> bool {
 /// the branch spells the identifier in. When several agents work on one
 /// issue, the one shown is the one that needs the user most: an agent
 /// waiting for an answer comes before one at work, which comes before one
-/// that is done or idle. An agent hosted by linear-tui itself that is still
+/// that is done or idle. An agent hosted by lineup itself that is still
 /// running is the exception: it is shown before any other on the issue.
 pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a AgentLink> {
     agents
@@ -125,26 +125,26 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 ///
 /// Otherwise, when a hosted agent of `hosted` works on the issue, running or
 /// exited (an exited host lingers in the list, its last screen kept), `g w`
-/// opens its pane inside linear-tui; when the pane shows another issue, this
+/// opens its pane inside lineup; when the pane shows another issue, this
 /// swaps it. A build without the embedded terminal (`panes` false) says how
-/// to get one. An agent started by another version of linear-tui is not
+/// to get one. An agent started by another version of lineup is not
 /// shown: it runs on, and the user is told to stop it and start it again.
 ///
 /// With no hosted agent on the issue, `g w` goes where it went before.
 /// Without herdr, a `show` command or `terminal = "cmux"` (`cmux`), the user
 /// is told every way to reach an agent. When no agent works on the issue,
 /// the user is told so. The issue's agent is the one [`agent_for`] shows.
-/// An agent in cmux, with `terminal = "cmux"`, is docked beside linear-tui
-/// ([`dock`]); the dock is asked with what linear-tui docked last, which the
+/// An agent in cmux, with `terminal = "cmux"`, is docked beside lineup
+/// ([`dock`]); the dock is asked with what lineup docked last, which the
 /// caller keeps. Otherwise, inside herdr, herdr brings that agent's pane to
 /// the front. Elsewhere the user's own `show` command does it, told the
-/// issue and the agent's pane: it brings the agent beside linear-tui, or
+/// issue and the agent's pane: it brings the agent beside lineup, or
 /// sends back one already there. With `terminal = "cmux"` and no `show`
 /// command, an agent the `agents` command listed cannot be reached, and the
 /// user is told to set `show` for it.
 ///
 /// Only a person shows an agent's terminal. Asked through the control
-/// channel (`control`: `linear-tui tui press` or `run`), `g w` is refused
+/// channel (`control`: `lineup tui press` or `run`), `g w` is refused
 /// before anything else, whatever it would have done: it opens, closes or
 /// swaps no pane, asks herdr to focus no pane, docks no cmux agent, and
 /// runs no `show` command, since any of these can put an agent's terminal
@@ -212,37 +212,37 @@ pub fn jump(
     }
 }
 
-/// **Dock an agent beside linear-tui in cmux** (`g w`, and a person's
+/// **Dock an agent beside lineup in cmux** (`g w`, and a person's
 /// hand-off).
 ///
-/// `tree` is cmux's tree as just read, `tty` linear-tui's own terminal, and
-/// `docked` the agent linear-tui itself docked last in this run, if any.
+/// `tree` is cmux's tree as just read, `tty` lineup's own terminal, and
+/// `docked` the agent lineup itself docked last in this run, if any.
 /// The agent's terminal must be a cmux surface (`surface:7`) and the issue
-/// an identifier, else it is refused. linear-tui's place is the terminal on
+/// an identifier, else it is refused. lineup's place is the terminal on
 /// its tty: without one, or when cmux gives its pane no reference,
-/// linear-tui is not running in a cmux terminal and nothing moves. A ref
+/// lineup is not running in a cmux terminal and nothing moves. A ref
 /// names a workspace, pane or surface within a window (cmux takes
-/// `--window` as their context), so a dock is made within linear-tui's
+/// `--window` as their context), so a dock is made within lineup's
 /// window alone, every move naming it: when cmux gives that window no ref
 /// nothing moves, and an agent in another window (`agent_window`, as it was
 /// listed) is refused. A dock
-/// of linear-tui's own terminal (an agent sharing its tty, such as one
-/// suspended in the shell linear-tui runs in) is refused. The agent's
+/// of lineup's own terminal (an agent sharing its tty, such as one
+/// suspended in the shell lineup runs in) is refused. The agent's
 /// workspace is the one its terminal is in now: in none, its terminal is
-/// gone. When that is linear-tui's own workspace, the agent is already
+/// gone. When that is lineup's own workspace, the agent is already
 /// beside it and goes back: it is broken out to a workspace of its own,
 /// which is named after its issue once it shows. Otherwise the agent
-/// linear-tui docked last goes back first, named after its issue, but only
-/// when the tree still shows it in linear-tui's workspace and it is not
-/// this agent nor linear-tui's own terminal; nothing else in linear-tui's
+/// lineup docked last goes back first, named after its issue, but only
+/// when the tree still shows it in lineup's workspace and it is not
+/// this agent nor lineup's own terminal; nothing else in lineup's
 /// workspace is ever moved (a split the user placed there by hand stays),
-/// and after a restart nothing is sent back until linear-tui docks
-/// something. Then the agent joins linear-tui's pane and is split off to
-/// the right of it with the keys left on linear-tui. The workspace it left
+/// and after a restart nothing is sent back until lineup docks
+/// something. Then the agent joins lineup's pane and is split off to
+/// the right of it with the keys left on lineup. The workspace it left
 /// is closed only when a tree read after the move shows it still there and
 /// holding no surface of any kind: a workspace where anything else is (the
 /// user's editor, another agent, a browser) is left as it is, and a tree
-/// that cannot be read then closes nothing. linear-tui never closes a
+/// that cannot be read then closes nothing. lineup never closes a
 /// workspace on an assumption of what cmux would refuse.
 pub fn dock(
     tree: &CmuxTree,
@@ -375,7 +375,7 @@ pub enum Scrolled {
 /// program draws, has no scrollback: the wheel there does nothing unless the
 /// agent tracks the mouse, and a page key does nothing. A page key scrolls
 /// by a page (`page`, the pane's rows) whatever the agent tracks, since the
-/// keys are linear-tui's. An agent that has exited takes nothing: the wheel
+/// keys are lineup's. An agent that has exited takes nothing: the wheel
 /// scrolls its scrollback, or does nothing on the alternate screen, so its
 /// last words can still be read.
 ///
@@ -393,7 +393,7 @@ pub fn scroll(how: Scrolling, modes: PaneModes, exited: bool, page: u16) -> Scro
         Scrolling::Wheel { .. } if hears_the_wheel(modes) && !exited => return Scrolled::ToAgent,
         _ if modes.alternate_screen => return Scrolled::Nothing,
         Scrolling::Wheel { .. } => WHEEL_ROWS,
-        // A u16 always fits an isize on the platforms linear-tui builds for.
+        // A u16 always fits an isize on the platforms lineup builds for.
         Scrolling::Page { .. } => page as isize,
     };
     let (Scrolling::Wheel { up } | Scrolling::Page { up }) = how;
@@ -421,8 +421,8 @@ pub fn covering_pane_takes_the_keys(covers: bool, running: bool, control_acted_l
     covers && running && !control_acted_last
 }
 
-/// **Drive a running linear-tui through its control channel**
-/// (`linear-tui tui screen`, `press`, `type`, `run`, `open`, `quit`), while
+/// **Drive a running lineup through its control channel**
+/// (`lineup tui screen`, `press`, `type`, `run`, `open`, `quit`), while
 /// it shows an agent's pane.
 ///
 /// Only a person at the keyboard shows or reaches an agent's terminal. The
@@ -498,11 +498,11 @@ pub const PROMPT_LIMIT: usize = 96 * 1024;
 pub const WORKTREE_LINE: &str =
     "This worktree is the checkout for this issue. Do not create another.";
 
-/// **Hand an issue off to a coding agent** (`g h`, or `linear-tui issue
+/// **Hand an issue off to a coding agent** (`g h`, or `lineup issue
 /// handoff`).
 ///
 /// Until Linear has said who the user is, nothing is handed off, since the
-/// issue is to be assigned to them. An issue linear-tui does not hold cannot
+/// issue is to be assigned to them. An issue lineup does not hold cannot
 /// be handed off: there is nothing to tell the agent about it. An issue an
 /// agent already works on is not handed off a second time: the user is
 /// pointed to that agent instead. A hosted agent that has exited does not
@@ -510,7 +510,7 @@ pub const WORKTREE_LINE: &str =
 ///
 /// The agent's first message names the issue and its URL, carries every note
 /// the user wrote about the issue in the order written, and says in one
-/// sentence where linear-tui has the description and the comments. Notes
+/// sentence where lineup has the description and the comments. Notes
 /// about other issues or about the view stay behind. Nothing changes yet,
 /// neither the issue nor the notes: that waits until the agent has started
 /// ([`handed_off`]), so a hand-off that fails to start leaves everything as
@@ -527,23 +527,23 @@ pub const WORKTREE_LINE: &str =
 /// folder with no agent chosen.
 ///
 /// Where the agent starts is the setting `terminal` of the directory
-/// linear-tui runs in.
+/// lineup runs in.
 ///
 /// With `terminal = "command"`, the user's own hand-off command starts the
-/// agent, in a new terminal pane and its own checkout; linear-tui only runs
+/// agent, in a new terminal pane and its own checkout; lineup only runs
 /// it, with the issue's identifier, title, URL, and branch. Without a
 /// configured command the user is told which setting to add, before
-/// anything else. The agent is the one chosen for the directory linear-tui
+/// anything else. The agent is the one chosen for the directory lineup
 /// runs in; with none chosen, the launch names none and the command decides.
 /// Nothing below applies.
 ///
-/// With `terminal = "embedded"`, linear-tui starts the agent in its own
+/// With `terminal = "embedded"`, lineup starts the agent in its own
 /// terminal. A build without that terminal says how to get one, before
-/// anything else. The repository is the issue's team's: the one linear-tui
+/// anything else. The repository is the issue's team's: the one lineup
 /// runs in when it is one of the team's repositories, else the team's
-/// first; a team with no repositories set works in the one linear-tui runs
+/// first; a team with no repositories set works in the one lineup runs
 /// in. That repository's own settings apply, each from its own entry, else
-/// `[agent]`: for the repository linear-tui runs in, its own entry is the
+/// `[agent]`: for the repository lineup runs in, its own entry is the
 /// one that applies to the folder it runs in, as Settings shows it (a
 /// subfolder's or a worktree's own entry counts); for any other, the entry
 /// of its root. With no coding agent set, the user is told where to choose
@@ -554,7 +554,7 @@ pub const WORKTREE_LINE: &str =
 /// command needs that command. Notes so long that the agent's first
 /// message would pass 96 KiB are refused too, as the system would refuse to
 /// start the agent with them. An agent's program given as a relative path
-/// (`./bin/agent`) is refused: it would be looked for from linear-tui's
+/// (`./bin/agent`) is refused: it would be looked for from lineup's
 /// folder but run from the worktree.
 ///
 /// Then the repository is looked at first: the hand-off asks for that, and
@@ -582,7 +582,7 @@ pub const WORKTREE_LINE: &str =
 /// listed under. When a worktree is made, the prompt ends by saying it is
 /// the issue's checkout.
 ///
-/// With `terminal = "cmux"`, linear-tui opens a cmux workspace named after
+/// With `terminal = "cmux"`, lineup opens a cmux workspace named after
 /// the issue, running its launcher, which makes the checkout as the
 /// embedded terminal's does: every rule of `embedded` above applies, with
 /// these differences. No embedded terminal is needed. The identifier must
@@ -595,7 +595,7 @@ pub const WORKTREE_LINE: &str =
 /// `agent.cmux`. The launch names the cmux program and the agent commands
 /// its agents are listed by (every known agent's, and a custom agent's
 /// first word); the checkout is listed under no organisation, as no host
-/// of linear-tui's runs it.
+/// of lineup's runs it.
 pub fn hand_off(
     store: &Store,
     agents: &[AgentLink],
@@ -651,10 +651,10 @@ pub fn hand_off(
     }
 }
 
-/// Where a hand-off that runs linear-tui's own launcher starts it.
+/// Where a hand-off that runs lineup's own launcher starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// linear-tui's own terminal; `panes` is whether this build has it.
+    /// lineup's own terminal; `panes` is whether this build has it.
     Embedded { panes: bool },
     /// A cmux workspace.
     Cmux,
@@ -703,7 +703,7 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     (prompt, about.len())
 }
 
-/// The half of [`hand_off`] that runs linear-tui's own launcher, in its own
+/// The half of [`hand_off`] that runs lineup's own launcher, in its own
 /// terminal or in cmux.
 fn own_launcher(
     place: Place,
@@ -932,9 +932,9 @@ fn start_of(chosen: &Chosen) -> Result<Option<AgentStart>, Refusal> {
     }))
 }
 
-/// **Start a hosted agent** (`linear-tui agent start`).
+/// **Start a hosted agent** (`lineup agent start`).
 ///
-/// The host process of linear-tui runs the agent in `cwd`, which must exist,
+/// The host process of lineup runs the agent in `cwd`, which must exist,
 /// with `command`, which must not be empty. The issue is named by its
 /// identifier, such as ENG-123, in whatever case; the host is asked with it in
 /// upper case. A name that does not read as an identifier is refused. There
@@ -973,7 +973,7 @@ pub fn start(
     }))
 }
 
-/// **Stop a hosted agent** (`linear-tui agent stop`).
+/// **Stop a hosted agent** (`lineup agent stop`).
 ///
 /// The host of that issue is asked to stop its agent, whatever case names the
 /// issue; it is asked with the identifier in upper case. When no hosted agent
@@ -986,7 +986,7 @@ pub fn stop(hosted: &[Hosted], identifier: &str) -> Result<Request, Refusal> {
     Ok(Request::StopHost { identifier })
 }
 
-/// **List hosted agents** (`linear-tui agent list`).
+/// **List hosted agents** (`lineup agent list`).
 ///
 /// Every agent the host runs, running or exited, in order of their
 /// identifiers. One whose launch failed before the agent started says so,
@@ -1013,17 +1013,17 @@ pub struct PickedUp {
     /// Whether the state was kept only because its team's states were not
     /// known yet, though the issue had not started.
     pub states_unknown: bool,
-    /// The agent linear-tui started, as the user knows it, or `None` when
+    /// The agent lineup started, as the user knows it, or `None` when
     /// the settings chose none and the recipe decided.
     pub agent: Option<String>,
     /// The profile folder the agent ran under, as the user reads it, when
     /// one is set.
     pub profile: Option<String>,
     /// The identifier of the agent's pane, for an agent started in
-    /// linear-tui's own terminal; `None` for the user's hand-off command.
+    /// lineup's own terminal; `None` for the user's hand-off command.
     pub pane: Option<String>,
     /// The dock that would bring a cmux agent's new workspace beside
-    /// linear-tui, when its terminal was found; `None` for any other.
+    /// lineup, when its terminal was found; `None` for any other.
     pub dock: Option<Dock>,
     /// Why a cmux hand-off's new workspace cannot be docked, when it
     /// cannot; `None` for any other.
@@ -1076,23 +1076,23 @@ impl PickedUp {
 ///
 /// What was done comes back as one value, the changes to send to Linear
 /// and the words that say what happened, so every caller reports it alike.
-/// The words name the agent linear-tui started and, when one is set, the
+/// The words name the agent lineup started and, when one is set, the
 /// profile folder it ran under, the home directory written as `~`, so a
 /// hand-off under the wrong account shows at once. With no agent chosen in
 /// the settings, the recipe chose it, so the words name none. A hand-off
 /// that changed nothing in Linear still names its agent.
 ///
-/// An agent started in linear-tui's own terminal has a pane, named by the
+/// An agent started in lineup's own terminal has a pane, named by the
 /// issue's identifier, for the caller to open; one the user's command
 /// started, or one in a cmux workspace, has none. A cmux workspace whose
-/// terminal was found once it opened (linear-tui runs in cmux) can be
-/// docked beside linear-tui: the caller is given that dock, for the cmux
+/// terminal was found once it opened (lineup runs in cmux) can be
+/// docked beside lineup: the caller is given that dock, for the cmux
 /// program, the issue and that terminal. One that cannot be docked says why
-/// (linear-tui is not in a cmux terminal, cmux did not show the workspace,
+/// (lineup is not in a cmux terminal, cmux did not show the workspace,
 /// and so on), for the caller to say. Any other hand-off has neither.
 ///
-/// These rules are judged against the issue as linear-tui holds it when the
-/// command has run; it is not read again from Linear first. When linear-tui
+/// These rules are judged against the issue as lineup holds it when the
+/// command has run; it is not read again from Linear first. When lineup
 /// no longer holds the issue (the user moved to another list while the
 /// command ran), nothing in Linear is changed and the caller is told so;
 /// the notes that went along are still cleared, since the agent has them.
@@ -1403,7 +1403,7 @@ mod tests {
     // --------------------------------------------------------- hand off
 
     /// Settings for `terminal = "command"`: the hand-off command `command`,
-    /// and the agent `chosen` names for the directory linear-tui runs in.
+    /// and the agent `chosen` names for the directory lineup runs in.
     fn command_mode(command: Option<&str>, chosen: &Chosen) -> HandoffSettings {
         HandoffSettings {
             terminal: Terminal::Command,
@@ -1788,7 +1788,7 @@ mod tests {
              \n\
              - reproduce with an expired coupon first\n  then fix\n\
              \n\
-             (`linear-tui issue show ENG-42` has the description and the comments.)"
+             (`lineup issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 1);
         assert!(!launch.prompt.contains("unrelated"));
@@ -1804,7 +1804,7 @@ mod tests {
             "Work on ENG-42: Checkout fails on empty cart\n\
                  https://linear.app/acme/issue/ENG-42\n\
                  \n\
-                 (`linear-tui issue show ENG-42` has the description and the comments.)"
+                 (`lineup issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 0);
     }
@@ -1822,7 +1822,7 @@ mod tests {
         assert_eq!(launch.branch, "");
         assert_eq!(launch.url, "");
         assert!(launch.prompt.starts_with(
-            "Work on ENG-42: Checkout fails on empty cart\n\n(`linear-tui issue show ENG-42`"
+            "Work on ENG-42: Checkout fails on empty cart\n\n(`lineup issue show ENG-42`"
         ));
     }
 
@@ -2059,7 +2059,7 @@ mod tests {
         assert_eq!(started_by(&chosen).unwrap().name, "/opt/bin/mytool-chat");
     }
 
-    /// The words name the agent linear-tui started and the profile folder it
+    /// The words name the agent lineup started and the profile folder it
     /// ran under, as the user reads it.
     #[test]
     fn the_words_name_the_agent_and_its_profile_folder() {
@@ -2157,7 +2157,7 @@ mod tests {
         assert_eq!(left, ["b", "c", "d"]);
     }
 
-    /// An issue linear-tui does not hold is not handed off.
+    /// An issue lineup does not hold is not handed off.
     #[test]
     fn handing_off_an_issue_not_loaded_is_refused() {
         let store = store_with_eng_42();
@@ -2175,7 +2175,7 @@ mod tests {
         );
     }
 
-    /// When linear-tui no longer holds the issue once the command has run,
+    /// When lineup no longer holds the issue once the command has run,
     /// nothing in Linear changes and the caller is told; the notes that went
     /// along are cleared all the same.
     #[test]
@@ -2210,7 +2210,7 @@ mod tests {
              - reproduce with an expired coupon first\n\
              - check the webhook too\n\
              \n\
-             (`linear-tui issue show ENG-42` has the description and the comments.)"
+             (`lineup issue show ENG-42` has the description and the comments.)"
         );
         assert_eq!(launch.notes, 2);
     }
@@ -2219,7 +2219,7 @@ mod tests {
 
     use crate::core::entity::{Checkout, Inspect, Remote, RepoSettings};
 
-    /// Settings for linear-tui's own terminal: linear-tui runs in
+    /// Settings for lineup's own terminal: lineup runs in
     /// `/r/here`, the team ENG works in `/r/acme-app`, the agent is Goose,
     /// and the worktree is `worktree` (made in the default folder).
     fn settings(worktree: WorktreeKind) -> HandoffSettings {
@@ -2274,7 +2274,7 @@ mod tests {
         store
     }
 
-    /// A hand-off of ENG-42 in linear-tui's own terminal, with `settings`
+    /// A hand-off of ENG-42 in lineup's own terminal, with `settings`
     /// and what was found, if anything.
     fn embedded_with(
         settings: &HandoffSettings,
@@ -2574,7 +2574,7 @@ mod tests {
         }
     }
 
-    /// When the team has no repositories set and linear-tui runs in a folder
+    /// When the team has no repositories set and lineup runs in a folder
     /// that is not git, the refusal names the team's setting.
     #[test]
     fn a_team_with_no_entry_names_its_setting_when_here_is_not_git() {
@@ -2833,7 +2833,7 @@ mod tests {
         );
     }
 
-    /// Once an agent in linear-tui's own terminal has started, its pane is
+    /// Once an agent in lineup's own terminal has started, its pane is
     /// the issue's.
     #[test]
     fn an_embedded_hand_off_opens_the_agents_pane_once_started() {
@@ -2843,7 +2843,7 @@ mod tests {
         assert_eq!(done.pane.as_deref(), Some("ENG-42"));
     }
 
-    /// The user's hand-off command has no pane of linear-tui's.
+    /// The user's hand-off command has no pane of lineup's.
     #[test]
     fn a_command_hand_off_opens_no_pane() {
         let mut store = store_with_eng_42();
@@ -2852,9 +2852,9 @@ mod tests {
 
     // ------------------------------------------------------- dock in cmux
 
-    /// linear-tui on `ttys001` in `pane:1` of `workspace:1`; the agent on
+    /// lineup on `ttys001` in `pane:1` of `workspace:1`; the agent on
     /// ENG-7 (`surface:7`) alone in `workspace:3`, and the one on ENG-5
-    /// (`surface:5`) in `workspace:1`, beside linear-tui.
+    /// (`surface:5`) in `workspace:1`, beside lineup.
     fn dock_tree() -> CmuxTree {
         CmuxTree::parse(&dock_tree_json()).unwrap()
     }
@@ -2908,10 +2908,10 @@ mod tests {
         ]
     }
 
-    /// Docking joins the agent to linear-tui's pane, splits it off to the
+    /// Docking joins the agent to lineup's pane, splits it off to the
     /// right, and closes the workspace it left.
     #[test]
-    fn docking_moves_the_agent_beside_linear_tui() {
+    fn docking_moves_the_agent_beside_lineup() {
         assert_eq!(
             dock(
                 &dock_tree(),
@@ -2961,7 +2961,7 @@ mod tests {
         assert!(!gone.is_empty_workspace("window:1", "workspace:3"));
     }
 
-    /// What linear-tui docked last, `surface:5` on ENG-5.
+    /// What lineup docked last, `surface:5` on ENG-5.
     fn docked_5() -> Docked {
         Docked {
             surface: "surface:5".into(),
@@ -2969,7 +2969,7 @@ mod tests {
         }
     }
 
-    /// The agent linear-tui docked last goes back first, named after its
+    /// The agent lineup docked last goes back first, named after its
     /// issue.
     #[test]
     fn the_agent_docked_before_is_sent_back_first() {
@@ -2988,10 +2988,10 @@ mod tests {
         );
     }
 
-    /// An agent beside linear-tui that linear-tui did not dock (a split the
+    /// An agent beside lineup that lineup did not dock (a split the
     /// user placed there, or one from before a restart) is never moved.
     #[test]
-    fn an_agent_linear_tui_did_not_dock_is_never_sent_back() {
+    fn an_agent_lineup_did_not_dock_is_never_sent_back() {
         assert_eq!(
             dock(
                 &dock_tree(),
@@ -3005,7 +3005,7 @@ mod tests {
         );
     }
 
-    /// What linear-tui docked but is now elsewhere, or is the one docking,
+    /// What lineup docked but is now elsewhere, or is the one docking,
     /// is left alone.
     #[test]
     fn an_agent_listed_as_docked_but_now_elsewhere_is_left_alone() {
@@ -3041,10 +3041,10 @@ mod tests {
         );
     }
 
-    /// When cmux names no window for linear-tui, nothing moves: no move
+    /// When cmux names no window for lineup, nothing moves: no move
     /// could say which window its refs are in.
     #[test]
-    fn without_linear_tuis_window_nothing_docks() {
+    fn without_lineups_window_nothing_docks() {
         let tree = CmuxTree::parse(
             &dock_tree_json().replace(r#"{"ref":"window:1","workspaces""#, r#"{"workspaces""#),
         )
@@ -3055,7 +3055,7 @@ mod tests {
         );
     }
 
-    /// An agent listed in another window than linear-tui's is refused, and
+    /// An agent listed in another window than lineup's is refused, and
     /// so is one whose window cmux did not name.
     #[test]
     fn an_agent_in_another_window_is_refused() {
@@ -3068,9 +3068,9 @@ mod tests {
         }
     }
 
-    /// Every move names linear-tui's window.
+    /// Every move names lineup's window.
     #[test]
-    fn every_move_names_linear_tuis_window() {
+    fn every_move_names_lineups_window() {
         let docked = Docked {
             surface: "surface:5".into(),
             identifier: "ENG-5".into(),
@@ -3092,10 +3092,10 @@ mod tests {
         }
     }
 
-    /// linear-tui's own terminal is never docked, nor sent back as the one
+    /// lineup's own terminal is never docked, nor sent back as the one
     /// docked before.
     #[test]
-    fn linear_tuis_own_terminal_is_never_docked_or_sent_back() {
+    fn lineups_own_terminal_is_never_docked_or_sent_back() {
         assert_eq!(
             dock(
                 &dock_tree(),
@@ -3124,10 +3124,10 @@ mod tests {
         );
     }
 
-    /// An agent already beside linear-tui is sent back to a workspace named
+    /// An agent already beside lineup is sent back to a workspace named
     /// after its issue.
     #[test]
-    fn an_agent_already_beside_linear_tui_is_sent_back() {
+    fn an_agent_already_beside_lineup_is_sent_back() {
         assert_eq!(
             dock(
                 &dock_tree(),
@@ -3531,7 +3531,7 @@ mod tests {
         assert!(launch.prompt.ends_with(WORKTREE_LINE), "{}", launch.prompt);
     }
 
-    /// A cmux hand-off has no pane of linear-tui's once started.
+    /// A cmux hand-off has no pane of lineup's once started.
     #[test]
     fn a_cmux_hand_off_has_no_pane_once_started() {
         let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
@@ -3556,7 +3556,7 @@ mod tests {
                     surface: surface.to_string(),
                     window: "window:1".into(),
                 }),
-                None => Err("linear-tui is not running in a cmux terminal".into()),
+                None => Err("Lineup is not running in a cmux terminal".into()),
             });
         }
         launch
@@ -3592,7 +3592,7 @@ mod tests {
         assert_eq!(done.dock, None);
         assert_eq!(
             done.undocked.as_deref(),
-            Some("linear-tui is not running in a cmux terminal")
+            Some("Lineup is not running in a cmux terminal")
         );
     }
 
@@ -3920,7 +3920,7 @@ mod tests {
         assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
-            "ENG-42's agent runs on, but was started by another version of linear-tui: \
+            "ENG-42's agent runs on, but was started by another version of Lineup: \
              stop it and start it again to show it here"
         );
     }
@@ -4002,7 +4002,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refusal, Refusal::NoShowCommand);
         let words = refusal.to_string();
-        assert!(words.contains("linear-tui agent start"), "{words}");
+        assert!(words.contains("lineup agent start"), "{words}");
         assert!(words.contains("`show`"), "{words}");
     }
 
@@ -4265,7 +4265,7 @@ mod tests {
         );
     }
 
-    /// From the control channel, `g w` docks no cmux agent beside linear-tui.
+    /// From the control channel, `g w` docks no cmux agent beside lineup.
     #[test]
     fn g_w_from_the_control_channel_docks_no_cmux_agent() {
         let agents = [found_on("ENG-7", "surface:7", AgentSource::Cmux)];

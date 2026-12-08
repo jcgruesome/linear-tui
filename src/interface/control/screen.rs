@@ -1,4 +1,4 @@
-//! The screen as an agent reads it (`linear-tui tui screen`): the frame as
+//! The screen as an agent reads it (`lineup tui screen`): the frame as
 //! text, and what the frame alone does not say — where focus is, what is
 //! open over it, what the keys here do, and which commands the palette runs.
 //!
@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::tui::app::{App, InputMode, Popup};
 use crate::interface::tui::keys;
-use crate::name::command;
+use crate::name::{command, title};
 
-/// What is on the screen of a running linear-tui.
+/// What is on the screen of a running lineup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScreenReport {
     /// Where the user is, in words: `Engineering › Issues › ENG-42`.
@@ -48,9 +48,9 @@ pub struct ScreenReport {
     pub notes: usize,
     /// The keys the status bar offers here.
     pub keys: Vec<KeyHint>,
-    /// The palette commands that apply here, by title (`linear-tui tui run`).
+    /// The palette commands that apply here, by title (`lineup tui run`).
     pub commands: Vec<CommandEntry>,
-    /// What linear-tui did not do because nobody is at the desktop: pages
+    /// What lineup did not do because nobody is at the desktop: pages
     /// it would have opened in a browser, hand-offs to herdr.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
@@ -194,7 +194,7 @@ fn snake(name: &str) -> String {
 impl ScreenReport {
     /// The report as Markdown, for an agent's context.
     pub fn markdown(&self) -> String {
-        let mut out = String::from(concat!("# ", command!(), " screen\n\n"));
+        let mut out = String::from(concat!("# ", title!(), " screen\n\n"));
         out.push_str(&format!("- Showing: {}\n", self.showing));
         out.push_str(&format!("- Focus: {}\n", self.focus));
         if let Some(overlay) = &self.overlay {
@@ -326,7 +326,7 @@ mod tests {
             vec!["opened https://x".into()],
         )
         .markdown();
-        assert!(text.starts_with("# linear-tui screen\n\n- Showing: Engineering › Issues\n"));
+        assert!(text.starts_with("# Lineup screen\n\n- Showing: Engineering › Issues\n"));
         assert!(text.contains("```text\n│ ENG-42 │\n```"));
         assert!(text.contains("- Held: opened https://x"));
         assert!(text.contains("## Commands here"));

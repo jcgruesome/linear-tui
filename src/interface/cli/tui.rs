@@ -1,5 +1,5 @@
-//! `linear-tui tui screen / press / type / run / open / quit`: work the
-//! linear-tui running in this repository the way a person does, through
+//! `lineup tui screen / press / type / run / open / quit`: work the
+//! lineup running in this repository the way a person does, through
 //! its control channel (`crate::interface::control`).
 //!
 //! Each command prints the screen it leads to — Markdown by default, JSON
@@ -33,11 +33,11 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         bail!("{error}");
     }
     if quitting {
-        println!("linear-tui quit");
+        println!("Lineup quit");
         return Ok(());
     }
     let Some(screen) = reply.screen else {
-        bail!("linear-tui answered without a screen");
+        bail!("Lineup answered without a screen");
     };
     if args.flag("json") {
         println!("{}", serde_json::to_string_pretty(&screen)?);
@@ -70,7 +70,7 @@ fn command(positional: &[String]) -> Result<Command> {
     })
 }
 
-/// The control file of the linear-tui running for `cwd`'s repository.
+/// The control file of the lineup running for `cwd`'s repository.
 fn control_file(host: &impl Host, cwd: &std::path::Path) -> Result<PathBuf> {
     let workspace = host.workspace_of(cwd);
     let instances = host.instances(&workspace)?;
@@ -79,7 +79,7 @@ fn control_file(host: &impl Host, cwd: &std::path::Path) -> Result<PathBuf> {
             &host.snapshot_file(&workspace, instance.id.pid)?,
         )),
         _ => bail!(
-            "No linear-tui is running for {} — start one there (`{COMMAND}`, or `{COMMAND} --headless`).",
+            "No Lineup is running for {} — start one there (`{COMMAND}`, or `{COMMAND} --headless`).",
             workspace.display()
         ),
     }

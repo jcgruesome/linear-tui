@@ -1,4 +1,4 @@
-//! `linear-tui issue list / search / show / create / update / comment /
+//! `lineup issue list / search / show / create / update / comment /
 //! status / handoff`.
 
 use anyhow::{Context, Result, bail};
@@ -744,7 +744,7 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
 const HANDOFF_USAGE: &str = concat!(command!(), " issue handoff <ID> [--note <text>]");
 
 /// What `issue handoff` starts its agent with: the settings for the
-/// directory it runs in, whether this build has linear-tui's own terminal,
+/// directory it runs in, whether this build has lineup's own terminal,
 /// and the workspace it acts in.
 struct HandoffWay {
     settings: HandoffSettings,
@@ -752,16 +752,16 @@ struct HandoffWay {
     organization: Option<Organization>,
 }
 
-/// What `issue handoff` adds when the agent runs in linear-tui's own
+/// What `issue handoff` adds when the agent runs in lineup's own
 /// terminal, where nothing is on the person's screen yet.
 const EMBEDDED_LINE: &str = concat!(
-    "The agent starts in linear-tui's own terminal. Its worktree and setup run after this command returns: `",
+    "The agent starts in Lineup's own terminal. Its worktree and setup run after this command returns: `",
     command!(),
-    " agent list` shows whether the agent started or which step failed, and g w in linear-tui opens its terminal."
+    " agent list` shows whether the agent started or which step failed, and g w in Lineup opens its terminal."
 );
 
 /// `issue handoff`: start a coding agent on an issue, with the hand-off
-/// command configured for this directory or in linear-tui's own terminal
+/// command configured for this directory or in lineup's own terminal
 /// (after looking at the repository), then assign the issue to me and start
 /// it. A `--note` stands in for the notes a person writes in the TUI.
 ///
@@ -1548,7 +1548,7 @@ mod tests {
 
     /// How a hand-off with `terminal = "command"` starts: the hand-off
     /// command `command`, and the agent, its words and its profile folder
-    /// for the directory, in a build with linear-tui's own terminal.
+    /// for the directory, in a build with lineup's own terminal.
     fn way(
         command: Option<&str>,
         (harness, harness_command, profile): (
@@ -1576,7 +1576,7 @@ mod tests {
         }
     }
 
-    /// How a hand-off in linear-tui's own terminal starts: Claude Code in
+    /// How a hand-off in lineup's own terminal starts: Claude Code in
     /// `/r/here`, with no worktree, when this build has that terminal
     /// (`panes`).
     fn embedded_way(panes: bool) -> HandoffWay {
@@ -1591,20 +1591,20 @@ mod tests {
         way
     }
 
-    /// In linear-tui's own terminal, the hand-off looks at the repository,
+    /// In lineup's own terminal, the hand-off looks at the repository,
     /// then starts the agent there, picks the issue up, and says where the
     /// agent runs.
     #[tokio::test]
-    async fn handoff_looks_then_starts_the_agent_in_linear_tuis_terminal() {
+    async fn handoff_looks_then_starts_the_agent_in_lineups_terminal() {
         let linear = FakeLinear::default();
         let out = handoff(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
             .await
             .unwrap();
         assert!(
             out.ends_with(
-                "\nThe agent starts in linear-tui's own terminal. Its worktree and setup run \
-                 after this command returns: `linear-tui agent list` shows whether the agent \
-                 started or which step failed, and g w in linear-tui opens its terminal."
+                "\nThe agent starts in Lineup's own terminal. Its worktree and setup run \
+                 after this command returns: `lineup agent list` shows whether the agent \
+                 started or which step failed, and g w in Lineup opens its terminal."
             ),
             "{out}"
         );
@@ -1652,7 +1652,7 @@ mod tests {
         );
     }
 
-    /// Without linear-tui's own terminal, the hand-off says how to get one,
+    /// Without lineup's own terminal, the hand-off says how to get one,
     /// before Linear is asked anything.
     #[tokio::test]
     async fn handoff_without_the_embedded_terminal_says_no_terminal() {

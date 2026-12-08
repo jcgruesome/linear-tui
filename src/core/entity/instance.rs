@@ -1,4 +1,4 @@
-//! A linear-tui instance: one run of the TUI in one repository, and the view
+//! A lineup instance: one run of the TUI in one repository, and the view
 //! it last recorded. An entity: it is the same instance from launch to quit
 //! while what it shows changes.
 

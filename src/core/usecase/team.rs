@@ -1,4 +1,4 @@
-//! Teams: which one linear-tui shows, switching to another, and each team's
+//! Teams: which one lineup shows, switching to another, and each team's
 //! workflow states and members.
 //!
 //! [`pick_initial`] chooses the team at startup and [`switch`] moves to
@@ -23,7 +23,7 @@ pub enum Request {
     Labels { team_id: TeamId },
 }
 
-/// **Know the teams** the user belongs to. Asked for as linear-tui starts;
+/// **Know the teams** the user belongs to. Asked for as lineup starts;
 /// every team page waits on the answer.
 pub fn load() -> Request {
     Request::Teams
@@ -87,7 +87,7 @@ pub fn load_labels(team_id: TeamId) -> Request {
     Request::Labels { team_id }
 }
 
-/// **Which team linear-tui opens on.**
+/// **Which team lineup opens on.**
 ///
 /// The team the remembered view was on comes first, then the team named in
 /// the config (by name or key), then the first team. `None` means the first.
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(pick_initial(&teams(), None, Some("DES")), Some(1));
     }
 
-    /// With neither, or neither found, linear-tui opens on the first team.
+    /// With neither, or neither found, lineup opens on the first team.
     #[test]
     fn otherwise_the_first_team() {
         assert_eq!(pick_initial(&teams(), None, None), None);

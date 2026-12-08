@@ -48,7 +48,7 @@ pub fn open_switcher(workspaces: &[Workspace]) -> Result<usize, Refusal> {
     Ok(workspaces.iter().position(|w| w.current).unwrap_or(0))
 }
 
-/// **Pick a workspace** in the switcher: linear-tui moves there, on the
+/// **Pick a workspace** in the switcher: lineup moves there, on the
 /// same screen, with nothing carried over from the one it leaves.
 ///
 /// Picking the workspace in use changes nothing.
@@ -139,7 +139,7 @@ mod tests {
     fn with_one_workspace_switching_says_how_to_add_another() {
         let refusal = open_switcher(&[workspace("acme", true)]).unwrap_err();
         assert_eq!(refusal, Refusal::OnlyOneWorkspace);
-        assert!(refusal.to_string().contains("linear-tui auth login"));
+        assert!(refusal.to_string().contains("lineup auth login"));
     }
 
     /// Picking another workspace moves there; picking the one in use does

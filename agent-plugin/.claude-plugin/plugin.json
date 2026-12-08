@@ -1,10 +1,10 @@
 {
-  "name": "linear-tui",
-  "version": "0.4.2",
-  "description": "Lets a coding agent see what you are looking at in linear-tui and act on Linear with your credentials",
+  "name": "lineup",
+  "version": "0.5.0",
+  "description": "Lets a coding agent see what you are looking at in Lineup and act on Linear with your credentials",
   "author": {
-    "name": "k1-c"
+    "name": "James Sugrue"
   },
-  "homepage": "https://github.com/k1-c/linear-tui",
+  "homepage": "https://github.com/jcgruesome/lineup",
   "license": "MIT"
 }

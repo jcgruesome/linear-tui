@@ -1,4 +1,4 @@
-//! `linear-tui team list / show`, `cycle list`, `view list`, and
+//! `lineup team list / show`, `cycle list`, `view list`, and
 //! `favorite list`: what the TUI's sidebar and pages show, read afresh.
 
 use anyhow::{Result, bail};

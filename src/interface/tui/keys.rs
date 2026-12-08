@@ -32,7 +32,7 @@ pub enum Ctx {
     CycleList,
     CycleDetail,
     ViewList,
-    /// linear-tui's own settings.
+    /// lineup's own settings.
     Settings,
     /// The navigation sidebar has focus.
     Sidebar,
@@ -47,7 +47,7 @@ pub enum Ctx {
     IssuePriority,
     /// Renaming an issue.
     Rename,
-    /// Rewriting an issue's description in linear-tui's own field.
+    /// Rewriting an issue's description in lineup's own field.
     Describe,
     /// Typing a setting's new value.
     Setting,
@@ -663,7 +663,7 @@ pub static BINDINGS: &[Binding] = &[
     .command("Go to cycles", &["sprint"])
     .on(NORMAL),
     // The agent working on the issue: herdr brings its pane to the front,
-    // and elsewhere the user's `show` command brings it beside linear-tui.
+    // and elsewhere the user's `show` command brings it beside lineup.
     // Linear has no agents beside it, and no `g w`.
     bind(&[plain('w')], &[GoTo], App::jump_to_agent)
         .help(

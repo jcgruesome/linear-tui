@@ -1,11 +1,11 @@
 //! Key notation: how an agent — or a script, or a test — writes the keys it
-//! presses (`linear-tui tui press`).
+//! presses (`lineup tui press`).
 //!
 //! Whitespace separates tokens. A token is either a key in angle brackets —
 //! `<Enter>`, `<Esc>`, `<Tab>`, `<S-Tab>`, `<C-k>`, `<A-Enter>`, `<F5>` — or
 //! plain characters, each pressed in turn: `gm` is `g` then `m`, the same as
 //! `g m`. `<Space>` and `<lt>` stand for a space and `<`. Text with spaces in
-//! it is typed rather than pressed (`linear-tui tui type`).
+//! it is typed rather than pressed (`lineup tui type`).
 
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

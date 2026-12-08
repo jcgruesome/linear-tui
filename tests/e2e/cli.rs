@@ -16,7 +16,7 @@ fn json(text: String) -> Value {
 /// What a command prints, or the scenario stops with its error.
 fn run(tui: &Tui, args: &[&str]) -> String {
     tui.cli(args)
-        .unwrap_or_else(|e| panic!("linear-tui {}: {e}", args.join(" ")))
+        .unwrap_or_else(|e| panic!("Lineup {}: {e}", args.join(" ")))
 }
 
 /// The identifiers a list printed as JSON holds.
@@ -112,7 +112,7 @@ fn every_list_reads_from_the_command_line() {
     assert!(projects.contains(PROJECT), "{projects}");
     let favorites = run(&tui, &["favorite", "list"]);
     assert!(
-        favorites.contains(&format!("linear-tui project show {PROJECT:?}")),
+        favorites.contains(&format!("lineup project show {PROJECT:?}")),
         "{favorites}"
     );
 }
@@ -260,10 +260,8 @@ fn a_project_and_its_milestones_are_made_changed_and_deleted() {
 
 /// A directory of the scenario's own, for what the hand-off command writes.
 fn handoff_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "linear-tui-e2e-handoff-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("lineup-e2e-handoff-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the temp dir is writable");
     dir
@@ -277,7 +275,7 @@ fn handing_an_issue_off_runs_the_command_and_picks_it_up() {
     let id = seeded.issue(FOR_HANDOFF);
     let dir = handoff_dir("ran");
     let command = format!(
-        "env | grep ^LINEAR_TUI_ > {dir}/env; cat \"$LINEAR_TUI_PROMPT_FILE\" > {dir}/prompt",
+        "env | grep ^LINEUP_ > {dir}/env; cat \"$LINEUP_PROMPT_FILE\" > {dir}/prompt",
         dir = dir.display()
     );
     let tui = Tui::start(&account, &format!("[agent]\nhandoff = {command:?}\n"));
@@ -285,7 +283,7 @@ fn handing_an_issue_off_runs_the_command_and_picks_it_up() {
     let out = run(&tui, &["issue", "handoff", id]);
     assert!(out.starts_with(&format!("{id}: handed off")), "{out}");
     let env = std::fs::read_to_string(dir.join("env")).expect("the command ran");
-    assert!(env.contains(&format!("LINEAR_TUI_ISSUE={id}")), "{env}");
+    assert!(env.contains(&format!("LINEUP_ISSUE={id}")), "{env}");
     let prompt = std::fs::read_to_string(dir.join("prompt")).expect("the prompt was readable");
     assert!(prompt.starts_with(&format!("Work on {id}: ")), "{prompt}");
 

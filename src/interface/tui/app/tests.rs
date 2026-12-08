@@ -933,7 +933,7 @@ fn with_one_workspace_the_switcher_says_how_to_add_another() {
         app.view
             .status_message
             .as_deref()
-            .is_some_and(|m| m.contains("linear-tui auth login"))
+            .is_some_and(|m| m.contains("lineup auth login"))
     );
 }
 
@@ -2219,7 +2219,7 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
         .unwrap()
         .home_dir()
         .to_path_buf();
-    let repo = home.join("linear-tui-settings-test-no-such-repo");
+    let repo = home.join("lineup-settings-test-no-such-repo");
     let spelled = repo.display().to_string();
     // Written as the screen writes a key, which quotes a path only when it
     // must: a Windows path has no `/` in it.
@@ -2260,7 +2260,7 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
     let first = app.settings_rows()[0].key.to_string();
     assert_eq!(
         first,
-        "workspaces.\"~/linear-tui-settings-test-no-such-repo\".team"
+        "workspaces.\"~/lineup-settings-test-no-such-repo\".team"
     );
 }
 

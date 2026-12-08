@@ -1,4 +1,4 @@
-//! The names linear-tui goes by while it runs, in one place: the folders it
+//! The names lineup goes by while it runs, in one place: the folders it
 //! keeps its config and state in, the environment variables it hands out
 //! and reads, the command a person types, the title it shows, and the
 //! herdr plugin it calls on. A rename of the app changes this file, and
@@ -13,51 +13,51 @@
 /// file named after the app.
 pub const QUALIFIER: &str = "";
 pub const ORGANIZATION: &str = "";
-pub const APPLICATION: &str = "linear-tui";
+pub const APPLICATION: &str = "lineup";
 
-/// The command a person types to run linear-tui, as a literal, so
+/// The command a person types to run lineup, as a literal, so
 /// `concat!` can build usage lines and messages from it.
 macro_rules! command {
     () => {
-        "linear-tui"
+        "lineup"
     };
 }
 pub(crate) use command;
 
-/// The command a person types to run linear-tui, for the messages that tell
+/// The command a person types to run lineup, for the messages that tell
 /// them to run one (`format!("… {COMMAND} auth login …")`).
 pub const COMMAND: &str = command!();
 
-/// The title linear-tui shows: on its notifications, and on the page the
+/// The title lineup shows: on its notifications, and on the page the
 /// browser shows after signing in.
 macro_rules! title {
     () => {
-        "linear-tui"
+        "Lineup"
     };
 }
 pub(crate) use title;
 
-/// The title linear-tui shows, as a value.
+/// The title lineup shows, as a value.
 pub const TITLE: &str = title!();
 
-/// The id of linear-tui's herdr plugin, which its actions are named under.
+/// The id of lineup's herdr plugin, which its actions are named under.
 macro_rules! herdr_plugin {
     () => {
-        "k1-c.linear-tui"
+        "jcgruesome.lineup"
     };
 }
 pub(crate) use herdr_plugin;
 
-/// The prefix of every environment variable linear-tui sets or reads, as a
+/// The prefix of every environment variable lineup sets or reads, as a
 /// literal, so `concat!` can build names and messages from it.
 macro_rules! env_prefix {
     () => {
-        "LINEAR_TUI_"
+        "LINEUP_"
     };
 }
 pub(crate) use env_prefix;
 
-/// The environment variables linear-tui sets or reads, each built from
+/// The environment variables lineup sets or reads, each built from
 /// [`env_prefix!`].
 pub mod env {
     /// The issue, for a hand-off, a `show`, a launcher's `setup` and
@@ -73,7 +73,7 @@ pub mod env {
     pub const SLUG: &str = concat!(env_prefix!(), "SLUG");
     /// The file holding a hand-off's first message.
     pub const PROMPT_FILE: &str = concat!(env_prefix!(), "PROMPT_FILE");
-    /// The repository linear-tui runs in.
+    /// The repository lineup runs in.
     pub const WORKSPACE: &str = concat!(env_prefix!(), "WORKSPACE");
     /// The coding agent's program.
     pub const AGENT: &str = concat!(env_prefix!(), "AGENT");
@@ -89,6 +89,49 @@ pub mod env {
     pub const STATE_DIR: &str = concat!(env_prefix!(), "STATE_DIR");
 }
 
+/// The names the app went by as linear-tui, before Lineup. Lineup never
+/// reads its folders silently: `lineup migrate` copies them, and the start
+/// check refuses until that is done. Its variables are handed out beside
+/// Lineup's for one minor release ([`twinned`]), and one set alone in place
+/// of Lineup's is refused.
+pub mod old {
+    /// The application name its folders were made under.
+    pub const APPLICATION: &str = "linear-tui";
+    /// The command it was run as.
+    pub const COMMAND: &str = "linear-tui";
+    /// The prefix of its variables.
+    pub const ENV_PREFIX: &str = "LINEAR_TUI_";
+}
+
+/// The name `var`, one of Lineup's variables, had under linear-tui
+/// (`LINEUP_ISSUE` → `LINEAR_TUI_ISSUE`); `None` for any other variable.
+pub fn twin(var: &str) -> Option<String> {
+    var.strip_prefix(env_prefix!())
+        .map(|rest| format!("{}{rest}", old::ENV_PREFIX))
+}
+
+/// `vars` with each of Lineup's variables followed by its linear-tui twin,
+/// set to the same value, so recipes written for linear-tui keep working
+/// for one minor release. Other variables pass through alone. Every
+/// variable the app hands out goes through here, so the two names can
+/// never differ.
+pub fn twinned<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Vec<(String, V)>
+where
+    K: AsRef<str>,
+    V: Clone,
+{
+    let mut out = Vec::new();
+    for (key, value) in vars {
+        let key = key.as_ref();
+        let twin = twin(key);
+        out.push((key.to_string(), value.clone()));
+        if let Some(twin) = twin {
+            out.push((twin, value));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,25 +141,67 @@ mod tests {
     fn the_names_are_those_of_today() {
         assert_eq!(QUALIFIER, "");
         assert_eq!(ORGANIZATION, "");
-        assert_eq!(APPLICATION, "linear-tui");
-        assert_eq!(COMMAND, "linear-tui");
-        assert_eq!(command!(), "linear-tui");
-        assert_eq!(TITLE, "linear-tui");
-        assert_eq!(title!(), "linear-tui");
-        assert_eq!(herdr_plugin!(), "k1-c.linear-tui");
-        assert_eq!(env_prefix!(), "LINEAR_TUI_");
-        assert_eq!(env::ISSUE, "LINEAR_TUI_ISSUE");
-        assert_eq!(env::TITLE, "LINEAR_TUI_TITLE");
-        assert_eq!(env::URL, "LINEAR_TUI_URL");
-        assert_eq!(env::BRANCH, "LINEAR_TUI_BRANCH");
-        assert_eq!(env::SLUG, "LINEAR_TUI_SLUG");
-        assert_eq!(env::PROMPT_FILE, "LINEAR_TUI_PROMPT_FILE");
-        assert_eq!(env::WORKSPACE, "LINEAR_TUI_WORKSPACE");
-        assert_eq!(env::AGENT, "LINEAR_TUI_AGENT");
-        assert_eq!(env::AGENT_COMMAND, "LINEAR_TUI_AGENT_COMMAND");
-        assert_eq!(env::AGENT_PROFILE_VAR, "LINEAR_TUI_AGENT_PROFILE_VAR");
-        assert_eq!(env::AGENT_COMMANDS, "LINEAR_TUI_AGENT_COMMANDS");
-        assert_eq!(env::PANE, "LINEAR_TUI_PANE");
-        assert_eq!(env::STATE_DIR, "LINEAR_TUI_STATE_DIR");
+        assert_eq!(APPLICATION, "lineup");
+        assert_eq!(COMMAND, "lineup");
+        assert_eq!(command!(), "lineup");
+        assert_eq!(TITLE, "Lineup");
+        assert_eq!(title!(), "Lineup");
+        assert_eq!(herdr_plugin!(), "jcgruesome.lineup");
+        assert_eq!(env_prefix!(), "LINEUP_");
+        assert_eq!(env::ISSUE, "LINEUP_ISSUE");
+        assert_eq!(env::TITLE, "LINEUP_TITLE");
+        assert_eq!(env::URL, "LINEUP_URL");
+        assert_eq!(env::BRANCH, "LINEUP_BRANCH");
+        assert_eq!(env::SLUG, "LINEUP_SLUG");
+        assert_eq!(env::PROMPT_FILE, "LINEUP_PROMPT_FILE");
+        assert_eq!(env::WORKSPACE, "LINEUP_WORKSPACE");
+        assert_eq!(env::AGENT, "LINEUP_AGENT");
+        assert_eq!(env::AGENT_COMMAND, "LINEUP_AGENT_COMMAND");
+        assert_eq!(env::AGENT_PROFILE_VAR, "LINEUP_AGENT_PROFILE_VAR");
+        assert_eq!(env::AGENT_COMMANDS, "LINEUP_AGENT_COMMANDS");
+        assert_eq!(env::PANE, "LINEUP_PANE");
+        assert_eq!(env::STATE_DIR, "LINEUP_STATE_DIR");
+        assert_eq!(old::APPLICATION, "linear-tui");
+        assert_eq!(old::COMMAND, "linear-tui");
+        assert_eq!(old::ENV_PREFIX, "LINEAR_TUI_");
+    }
+
+    /// Every variable Lineup hands out is handed out under linear-tui's
+    /// name too, with the same value, right after its own.
+    #[test]
+    fn every_variable_has_its_linear_tui_twin() {
+        let all = [
+            env::ISSUE,
+            env::TITLE,
+            env::URL,
+            env::BRANCH,
+            env::SLUG,
+            env::PROMPT_FILE,
+            env::WORKSPACE,
+            env::AGENT,
+            env::AGENT_COMMAND,
+            env::AGENT_PROFILE_VAR,
+            env::AGENT_COMMANDS,
+            env::PANE,
+            env::STATE_DIR,
+        ];
+        for var in all {
+            let rest = var.strip_prefix("LINEUP_").unwrap();
+            assert_eq!(
+                twinned([(var, "v")]),
+                [(var.to_string(), "v"), (format!("LINEAR_TUI_{rest}"), "v")]
+            );
+        }
+    }
+
+    /// A variable that is not Lineup's, such as an agent's profile
+    /// variable, is handed out alone.
+    #[test]
+    fn another_variable_has_no_twin() {
+        assert_eq!(twin("CLAUDE_CONFIG_DIR"), None);
+        assert_eq!(
+            twinned([("CLAUDE_CONFIG_DIR", "/p")]),
+            [("CLAUDE_CONFIG_DIR".to_string(), "/p")]
+        );
     }
 }

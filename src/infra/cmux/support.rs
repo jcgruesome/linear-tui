@@ -1,10 +1,10 @@
 //! What the tests of `infra::cmux` share: a scratch directory with stub
-//! programs, and a `PATH` that reaches no real cmux, agent or linear-tui.
+//! programs, and a `PATH` that reaches no real cmux, agent or lineup.
 //!
-//! Nothing real runs. `cmux`, `linear-tui`, `ps` and `lsof` are stubs in a
+//! Nothing real runs. `cmux`, `lineup`, `ps` and `lsof` are stubs in a
 //! scratch `bin/`, first on a `PATH` that otherwise holds only `/usr/bin`,
 //! `/bin` and git's folder, each checked to hold no `cmux`, no agent and no
-//! `linear-tui`. The `cmux` stub records each call and answers `tree` from
+//! `lineup`. The `cmux` stub records each call and answers `tree` from
 //! `tree.json`; `tree-after-tree-<k>.json` becomes `tree.json` once `tree`
 //! has answered for the k-th time; `tree-after-<n>.json`, when there is one, becomes
 //! `tree.json` after the stub's n-th call, so a move shows at once.
@@ -21,7 +21,7 @@ use std::sync::RwLock;
 pub static STUBS: RwLock<()> = RwLock::new(());
 
 /// Programs that must never be the real ones on a test's `PATH`.
-const NEVER_REAL: [&str; 6] = ["cmux", "linear-tui", "claude", "goose", "codex", "pi"];
+const NEVER_REAL: [&str; 6] = ["cmux", "lineup", "claude", "goose", "codex", "pi"];
 
 /// The git environment of every scratch repository: no global or system
 /// config, a fixed author.
@@ -44,8 +44,7 @@ pub struct Lab {
 
 impl Lab {
     pub fn new(name: &str) -> Lab {
-        let dir =
-            std::env::temp_dir().join(format!("linear-tui-cmux-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-cmux-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for sub in ["bin", "out", "state", "repo"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
@@ -54,10 +53,10 @@ impl Lab {
         let path = safe_path(&dir);
         let lab = Lab { dir, path };
         lab.write_stub("cmux", &lab.cmux_stub());
-        lab.write_stub("linear-tui", &lab.launcher_stub());
-        lab.assert_stubs_win(&["cmux", "linear-tui"]);
+        lab.write_stub("lineup", &lab.launcher_stub());
+        lab.assert_stubs_win(&["cmux", "lineup"]);
         // `ps` and `lsof` are stubs from the start; no terminal yet, and
-        // linear-tui on a tty no terminal has.
+        // lineup on a tty no terminal has.
         lab.terminals(&[]);
         lab.own_tty("ttys999");
         lab
@@ -71,16 +70,16 @@ impl Lab {
         self.dir.join("bin").join("cmux")
     }
 
-    /// The stub standing in for linear-tui's own program.
+    /// The stub standing in for lineup's own program.
     pub fn exe(&self) -> PathBuf {
-        self.dir.join("bin").join("linear-tui")
+        self.dir.join("bin").join("lineup")
     }
 
     /// A copy of the launcher stub in the folder `folder` of the lab.
     pub fn exe_in(&self, folder: &str) -> PathBuf {
         let dir = self.dir.join(folder);
         fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("linear-tui");
+        let exe = dir.join("lineup");
         self.write_file_stub(&exe, &self.launcher_stub());
         exe
     }
@@ -137,7 +136,7 @@ impl Lab {
     }
 
     /// Each name resolves to the stub in `bin/` on the lab's `PATH`, by the
-    /// rule a program is started by (`posix_spawnp`, as linear-tui's own
+    /// rule a program is started by (`posix_spawnp`, as lineup's own
     /// `Command::new` uses): the first folder holding an executable regular
     /// file of that name. Resolved here rather than by a shell, so no
     /// second process can fail unseen; a failure says what each folder of
@@ -355,7 +354,7 @@ cat \"{t}/cwd-$5\"
         .unwrap();
     }
 
-    /// linear-tui's own tty, as `ps -o tty= -p <pid>` prints it.
+    /// lineup's own tty, as `ps -o tty= -p <pid>` prints it.
     pub fn own_tty(&self, tty: &str) {
         let table = self.dir.join("table");
         fs::create_dir_all(&table).unwrap();
@@ -402,7 +401,7 @@ fn path_report(name: &str, path: &str) -> String {
 }
 
 /// The scratch `bin/`, then `/usr/bin`, `/bin` and wherever `git` lives,
-/// each checked to hold no real cmux, agent or linear-tui.
+/// each checked to hold no real cmux, agent or lineup.
 fn safe_path(dir: &Path) -> String {
     let mut dirs: Vec<PathBuf> = vec![dir.join("bin"), "/usr/bin".into(), "/bin".into()];
     let host_path = std::env::var_os("PATH").expect("PATH is set");

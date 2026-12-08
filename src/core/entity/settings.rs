@@ -1,4 +1,4 @@
-//! The settings linear-tui understands, and the values a config file sets.
+//! The settings lineup understands, and the values a config file sets.
 //!
 //! Pure description: where each setting lives in `config.toml`, what kind of
 //! value it takes, its default, and the words a person sees beside it. Reading
@@ -123,7 +123,7 @@ pub enum Section {
     Teams,
 }
 
-/// One setting linear-tui understands.
+/// One setting lineup understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Definition {
     /// "*" stands for a directory's path, or under `teams` for a team's key.
@@ -145,7 +145,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::General,
         label: "Default team",
-        help: "The team linear-tui opens on, by name or key. Leave it unset to open on the first team.",
+        help: "The team lineup opens on, by name or key. Leave it unset to open on the first team.",
     },
     Definition {
         path: &["ui", "items_per_page"],
@@ -169,7 +169,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some("default"),
         section: Section::Appearance,
         label: "Theme",
-        help: "The colors linear-tui draws with. Default is for dark terminals, light for bright ones.",
+        help: "The colors Lineup draws with. Default is for dark terminals, light for bright ones.",
     },
     Definition {
         path: &["ui", "sidebar"],
@@ -194,9 +194,9 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Agents,
         label: "Let agents control this app",
         help: concat!(
-            "Whether a coding agent can read and drive a running linear-tui with `",
+            "Whether a coding agent can read and drive a running Lineup with `",
             command!(),
-            " tui`. Takes effect the next time linear-tui starts."
+            " tui`. Takes effect the next time Lineup starts."
         ),
     },
     Definition {
@@ -213,7 +213,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "List-agents command",
-        help: "The shell command that prints the agents at work, as JSON. It is how linear-tui knows which issues have an agent.",
+        help: "The shell command that prints the agents at work, as JSON. It is how Lineup knows which issues have an agent.",
     },
     Definition {
         path: &["agent", "show"],
@@ -221,7 +221,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Show-agent command",
-        help: "The shell command that brings an agent beside linear-tui, or sends it back.",
+        help: "The shell command that brings an agent beside Lineup, or sends it back.",
     },
     Definition {
         path: &["agent", "harness"],
@@ -232,7 +232,7 @@ pub const DEFINITIONS: &[Definition] = &[
         help: concat!(
             "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over ",
             env_prefix!(),
-            "AGENT. In linear-tui's own terminal a hand-off needs it."
+            "AGENT. In Lineup's own terminal a hand-off needs it."
         ),
     },
     Definition {
@@ -257,7 +257,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
+        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
     },
     Definition {
         path: &["agent", "cmux"],
@@ -315,7 +315,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some(DEFAULT_LEAVE_KEY),
         section: Section::Agents,
         label: "Key that leaves the agent's terminal",
-        help: "The key that moves the keys between an agent's terminal and linear-tui, such as ctrl+\\ or f12, but not ctrl+c, which quits linear-tui, nor ctrl+h, which many terminals send for Backspace, nor a key a terminal without the Kitty keyboard protocol cannot send, such as ctrl+m, ctrl+i or ctrl+[. Every other key goes to the agent while its terminal has the keys.",
+        help: "The key that moves the keys between an agent's terminal and Lineup, such as ctrl+\\ or f12, but not ctrl+c, which quits Lineup, nor ctrl+h, which many terminals send for Backspace, nor a key a terminal without the Kitty keyboard protocol cannot send, such as ctrl+m, ctrl+i or ctrl+[. Every other key goes to the agent while its terminal has the keys.",
     },
     Definition {
         path: &["workspaces", "*", "team"],
@@ -323,7 +323,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Team",
-        help: "The team to open on in this directory, by name or key. It wins over the view linear-tui remembers here.",
+        help: "The team to open on in this directory, by name or key. It wins over the view Lineup remembers here.",
     },
     Definition {
         path: &["workspaces", "*", "handoff"],
@@ -371,7 +371,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Where agents start",
-        help: "Embedded is linear-tui's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "worktree"],
@@ -421,13 +421,13 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Teams,
         label: "Repositories",
-        help: "The repositories this team's issues are worked in. The first is used, unless linear-tui runs in another of them. Full paths or from ~/, separated by commas.",
+        help: "The repositories this team's issues are worked in. The first is used, unless Lineup runs in another of them. Full paths or from ~/, separated by commas.",
     },
 ];
 
 /// Whether `path` is written in full, or from the home directory (`~/`),
 /// as every path a setting holds must be: a relative path would depend on
-/// where linear-tui happens to run.
+/// where lineup happens to run.
 pub fn is_full_path(path: &str) -> bool {
     path.starts_with("~/") || path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
@@ -435,7 +435,7 @@ pub fn is_full_path(path: &str) -> bool {
 /// Why `text` is not a program setting: a name with no `/` (one plain
 /// word, not starting with `-`), or a full path (`/…` or `~/…`) with no
 /// control character. A path with a `/` that is neither is refused, since
-/// it would depend on where linear-tui happens to run.
+/// it would depend on where lineup happens to run.
 pub fn is_program(text: &str) -> Result<(), &'static str> {
     if text.is_empty() {
         return Err("is empty: unset it instead");
@@ -464,7 +464,7 @@ pub fn is_team_key(key: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-/// The definition of the setting `key` names, if linear-tui has one. A
+/// The definition of the setting `key` names, if lineup has one. A
 /// directory's settings are defined for any path.
 pub fn definition(key: &Key) -> Option<&'static Definition> {
     DEFINITIONS.iter().find(|definition| {

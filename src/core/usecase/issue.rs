@@ -348,7 +348,7 @@ pub fn open(store: &mut Store, issue: Issue) -> Option<Request> {
 
 /// **An issue's details arrive.** Every copy on screen takes them, each list
 /// copy keeping its own thread state. An issue opened by its identifier —
-/// `linear-tui open ENG-42` — learns its real id now. Returns whether it did.
+/// `lineup open ENG-42` — learns its real id now. Returns whether it did.
 pub fn take_detail(store: &mut Store, issue: Issue) -> bool {
     let mut adopted = false;
     if let Some(current) = &mut store.current_issue
@@ -439,7 +439,7 @@ pub fn assign_to_me(store: &mut Store, issue_id: &IssueId) -> Result<Request, Re
 
 /// **Edit an issue**: any of its title, description, priority, assignee,
 /// estimate, labels, project and milestone, cycle, and parent at once —
-/// renaming it (`r`), rewriting its description (`e`), or `linear-tui issue
+/// renaming it (`r`), rewriting its description (`e`), or `lineup issue
 /// update`.
 ///
 /// An edit that changes nothing is refused, and so is an empty title, an
@@ -573,7 +573,7 @@ pub fn comment(store: &mut Store, issue_id: &IssueId, body: String) -> Option<Re
 }
 
 /// **Reply to a comment**, in its thread (`Reply to comment…`, or
-/// `linear-tui issue comment --reply-to`).
+/// `lineup issue comment --reply-to`).
 ///
 /// An empty reply is refused. When the issue's thread is at hand, the
 /// comment must be in it; and since Linear's threads are one level deep, a
@@ -606,7 +606,7 @@ pub fn reply(
     })
 }
 
-/// **Edit a comment** (`Edit comment…`, or `linear-tui issue comment
+/// **Edit a comment** (`Edit comment…`, or `lineup issue comment
 /// edit`).
 ///
 /// Linear lets only a comment's author change it, so once it is known who
@@ -637,7 +637,7 @@ pub fn edit_comment(
     })
 }
 
-/// **Delete a comment** (`Delete comment…`, or `linear-tui issue comment
+/// **Delete a comment** (`Delete comment…`, or `lineup issue comment
 /// delete`).
 ///
 /// As with editing, only the comment's author may, and when the thread is at
@@ -701,7 +701,7 @@ fn drop_thread(store: &mut Store, issue_id: &IssueId) {
 }
 
 /// What a new issue is filed with. Besides the title, what the form asks
-/// for; the rest is what `linear-tui issue create` can set too.
+/// for; the rest is what `lineup issue create` can set too.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Draft {
     /// Required.
@@ -719,7 +719,7 @@ pub struct Draft {
     pub parent_id: Option<IssueId>,
 }
 
-/// **Create an issue** in a team (`c`, or `linear-tui issue create`).
+/// **Create an issue** in a team (`c`, or `lineup issue create`).
 ///
 /// A title is required. An empty description is sent as none rather than
 /// as an empty text.

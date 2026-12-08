@@ -103,10 +103,10 @@ pub enum Message {
     HostStarted(Box<HostStart>),
     /// The host stopped the agent on this issue.
     HostStopped(String),
-    /// The show command ran: an agent was brought beside linear-tui, or
+    /// The show command ran: an agent was brought beside lineup, or
     /// sent back.
     AgentShown,
-    /// A dock in cmux was carried out: what linear-tui has docked beside
+    /// A dock in cmux was carried out: what lineup has docked beside
     /// itself now (the agent, or nothing once it was sent back).
     CmuxDocked(Option<crate::core::entity::Docked>),
     /// A setting is written: the settings as config.toml now holds them.

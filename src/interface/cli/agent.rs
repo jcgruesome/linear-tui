@@ -1,4 +1,4 @@
-//! `linear-tui agent start / list / stop`: coding agents that linear-tui
+//! `lineup agent start / list / stop`: coding agents that lineup
 //! runs in host processes of its own, which outlive it and the terminal.
 //!
 //! None of them asks Linear, so they work signed out and offline.
@@ -41,7 +41,7 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
 }
 
 /// `agent start`: run the command after `--` on the issue, in `--cwd` or
-/// the current directory, in a host process that outlives linear-tui.
+/// the current directory, in a host process that outlives lineup.
 ///
 /// Covers: agent::start
 async fn start(args: &[String], host: &impl Host) -> Result<String> {
@@ -222,6 +222,20 @@ mod tests {
     impl Host for FakeHost {
         type Linear = NoLinear;
 
+        fn survey(&self, _: bool) -> Result<crate::core::usecase::settings::Survey> {
+            unreachable!("no migration here")
+        }
+        fn migrate(
+            &self,
+            _: &crate::core::usecase::settings::Survey,
+            _: &crate::core::usecase::settings::Plan,
+        ) -> Result<()> {
+            unreachable!("no migration here")
+        }
+        fn migrated_from(&self) -> Option<String> {
+            None
+        }
+
         async fn linear(&self) -> Result<NoLinear> {
             panic!("the agent commands asked to sign in")
         }
@@ -365,7 +379,7 @@ mod tests {
             let err = start(&args(bare), &host).await.unwrap_err();
             assert_eq!(
                 err.to_string(),
-                "Usage: linear-tui agent start <ISSUE> [--cwd <dir>] -- <command…>",
+                "Usage: lineup agent start <ISSUE> [--cwd <dir>] -- <command…>",
                 "{bare:?}"
             );
         }
@@ -435,13 +449,13 @@ mod tests {
         );
     }
 
-    /// An agent linear-tui's launcher became is listed by the agent's own
+    /// An agent lineup's launcher became is listed by the agent's own
     /// words and named after it; `--json` keeps the host's command whole.
     #[tokio::test]
     async fn agent_list_names_a_launchers_agent() {
         let launched = Hosted {
             command: args(&[
-                "/x/linear-tui",
+                "/x/lineup",
                 "agent",
                 "launch",
                 "/s/f.json",

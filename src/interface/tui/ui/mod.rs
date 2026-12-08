@@ -540,11 +540,11 @@ fn pane_status(app: &App) -> Option<String> {
         return Some(if pane.phase == PanePhase::Opening && covers {
             format!("opening the agent's terminal \u{b7} {leave} closes the pane")
         } else if pane.phase == PanePhase::Opening {
-            format!("opening the agent's terminal \u{b7} {leave} back to linear-tui")
+            format!("opening the agent's terminal \u{b7} {leave} back to Lineup")
         } else if covers {
             format!("agent has the keys \u{b7} {leave} closes the pane")
         } else {
-            format!("agent has the keys \u{b7} {leave} back to linear-tui")
+            format!("agent has the keys \u{b7} {leave} back to Lineup")
         });
     }
     (pane.has_ended() && covers)
@@ -552,7 +552,7 @@ fn pane_status(app: &App) -> Option<String> {
 }
 
 /// Clear `area` for an overlay, and record it: `tui screen` reads an overlay
-/// whole where it covers the agent's pane, as it is linear-tui's own. Every
+/// whole where it covers the agent's pane, as it is lineup's own. Every
 /// overlay clears exactly the area it draws in, through here; the palette,
 /// whose rows borrow the app, records its area itself.
 pub fn clear_overlay(f: &mut Frame, app: &mut App, area: Rect) {

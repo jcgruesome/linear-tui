@@ -2,7 +2,7 @@
 
 Shortcuts follow [Linear's own keyboard shortcuts](https://linear.app/docs)
 wherever a terminal allows it, so muscle memory carries over from the web app.
-`?` shows every shortcut inside linear-tui, and `Ctrl+K` lists what can be done
+`?` shows every shortcut inside Lineup, and `Ctrl+K` lists what can be done
 where you are, with its key. The status bar at the bottom hints at the keys that
 matter on the current screen.
 
@@ -74,7 +74,7 @@ type there too. Until you type, they keep their single keys: `j` / `k` to move,
 
 `e` lends the terminal to your editor and saves what you write when it exits;
 quitting with an error (Vim's `:cq`) leaves the description as it was. A
-headless instance (`linear-tui --headless`) has no terminal to lend, so `e`
+headless instance (`lineup --headless`) has no terminal to lend, so `e`
 opens a field of its own there (`Ctrl+Enter` to save).
 
 ## Copy and open
@@ -99,7 +99,7 @@ on your clipboard, see [troubleshooting.md](troubleshooting.md#copying-does-noth
 
 ## Notes for your agent
 
-Linear has no agent beside it, so these are linear-tui's own. Jot remarks while
+Linear has no agent beside it, so these are Lineup's own. Jot remarks while
 you read, then send them all as one prompt: to the agent in a pane open beside
 the board, else inside [herdr](herdr.md) to the agent in the same workspace,
 anywhere else to the clipboard. See [agents.md](agents.md).
@@ -109,11 +109,11 @@ anywhere else to the clipboard. See [agents.md](agents.md).
 | `n` | Note on the issue under the cursor (`Ctrl+Enter` to add) |
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent. With an agent's pane open and the board focused, the notes are pasted into that agent, not submitted, and the pane takes the keys: read them, then Enter. The status says so once the agent has taken them whole; if it could not (its connection went, or the pane closed before the paste began), they are on the clipboard and kept as notes. An agent that does not take a paste whole (bracketed paste) is not sent them, since each line would be submitted on its own; they are kept. While the pane opens they wait; once its agent has exited they go where they go with no pane. With the pane focused, `Ctrl+S` is the agent's |
-| `g` `w` | Go to the agent working on the issue. On an issue with an agent linear-tui hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; with `terminal = "cmux"` a cmux agent is docked beside linear-tui, or sent back ([configuration.md](configuration.md#in-cmux)); elsewhere the command set as `show` brings it beside linear-tui, or sends it back ([agents.md](agents.md#12-agents-beside-linear-tui-outside-herdr)) |
-| `g` `h` | Hand the issue off to a coding agent, where `agent.terminal` says: in linear-tui's own terminal, in a cmux workspace, or with the command set as `handoff` ([agents.md](agents.md#8-handing-an-issue-off)) |
+| `g` `w` | Go to the agent working on the issue. On an issue with an agent Lineup hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; with `terminal = "cmux"` a cmux agent is docked beside Lineup, or sent back ([configuration.md](configuration.md#in-cmux)); elsewhere the command set as `show` brings it beside Lineup, or sends it back ([agents.md](agents.md#12-agents-beside-lineup-outside-herdr)) |
+| `g` `h` | Hand the issue off to a coding agent, where `agent.terminal` says: in Lineup's own terminal, in a cmux workspace, or with the command set as `handoff` ([agents.md](agents.md#8-handing-an-issue-off)) |
 
 Inside herdr, an issue row also shows the state of the agent working on it:
-`▲` waiting for you, `●` working, `○` idle, `✓` done. An agent linear-tui hosts
+`▲` waiting for you, `●` working, `○` idle, `✓` done. An agent Lineup hosts
 marks its row the same way in any terminal, and so does a cmux agent with
 `terminal = "cmux"`; every mark is in
 [agents.md](agents.md#10-rows-and-their-marks).
@@ -122,24 +122,24 @@ marks its row the same way in any terminal, and so does a cmux agent with
 
 `g` `w` on an issue with a hosted agent opens its terminal in a pane on the
 right half of the content area, the part right of the sidebar. The pane has the
-keys at once. While it has them, none of linear-tui's own bindings run, and
+keys at once. While it has them, none of Lineup's own bindings run, and
 every key goes to the agent.
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+\`, the leave key | Move the keys between the pane and linear-tui (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
+| `Ctrl+\`, the leave key | Move the keys between the pane and Lineup (`leave_key` under `[agent]` changes it, see [configuration.md](configuration.md#agent)). When the pane covers the board, it closes the pane instead |
 | every other key | Goes to the agent, `Ctrl+C` included |
-| `Shift+PageUp`, `Shift+PageDown` | Scroll the pane's scrollback up or down by a page. linear-tui keeps them: they never reach the agent. On an agent's full-screen (alternate) screen, which has no scrollback, they do nothing |
-| wheel | Over the pane: scrolls its scrollback by 3 rows, or goes to the agent when the agent tracks the mouse in a mode that reports the wheel (not X10's mode 9 alone, which reports only button presses), unless it asks for the mouse in pixels (mode 1016): linear-tui does not know your terminal's pixels, so the wheel scrolls the scrollback instead. On an agent's full-screen (alternate) screen it does nothing unless the agent tracks the mouse. It still reads back over an exited pane while its last screen is kept, and it never moves the keys |
+| `Shift+PageUp`, `Shift+PageDown` | Scroll the pane's scrollback up or down by a page. Lineup keeps them: they never reach the agent. On an agent's full-screen (alternate) screen, which has no scrollback, they do nothing |
+| wheel | Over the pane: scrolls its scrollback by 3 rows, or goes to the agent when the agent tracks the mouse in a mode that reports the wheel (not X10's mode 9 alone, which reports only button presses), unless it asks for the mouse in pixels (mode 1016): Lineup does not know your terminal's pixels, so the wheel scrolls the scrollback instead. On an agent's full-screen (alternate) screen it does nothing unless the agent tracks the mouse. It still reads back over an exited pane while its last screen is kept, and it never moves the keys |
 | paste | Goes to the agent as one paste |
 | click | In the pane: gives it the keys, while its agent runs. Anywhere else: gives them to the board |
 
-- Scrolling is the pane's own: the agent, and any other linear-tui showing
+- Scrolling is the pane's own: the agent, and any other Lineup showing
   it, are not scrolled. While the view is back from the bottom, the pane's
   title says how far (`· 120 lines back`). Anything typed or pasted to the
   agent, or a wheel turn sent to it, returns the view to the bottom first.
 - The status bar says who has the keys, with your leave key in place of
-  `Ctrl+\`: `agent has the keys · Ctrl+\ back to linear-tui` beside the
+  `Ctrl+\`: `agent has the keys · Ctrl+\ back to Lineup` beside the
   board, `agent has the keys · Ctrl+\ closes the pane` when the pane covers
   it. While the pane opens it reads `opening the agent's terminal` in their
   place. When the board has the keys beside a live pane, its hints end with
@@ -162,7 +162,7 @@ every key goes to the agent.
   the leave key closes the pane, `Ctrl+C` still quits, and any other key
   only shows a status; an error, the help or a picker open over it takes the
   keys first. Beside the board, `g` `w` on its issue closes it.
-- An agent linear-tui hosts marks its issue's row with its state, as herdr's
+- An agent Lineup hosts marks its issue's row with its state, as herdr's
   agents do, and once it has exited with `✓` for as long as its host keeps its
   last screen (10 minutes). An exited agent does not count as working on the
   issue: it can be handed off again.
@@ -170,33 +170,33 @@ every key goes to the agent.
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.
 - The agent draws for the size of the last pane that asked. With a second
-  linear-tui showing the same agent at another size, the agent takes that
+  Lineup showing the same agent at another size, the agent takes that
   size and this pane shows its screen at it, cut or with room to spare, until
   you act on this pane: a key or a paste sent to it, or the pane taking the
   keys, gives the agent this pane's size again first, and so does this pane
   changing size (the terminal resized, or the board beside it shown or
-  hidden). A size the other linear-tui gives is never answered with a resize,
+  hidden). A size the other Lineup gives is never answered with a resize,
   so the two never take turns.
 - An agent that asks for the terminal's colours (OSC 10 and 11, as agents do to
   tell a light theme from a dark one) hears your terminal's foreground and
-  background, which linear-tui asks your terminal for once at launch (keys
+  background, which Lineup asks your terminal for once at launch (keys
   typed in the moment it waits for the answer, at most a second, are lost).
-  It does not ask again, so a theme you switch to while linear-tui runs is
-  heard by agents only after you restart linear-tui. A
+  It does not ask again, so a theme you switch to while Lineup runs is
+  heard by agents only after you restart lineup. A
   terminal that does not answer within a second leaves the agent hearing light
   text on a dark ground. Its answer may still come later (over a slow link,
-  or through a multiplexer): for 5 seconds after launch linear-tui then drops
+  or through a multiplexer): for 5 seconds after launch Lineup then drops
   such an answer rather than read it as key presses, and holds an `Alt+]` you
   type until the next key shows it is not one. Palette queries (OSC 4) are answered with the
-  emulator's standard palette, not yours: linear-tui does not pass the palette
+  emulator's standard palette, not yours: Lineup does not pass the palette
   to the agent's host.
 - A terminal without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
-  sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, linear-tui
+  sends `Ctrl+\` as `Ctrl+4`, so when the leave key is `Ctrl+\`, Lineup
   also reads `Ctrl+4` as it. Likewise `Ctrl+5`, `Ctrl+6` and `Ctrl+7` for a
   leave key of `Ctrl+]`, `Ctrl+^` and `Ctrl+_`. It works one way only: a leave
   key of `Ctrl+4` is not read from `Ctrl+\`.
-- Only a person at the keyboard reaches the pane. `linear-tui tui` neither
-  opens it, closes it, nor types into it ([cli.md](cli.md#linear-tui-tui-command---json---workspace-path)).
+- Only a person at the keyboard reaches the pane. `lineup tui` neither
+  opens it, closes it, nor types into it ([cli.md](cli.md#lineup-tui-command---json---workspace-path)).
 
 ## Settings screen
 
@@ -261,7 +261,7 @@ afresh.
 A terminal cannot deliver every shortcut the web app uses, and a few of Linear's
 actions have no meaning here. Where they differ:
 
-| Linear | linear-tui | Why |
+| Linear | Lineup | Why |
 | --- | --- | --- |
 | `Ctrl+.`, `Ctrl+Shift+.`, `Ctrl+Shift+,`, `Ctrl+M` | also `y`, `b`, `Y`, `m` | Legacy terminals cannot distinguish `Ctrl`+punctuation, and `Ctrl+M` *is* `Enter`. The originals work in terminals supporting the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) (kitty, Ghostty, WezTerm, foot, Alacritty), which is enabled automatically when available. |
 | `Cmd+K` (command menu) | `Ctrl+K` | A terminal never receives `Cmd`. `Ctrl+K` is what Linear uses outside macOS; inside a text field it keeps its readline meaning (delete to the end). |

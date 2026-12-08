@@ -424,7 +424,7 @@ mod tests {
     /// A config file path inside a fresh temporary directory, holding `text`.
     fn config_file(name: &str, text: &str) -> std::path::PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-dispatch-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-dispatch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");

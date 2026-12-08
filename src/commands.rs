@@ -3,7 +3,7 @@
 //! for the TUI.
 //!
 //! [`Infra`] is the [`Host`] the subcommands in `crate::interface::cli` run
-//! against. `linear-tui auth …` is handled here in full: signing in sets up
+//! against. `lineup auth …` is handled here in full: signing in sets up
 //! the infra itself, so there is nothing for a subcommand to ask of it.
 
 use std::path::{Path, PathBuf};
@@ -13,14 +13,14 @@ use anyhow::{Result, bail};
 use crate::config::{self, Config};
 use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
-use crate::core::usecase::settings::Change;
+use crate::core::usecase::settings::{self as settings_usecase, Change, Plan, Survey};
 use crate::core::usecase::{Request, agent};
 use crate::infra::agent_host;
 use crate::infra::disk::snapshot::{self, Shelf};
 use crate::infra::linear::auth;
 use crate::infra::linear::auth::token::TokenStore;
 use crate::infra::linear::client::LinearClient;
-use crate::infra::{dispatch, herdr, settings};
+use crate::infra::{dispatch, herdr, migrate, settings};
 use crate::interface::cli::{self, Host, Linear, USAGE};
 use crate::name::COMMAND;
 
@@ -32,7 +32,36 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
 }
 
-/// What the subcommands run against: the credentials `linear-tui auth` set
+/// The commands that run before linear-tui's settings are dealt with:
+/// the migration itself, and those that only say where things are or
+/// what the program is.
+const BEFORE_MIGRATING: [&str; 7] = [
+    "migrate",
+    "paths",
+    "help",
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+];
+
+/// Refuse to start while `LINEAR_TUI_STATE_DIR` stands in for
+/// `LINEUP_STATE_DIR`, or while linear-tui's settings are there and
+/// Lineup has none (`usecase::settings::must_migrate`), unless the command
+/// is one that runs before migrating. Run before the terminal is taken.
+pub fn check_start(command: Option<&str>) -> Result<()> {
+    if command.is_some_and(|command| BEFORE_MIGRATING.contains(&command)) {
+        return Ok(());
+    }
+    // The variables first: the survey reads the state folder they choose.
+    snapshot::state_dir()?;
+    if let Some(refusal) = settings_usecase::must_migrate(&migrate::survey(false)?) {
+        bail!(refusal);
+    }
+    Ok(())
+}
+
+/// What the subcommands run against: the credentials `lineup auth` set
 /// up, and the view snapshots on disk.
 struct Infra;
 
@@ -114,6 +143,18 @@ impl Host for Infra {
         Ok(config.named_key(&config::directory_named(directory, &cwd)?))
     }
 
+    fn survey(&self, full: bool) -> Result<Survey> {
+        migrate::survey(full)
+    }
+
+    fn migrate(&self, survey: &Survey, plan: &Plan) -> Result<()> {
+        migrate::carry_out(survey, plan)
+    }
+
+    fn migrated_from(&self) -> Option<String> {
+        migrate::record()
+    }
+
     async fn agents(&self) -> Result<Vec<AgentLink>> {
         let mut agents = herdr_agents();
         let organization = self.acting_organization().map(|org| org.id.to_string());
@@ -176,7 +217,7 @@ async fn hosted_links(organization: Option<String>) -> Result<Vec<AgentLink>> {
         use anyhow::Context as _;
         agent_host::list()
             .await
-            .context("reading the agents linear-tui hosts")?
+            .context("reading the agents Lineup hosts")?
     };
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     let hosted: Vec<Hosted> = Vec::new();
@@ -197,7 +238,7 @@ impl Linear for SignedIn {
     }
 }
 
-/// `linear-tui auth …`: signing in, and seeing which credentials are used.
+/// `lineup auth …`: signing in, and seeing which credentials are used.
 async fn auth(args: &[String]) -> Result<()> {
     let token_store = TokenStore::new()?;
 
@@ -403,7 +444,7 @@ async fn auth_status(token_store: &TokenStore) -> Result<()> {
 
 /// The key the directory `typed` (from `cwd`) has its settings filed
 /// under in `config`: resolved with the repository it belongs to, as the
-/// Settings screen resolves the folder linear-tui runs in
+/// Settings screen resolves the folder lineup runs in
 /// (`usecase::settings::directory_entry`).
 fn filed_directory(config: &Config, typed: &str, cwd: &Path) -> Result<String> {
     let folder = config::directory_named(typed, cwd)?;
@@ -426,7 +467,7 @@ mod tests {
     /// never the real config directory.
     fn config_file(name: &str, text: &str) -> (PathBuf, PathBuf) {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-commands-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -490,7 +531,7 @@ mod tests {
     /// A fresh git repository with the folder `web/src` in it, resolved.
     fn repository(name: &str) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("linear-tui-commands-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-commands-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("web").join("src")).unwrap();
         git(&root, &["init", "-q"]);
@@ -508,7 +549,7 @@ mod tests {
         .unwrap()
     }
 
-    /// From a subfolder of a repository, `linear-tui config` files a
+    /// From a subfolder of a repository, `lineup config` files a
     /// directory's settings under the entry the Settings screen does: the
     /// repository root's, when the root has one.
     #[test]

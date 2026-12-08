@@ -1,4 +1,4 @@
-//! Docking a cmux agent beside linear-tui, or sending it back (`g w`, and
+//! Docking a cmux agent beside lineup, or sending it back (`g w`, and
 //! a person's hand-off): what `examples/handoff/cmux-show.sh` does, each
 //! call run as a program. The rules are `usecase::agent::dock`'s; this reads
 //! what they judge and carries out the moves they answer.
@@ -17,7 +17,7 @@ pub const LOOKS: u32 = 20;
 #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
 pub const EVERY: Duration = Duration::from_millis(100);
 
-/// Carry out `dock` from linear-tui's own process, on the `PATH` of its
+/// Carry out `dock` from lineup's own process, on the `PATH` of its
 /// environment. Runs off the async threads.
 pub async fn dock(dock: &Dock) -> Result<Option<Docked>> {
     let dock = dock.clone();
@@ -29,16 +29,16 @@ pub async fn dock(dock: &Dock) -> Result<Option<Docked>> {
 }
 
 /// [`dock`], for the process `pid`, on `path`, a move looked for `looks`
-/// times `every` apart: what linear-tui has docked beside itself after it
+/// times `every` apart: what lineup has docked beside itself after it
 /// (this agent, or nothing once it was sent back).
 ///
-/// In order: read the tree; linear-tui's tty (`ps -o tty= -p <pid>`); the
-/// rules of `usecase::agent::dock`, given the agent linear-tui docked last
+/// In order: read the tree; lineup's tty (`ps -o tty= -p <pid>`); the
+/// rules of `usecase::agent::dock`, given the agent lineup docked last
 /// (`dock.docked`), a refusal failing in its words; then each move. A send-back's rename waits for the move to show, and
 /// fails when it never does. The workspace the agent left is closed only
 /// when a tree read after the move shows it still there and empty; a tree
 /// that cannot be read then closes nothing. A split cmux refuses after the
-/// join, which would leave the agent a tab over linear-tui, puts the agent
+/// join, which would leave the agent a tab over lineup, puts the agent
 /// back in a workspace of its own, and the error says how that went.
 #[cfg(unix)]
 pub fn dock_with(
@@ -109,7 +109,7 @@ pub fn dock_with(
             } => {
                 if let Err(error) = run(program, &step.args(None), path, CALL_LIMIT) {
                     // Joined but not split off, the agent is a tab over
-                    // linear-tui: put it back in a workspace of its own.
+                    // lineup: put it back in a workspace of its own.
                     let back = CmuxStep::BreakPane {
                         surface: surface.clone(),
                         workspace: workspace.clone(),
@@ -122,7 +122,7 @@ pub fn dock_with(
                         ),
                         Err(again) => bail!(
                             "cmux could not split the agent off: {error:#}; moving it back \
-                             failed too ({again:#}), so it may be a tab over linear-tui in its pane"
+                             failed too ({again:#}), so it may be a tab over Lineup in its pane"
                         ),
                     }
                 }
@@ -163,7 +163,7 @@ mod tests {
     use super::*;
     use crate::core::entity::Cmux;
 
-    /// linear-tui (`surface:1`, `ttys000`) in `pane:1` of `workspace:1`;
+    /// lineup (`surface:1`, `ttys000`) in `pane:1` of `workspace:1`;
     /// with `docked`, the agent on ENG-5 (`surface:5`, `ttys001`) beside it;
     /// the agent on ENG-7 (`surface:7`, `ttys002`) alone in `workspace:3`.
     fn tree(docked: bool) -> String {
@@ -190,12 +190,12 @@ mod tests {
         tree(false).replace("workspace:5", "workspace:9")
     }
 
-    /// A lab whose terminals are linear-tui's and the two agents', with
-    /// linear-tui on `ttys000`; the tree as [`tree`] gives it.
+    /// A lab whose terminals are lineup's and the two agents', with
+    /// lineup on `ttys000`; the tree as [`tree`] gives it.
     fn lab(name: &str, docked: bool) -> Lab {
         let lab = Lab::new(name);
         lab.terminals(&[
-            Term::new("linear-tui", "main"),
+            Term::new("lineup", "main"),
             Term::new("claude x", "feat/eng-5-x"),
             Term::new("claude y", "feat/eng-7-y"),
         ]);
@@ -209,7 +209,7 @@ mod tests {
         docking_after(lab, surface, identifier, looks, None)
     }
 
-    /// [`docking`], linear-tui having docked `docked` last.
+    /// [`docking`], lineup having docked `docked` last.
     fn docking_after(
         lab: &Lab,
         surface: &str,
@@ -231,7 +231,7 @@ mod tests {
         dock_with(&dock, OsStr::new(&lab.path), 4242, looks, Duration::ZERO)
     }
 
-    /// linear-tui docked the agent on ENG-5 last.
+    /// lineup docked the agent on ENG-5 last.
     fn docked_5() -> Option<Docked> {
         Some(Docked {
             surface: "surface:5".into(),
@@ -324,10 +324,10 @@ mod tests {
         );
     }
 
-    /// A terminal beside linear-tui that linear-tui did not dock (a split
+    /// A terminal beside lineup that lineup did not dock (a split
     /// the user placed there) is never sent back.
     #[test]
-    fn a_split_linear_tui_did_not_dock_stays_where_it_is() {
+    fn a_split_lineup_did_not_dock_stays_where_it_is() {
         let lab = lab("dock-user-split", true);
         docking(&lab, "surface:7", "ENG-7", 3).unwrap();
         assert_eq!(
@@ -336,14 +336,14 @@ mod tests {
         );
     }
 
-    /// linear-tui's own terminal is refused, and nothing is moved.
+    /// lineup's own terminal is refused, and nothing is moved.
     #[test]
-    fn linear_tuis_own_terminal_is_never_docked() {
+    fn lineups_own_terminal_is_never_docked() {
         let lab = lab("dock-own", false);
         let error = docking(&lab, "surface:1", "ENG-1", 3).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "`surface:1` is linear-tui's own terminal: it is not docked"
+            "`surface:1` is Lineup's own terminal: it is not docked"
         );
         assert_eq!(lab.calls(), [words(TREE)]);
     }
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(asked, ["tree", "move-surface", "split-off", "tree"]);
     }
 
-    /// An agent already beside linear-tui is sent back, and its new
+    /// An agent already beside lineup is sent back, and its new
     /// workspace named after its issue once the move shows.
     #[test]
     fn sending_back_names_the_new_workspace_after_the_issue() {
@@ -461,9 +461,9 @@ mod tests {
     }
 
     /// When putting the agent back fails too, the error says it may cover
-    /// linear-tui.
+    /// lineup.
     #[test]
-    fn a_failed_split_that_cannot_be_undone_says_linear_tui_may_be_hidden() {
+    fn a_failed_split_that_cannot_be_undone_says_lineup_may_be_hidden() {
         let lab = lab("dock-split-stuck", false);
         lab.fail("split-off", "no room");
         lab.fail("break-pane", "stuck");
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(
             format!("{error:#}"),
             "cmux could not split the agent off: no room; moving it back failed too (stuck), \
-             so it may be a tab over linear-tui in its pane"
+             so it may be a tab over Lineup in its pane"
         );
     }
 
@@ -483,7 +483,7 @@ mod tests {
         let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "linear-tui is not running in a cmux terminal"
+            "Lineup is not running in a cmux terminal"
         );
         assert_eq!(lab.calls(), [words(TREE)]);
     }

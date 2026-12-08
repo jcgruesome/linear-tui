@@ -1,5 +1,5 @@
-//! `linear-tui project list / show / create / update / delete` and
-//! `linear-tui milestone list / create / update / delete`.
+//! `lineup project list / show / create / update / delete` and
+//! `lineup milestone list / create / update / delete`.
 //!
 //! A project is named by name, in any case, anywhere in the workspace, or
 //! by id when two share a name; a milestone by name or id within its

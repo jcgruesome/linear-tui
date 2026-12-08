@@ -1,23 +1,23 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/k1-c/linear-tui/main/assets/icon.png" alt="" width="120" height="120">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/icon.png" alt="" width="120" height="120">
 
-# linear-tui
+# Lineup
 
-**[Linear](https://linear.app) in your terminal, with Linear's shortcuts, and context for your coding agent.**
+**An unofficial terminal client for [Linear](https://linear.app), with Linear's shortcuts, and context for your coding agent.**
 
-[![Crates.io](https://img.shields.io/crates/v/linear-tui.svg)](https://crates.io/crates/linear-tui)
+[![Crates.io](https://img.shields.io/crates/v/lineup-tui.svg)](https://crates.io/crates/lineup-tui)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/k1-c/linear-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/k1-c/linear-tui/actions/workflows/ci.yml)
+[![CI](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml/badge.svg)](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 
-<img src="https://raw.githubusercontent.com/k1-c/linear-tui/main/assets/demo.gif" alt="linear-tui browsing issues grouped by status, opening an issue with Markdown and comments, then a project, a cycle, and a saved view">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/demo.gif" alt="Lineup browsing issues grouped by status, opening an issue with Markdown and comments, then a project, a cycle, and a saved view">
 
 </div>
 
 ---
 
-## Why use linear-tui
+## Why use Lineup
 
 - **It works like Linear.** The sidebar, Favorites, saved
   views, grouped and collapsible lists, the issue page with rendered Markdown
@@ -26,14 +26,14 @@
 - **Network work stays off the UI thread.** Requests run in the background, and
   changes appear as you make them, so moving around stays responsive on a slow
   connection.
-- **It shares terminal context with your coding agent.** `linear-tui context`
+- **It shares terminal context with your coding agent.** `lineup context`
   tells an agent which issue you have open and which row your cursor is on;
   notes you jot while reading go to it as one prompt.
 - **It hands issues to coding agents.** `g` `h` starts an agent on an issue
   in a git worktree of its own, rows show how each agent is doing, and `g` `w`
   shows its terminal in a pane beside the board.
 - **It is a single binary.** No application to register, no client secret, no
-  OpenSSL: `linear-tui auth login` and you are in.
+  OpenSSL: `lineup auth login` and you are in.
 
 ## Highlights
 
@@ -42,7 +42,7 @@
 The command palette lists the available actions for where you are, with each
 shortcut, and finds any issue, project, cycle, view, or team page by name or ID.
 
-<img src="https://raw.githubusercontent.com/k1-c/linear-tui/main/assets/palette.gif" alt="The command palette listing commands with their shortcuts, finding an issue by a word of its title, changing status and grouping from it, and opening a favorite project by name">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/palette.gif" alt="The command palette listing commands with their shortcuts, finding an issue by a word of its title, changing status and grouping from it, and opening a favorite project by name">
 
 ### Reopens where you left off
 
@@ -50,20 +50,20 @@ Each repository, including each worktree of it, reopens on the page, list
 settings, and issue you last had open there. Pages are remembered by Linear ID,
 so a reordered sidebar does not reopen the wrong one.
 
-<img src="https://raw.githubusercontent.com/k1-c/linear-tui/main/assets/resume.gif" alt="Opening an issue in a saved view grouped by priority, quitting, and launching linear-tui again straight back on that issue, with Esc returning to the view">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/resume.gif" alt="Opening an issue in a saved view grouped by priority, quitting, and launching Lineup again straight back on that issue, with Esc returning to the view">
 
 ### Agent context
 
-<img src="https://raw.githubusercontent.com/k1-c/linear-tui/main/assets/agents.gif" alt="linear-tui on the left, an agent's shell on the right: two notes jotted on an issue and the view are copied with Ctrl+S, then linear-tui context shows the open issue with the cursor, and linear-tui issue show prints it">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/agents.gif" alt="Lineup on the left, an agent's shell on the right: two notes jotted on an issue and the view are copied with Ctrl+S, then lineup context shows the open issue with the cursor, and lineup issue show prints it">
 
 ```sh
-linear-tui context                       # the page, the open issue, the list with your cursor
-linear-tui issue show ENG-42             # description, fields, and comments as Markdown
-linear-tui issue comment ENG-42 -        # comment, body from stdin
-linear-tui issue status ENG-42 "In Review"
-linear-tui issue update ENG-42 --priority low --description -   # rewrite, body from stdin
-linear-tui issue list --mine             # any list the TUI shows, headless
-linear-tui project show "Forecast v2"    # projects and milestones, read and changed
+lineup context                       # the page, the open issue, the list with your cursor
+lineup issue show ENG-42             # description, fields, and comments as Markdown
+lineup issue comment ENG-42 -        # comment, body from stdin
+lineup issue status ENG-42 "In Review"
+lineup issue update ENG-42 --priority low --description -   # rewrite, body from stdin
+lineup issue list --mine             # any list the TUI shows, headless
+lineup project show "Forecast v2"    # projects and milestones, read and changed
 ```
 
 Say "fix this one" or "look at the top three" and the agent knows which you
@@ -75,7 +75,7 @@ notes an issue and `Ctrl+S` sends your notes to the agent as one prompt.
 ### Hand issues to coding agents
 
 ```toml
-# config.toml: `linear-tui paths` prints where it is
+# config.toml: `lineup paths` prints where it is
 [agent]
 harness = "claude"                      # or codex, gemini, pi, opencode, copilot, goose, qwen, droid, custom
 
@@ -90,25 +90,25 @@ assigned to you if it has no assignee, and started if it was not. Where the
 agent runs is `agent.terminal`:
 
 - `embedded` (the default, unless a `handoff` command is set): in
-  linear-tui's own terminal. The agent keeps
-  running after linear-tui quits; `g` `w` opens its terminal in a pane beside
+  Lineup's own terminal. The agent keeps
+  running after Lineup quits; `g` `w` opens its terminal in a pane beside
   the board, with its scrollback, and `Ctrl+S` pastes your notes into it.
   This needs a build with the embedded terminal ([below](#install)).
-- `cmux`: in a new cmux workspace per agent, docked beside linear-tui
+- `cmux`: in a new cmux workspace per agent, docked beside Lineup
   when you press `g` `h` in a cmux terminal.
 - `command`: your own `handoff` script, for any other terminal.
 
 Issue rows mark each agent: `▲` waiting for you, `●` working, `✓` done, `✗`
-its launch failed. `linear-tui agent list` and `agent stop ENG-42` manage
+its launch failed. `lineup agent list` and `agent stop ENG-42` manage
 them from a shell. [Working with coding agents](docs/agents.md) covers it end
 to end.
 
 ### herdr integration
 
-In [herdr](https://herdr.dev/), linear-tui opens in a pane beside your agents:
+In [herdr](https://herdr.dev/), Lineup opens in a pane beside your agents:
 notes go to the agent next to it, issue rows show which agent is working on
 them, `g w` jumps to that agent, and Ctrl+clicking a Linear link opens it in
-linear-tui. [The herdr plugin](docs/herdr.md)
+lineup. [The herdr plugin](docs/herdr.md)
 
 ### Additional features
 
@@ -120,12 +120,16 @@ light, and ocean themes.
 ## Install
 
 ```sh
-cargo install linear-tui
+cargo install lineup-tui
 ```
+
+**Coming from linear-tui?** Run `lineup migrate` once to copy your settings,
+sign-ins and remembered views; [docs/upgrading.md](docs/upgrading.md) has the
+rest.
 
 This needs Rust 1.88 or newer and nothing else. Pre-built binaries for Linux,
 macOS (Intel and Apple Silicon), and Windows are on the
-[Releases](https://github.com/k1-c/linear-tui/releases) page. To build from a
+[Releases](https://github.com/jcgruesome/lineup/releases) page. To build from a
 checkout, `cargo install --path .` needs only a Rust toolchain.
 
 **With the embedded terminal.** The pane that shows an agent's terminal, and
@@ -134,7 +138,7 @@ feature, which works on Linux and macOS only. A plain `cargo install` does
 not turn it on; this does:
 
 ```sh
-cargo install linear-tui --features agent-terminal
+cargo install lineup-tui --features agent-terminal
 ```
 
 It needs Rust 1.96 or newer, and the network on the first build: while
@@ -143,9 +147,9 @@ library it links (ghostty-vt), and a Linux build downloads that library's
 source and builds it with [Zig](https://ziglang.org/) 0.17, which must be on
 `PATH`. On Windows the feature has no effect.
 
-The release binaries for Linux and macOS (`linear-tui-<target>.tar.gz`) are
+The release binaries for Linux and macOS (`lineup-<target>.tar.gz`) are
 built with the feature from the first release after 0.13.1; those of 0.13.1
-and earlier, and the Windows one (`linear-tui-x86_64-pc-windows-msvc.zip`),
+and earlier, and the Windows one (`lineup-x86_64-pc-windows-msvc.zip`),
 are not. Without it, everything else works, including hand-offs to cmux or
 your own command; see
 [agents.md](docs/agents.md#install-with-the-embedded-terminal).
@@ -153,7 +157,7 @@ your own command; see
 ## Get started
 
 ```sh
-linear-tui
+lineup
 ```
 
 The first run asks how to connect: through the browser, or with a personal API
@@ -178,11 +182,20 @@ A few keys to begin with:
 | [Keybindings](docs/keybindings.md) | Shortcuts, the palette, the mouse, differences from Linear |
 | [Configuration](docs/configuration.md) | `config.toml`, per-directory settings, themes, files |
 | [Working with coding agents](docs/agents.md) | `context`, notes, hand-offs, the agent's pane, hosted agents, the agent plugin, herdr |
-| [Headless commands](docs/cli.md) | The CLI contract for agents and scripts, `linear-tui tui …`, `--headless` |
+| [Headless commands](docs/cli.md) | The CLI contract for agents and scripts, `lineup tui …`, `--headless` |
 | [Troubleshooting](docs/troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents |
 | [Development](docs/development.md) | Building, testing, recording the demos |
 
 The full index is [docs/README.md](docs/README.md).
+
+## Credits
+
+Lineup began as a fork of [k1-c/linear-tui](https://github.com/k1-c/linear-tui)
+by k1-c, under the MIT licence. The upstream author is not responsible for
+Lineup.
+
+Lineup is an independent project. It is not affiliated with or endorsed by
+Linear.
 
 ## License
 

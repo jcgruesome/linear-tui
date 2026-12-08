@@ -1,4 +1,4 @@
-//! The settings screen (`g s`): linear-tui's own settings by section, and
+//! The settings screen (`g s`): lineup's own settings by section, and
 //! changing the one under the cursor. Which settings there are and what a
 //! value may be is `usecase::settings`'s to say; this finds the row and asks.
 
@@ -19,7 +19,7 @@ pub enum SettingsAsk {
 impl App {
     /// Open the settings screen on its first row, remembering the screen it
     /// was opened from. The file is read again, so an edit made by hand or
-    /// with `linear-tui config set` shows, and the next change is judged
+    /// with `lineup config set` shows, and the next change is judged
     /// against it.
     pub fn open_settings(&mut self) {
         if self.nav.screen != Screen::Settings {

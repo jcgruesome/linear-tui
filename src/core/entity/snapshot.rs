@@ -1,13 +1,13 @@
-//! The view snapshot: a record of what a linear-tui instance is showing —
+//! The view snapshot: a record of what a lineup instance is showing —
 //! the page, the issue open on it, and the list with the row under the
 //! cursor. A value: it is replaced whole as the view changes, and two are
 //! the same when they record the same view ([`ViewSnapshot::same_view`]).
 //! The instance it belongs to is `super::Instance`.
 //!
 //! One record serves three readers. The next launch in the same repository
-//! reopens it; `linear-tui context` renders it for an agent, so "this issue"
+//! reopens it; `lineup context` renders it for an agent, so "this issue"
 //! or "the top three in this list" resolves without spelling out IDs; and a
-//! restored herdr session reopens its linear-tui panes from it.
+//! restored herdr session reopens its lineup panes from it.
 //!
 //! Everything a snapshot points at is held by Linear ID, never by position:
 //! the sidebar holds teams and views by index, and a reordered sidebar must
@@ -48,7 +48,7 @@ pub struct ViewSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_pane: Option<String>,
     /// The Linear workspace the instance showed. Absent in snapshots written
-    /// before linear-tui could switch between workspaces.
+    /// before lineup could switch between workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<OrganizationRef>,
 

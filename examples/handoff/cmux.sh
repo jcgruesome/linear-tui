@@ -1,32 +1,32 @@
 #!/bin/sh
 # Hand a Linear issue to a coding agent in a new cmux workspace.
 #
-# For the issue linear-tui passes in, this script
+# For the issue lineup passes in, this script
 #   1. makes a git worktree on the issue's branch, beside the repository, at
 #      <repo>-worktrees/<issue, lower case>, and refuses when it exists;
 #   2. opens a cmux workspace named after the issue in that worktree;
 #   3. starts the agent there with the prompt's text as its first message.
 # It returns once the workspace is open; it does not wait for the agent.
 #
-# Reads (set by linear-tui):
-#   LINEAR_TUI_ISSUE        issue identifier, e.g. ENG-42
-#   LINEAR_TUI_BRANCH       branch to create (required)
-#   LINEAR_TUI_PROMPT_FILE  the prompt; copied, as linear-tui deletes its own
-#   LINEAR_TUI_WORKSPACE    the repository's path
-#   LINEAR_TUI_AGENT_COMMAND  the agent's command and the words before the
+# Reads (set by lineup):
+#   LINEUP_ISSUE        issue identifier, e.g. ENG-42
+#   LINEUP_BRANCH       branch to create (required)
+#   LINEUP_PROMPT_FILE  the prompt; copied, as lineup deletes its own
+#   LINEUP_WORKSPACE    the repository's path
+#   LINEUP_AGENT_COMMAND  the agent's command and the words before the
 #                           prompt, e.g. `goose run -s -t`; set when the
 #                           `harness` setting is; the prompt is added last
-#   LINEAR_TUI_AGENT        the first word of that, e.g. goose
-#   LINEAR_TUI_AGENT_PROFILE_VAR  name of the agent's own profile variable,
+#   LINEUP_AGENT        the first word of that, e.g. goose
+#   LINEUP_AGENT_PROFILE_VAR  name of the agent's own profile variable,
 #                           e.g. CLAUDE_CONFIG_DIR, set with a profile folder;
 #                           that variable is passed on to the agent
 # Reads (yours):
-#   LINEAR_TUI_AGENT        agent on PATH, when the command is not given
+#   LINEUP_AGENT        agent on PATH, when the command is not given
 #                           (default: claude)
 #   CLAUDE_CONFIG_DIR       passed on to the agent when set, and no profile
 #                           variable is named
 #
-# Point `handoff` at it in linear-tui's config.toml:
+# Point `handoff` at it in lineup's config.toml:
 #
 #   [agent]
 #   handoff = "/path/to/cmux.sh"
@@ -53,16 +53,16 @@ quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# The agent is the words of LINEAR_TUI_AGENT_COMMAND when linear-tui gives it
-# (split on blanks, never read as shell), else the one word LINEAR_TUI_AGENT.
-if [ -n "${LINEAR_TUI_AGENT_COMMAND:-}" ]; then
+# The agent is the words of LINEUP_AGENT_COMMAND when lineup gives it
+# (split on blanks, never read as shell), else the one word LINEUP_AGENT.
+if [ -n "${LINEUP_AGENT_COMMAND:-}" ]; then
   set -f
   # shellcheck disable=SC2086 # splitting on blanks is the point
-  set -- $LINEAR_TUI_AGENT_COMMAND
+  set -- $LINEUP_AGENT_COMMAND
   set +f
-  [ $# -gt 0 ] || fail "LINEAR_TUI_AGENT_COMMAND has no words"
+  [ $# -gt 0 ] || fail "LINEUP_AGENT_COMMAND has no words"
 else
-  set -- "${LINEAR_TUI_AGENT:-claude}"
+  set -- "${LINEUP_AGENT:-claude}"
 fi
 agent="$1"
 # A word that starts with a dash would be read as an option by `command -v`.
@@ -71,24 +71,24 @@ case "$agent" in
 esac
 command -v cmux >/dev/null 2>&1 || fail "cmux is not on PATH"
 command -v "$agent" >/dev/null 2>&1 || fail "$agent is not on PATH"
-[ -n "${LINEAR_TUI_BRANCH:-}" ] || fail "LINEAR_TUI_BRANCH is empty"
+[ -n "${LINEUP_BRANCH:-}" ] || fail "LINEUP_BRANCH is empty"
 # The name of the variable to carry into the new terminal is spliced into
 # shell below, so it must be a plain name.
-profile_var="${LINEAR_TUI_AGENT_PROFILE_VAR:-CLAUDE_CONFIG_DIR}"
+profile_var="${LINEUP_AGENT_PROFILE_VAR:-CLAUDE_CONFIG_DIR}"
 case "$profile_var" in
-[0-9]* | *[!A-Za-z0-9_]*) fail "not a variable name: LINEAR_TUI_AGENT_PROFILE_VAR=$profile_var" ;;
+[0-9]* | *[!A-Za-z0-9_]*) fail "not a variable name: LINEUP_AGENT_PROFILE_VAR=$profile_var" ;;
 esac
-case "${LINEAR_TUI_ISSUE:-}" in
-'' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEAR_TUI_ISSUE:-}" ;;
+case "${LINEUP_ISSUE:-}" in
+'' | -* | *[!A-Za-z0-9-]*) fail "not an issue identifier: ${LINEUP_ISSUE:-}" ;;
 esac
 
-repo="$LINEAR_TUI_WORKSPACE"
-slug="$(printf '%s' "$LINEAR_TUI_ISSUE" | tr '[:upper:]' '[:lower:]')"
+repo="$LINEUP_WORKSPACE"
+slug="$(printf '%s' "$LINEUP_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
 [ ! -e "$path" ] || fail "already handed off: $path (remove that worktree and its branch to hand it off again)"
 
-git -C "$repo" rev-parse --verify -q "refs/heads/$LINEAR_TUI_BRANCH" >/dev/null &&
-  fail "branch already exists: $LINEAR_TUI_BRANCH"
+git -C "$repo" rev-parse --verify -q "refs/heads/$LINEUP_BRANCH" >/dev/null &&
+  fail "branch already exists: $LINEUP_BRANCH"
 
 prompt=""
 created=""
@@ -98,27 +98,27 @@ undo() {
   [ -z "$prompt" ] || rm -f "$prompt"
   [ -n "$created" ] || return 0
   git -C "$repo" worktree remove --force "$path" >/dev/null 2>&1 || true
-  git -C "$repo" branch -D "$LINEAR_TUI_BRANCH" >/dev/null 2>&1 || true
+  git -C "$repo" branch -D "$LINEUP_BRANCH" >/dev/null 2>&1 || true
 }
 
 # Ctrl-C or an ordinary kill mid-run undoes the worktree. SIGKILL, which is
-# how linear-tui ends a command at its time limit, cannot be caught.
+# how lineup ends a command at its time limit, cannot be caught.
 trap 'undo; exit 1' INT TERM HUP
 # Neither the path nor the branch exists yet, so from here on both are ours.
 created=1
-out="$(git -C "$repo" worktree add -q -b "$LINEAR_TUI_BRANCH" "$path" 2>&1)" || {
+out="$(git -C "$repo" worktree add -q -b "$LINEUP_BRANCH" "$path" 2>&1)" || {
   undo
   fail "git could not make the worktree: $(printf '%s\n' "$out" | head -n 1)"
 }
 
-prompt="$(mktemp "${TMPDIR:-/tmp}/linear-tui-prompt.XXXXXX")" || {
+prompt="$(mktemp "${TMPDIR:-/tmp}/lineup-prompt.XXXXXX")" || {
   undo
   fail "could not create a temporary prompt file"
 }
 chmod 600 "$prompt"
-cp "$LINEAR_TUI_PROMPT_FILE" "$prompt" || {
+cp "$LINEUP_PROMPT_FILE" "$prompt" || {
   undo
-  fail "could not copy $LINEAR_TUI_PROMPT_FILE"
+  fail "could not copy $LINEUP_PROMPT_FILE"
 }
 
 cmd=""
@@ -140,7 +140,7 @@ cmd="$cmd\"\$(cat $(quote "$prompt"))\"; rm -f $(quote "$prompt")"
 trap '' INT TERM HUP
 # CMUX_QUIET keeps cmux's deprecation notices out of the error shown to the
 # user, which is the first line this script prints to stderr.
-out="$(CMUX_QUIET=1 cmux new-workspace --name "$LINEAR_TUI_ISSUE" --cwd "$path" --command "$cmd" 2>&1)" || {
+out="$(CMUX_QUIET=1 cmux new-workspace --name "$LINEUP_ISSUE" --cwd "$path" --command "$cmd" 2>&1)" || {
   undo
   trap - INT TERM HUP
   fail "cmux could not open a workspace: $out"

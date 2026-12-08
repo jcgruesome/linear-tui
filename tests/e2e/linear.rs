@@ -1,8 +1,8 @@
 //! The test workspaces: checking that a key points at one, emptying it, and
 //! filling it with the data the scenarios name.
 //!
-//! This talks to Linear directly, not through linear-tui, so a bug in
-//! linear-tui cannot hide in the setup. It is destructive: it deletes every
+//! This talks to Linear directly, not through lineup, so a bug in
+//! lineup cannot hide in the setup. It is destructive: it deletes every
 //! issue, project, saved view, and favorite it can see — which is why it
 //! refuses to run unless the workspace's URL key is the one the environment
 //! names for it.
@@ -144,7 +144,7 @@ pub struct Seeded {
     pub team_name: String,
     /// Another team of the workspace, for switching to.
     pub other_team: Option<String>,
-    /// The signed-in user as linear-tui names them: display name first.
+    /// The signed-in user as lineup names them: display name first.
     pub viewer_name: String,
     /// Issue identifiers by title.
     pub issues: HashMap<String, String>,

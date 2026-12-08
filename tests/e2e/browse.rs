@@ -159,7 +159,7 @@ fn a_refresh_shows_what_changed_in_linear() {
     let tui = Tui::start(&account, "");
     // A new issue lands in the team's default state, which Active may hide.
     tui.press("g e");
-    let filed = format!("Filed behind linear-tui's back {}", std::process::id());
+    let filed = format!("Filed behind Lineup's back {}", std::process::id());
     tui.cli(&[
         "issue",
         "create",

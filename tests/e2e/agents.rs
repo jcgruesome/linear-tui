@@ -1,4 +1,4 @@
-//! Working with agents: notes, `linear-tui context`, and the headless
+//! Working with agents: notes, `lineup context`, and the headless
 //! issue commands against the same workspace the TUI shows.
 
 use super::a;
@@ -50,7 +50,7 @@ fn an_agent_reads_the_view_on_screen() {
         context.contains(&format!("- Showing: {} › Issues › {id}", seeded.team_name)),
         "{context}"
     );
-    assert!(context.contains("linear-tui is open"), "{context}");
+    assert!(context.contains("Lineup is open"), "{context}");
     assert!(context.contains(&format!("{id} {CRASH}")), "{context}");
 }
 

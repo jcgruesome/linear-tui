@@ -3,12 +3,12 @@
 
 Creates labels, projects (with milestones), cycles, issues with sub-issues and
 threaded comments, favorites, and saved views in one team — enough for every
-page of linear-tui to have something to show.
+page of lineup to have something to show.
 
     LINEAR_DEMO_API_KEY=lin_api_... python3 demo/seed.py [--team KEY] [--yes]
 
-Without LINEAR_DEMO_API_KEY it uses the OAuth token from `linear-tui auth
-login`, so signing linear-tui in to the demo workspace is enough.
+Without LINEAR_DEMO_API_KEY it uses the OAuth token from `lineup auth
+login`, so signing lineup in to the demo workspace is enough.
 
 Point it at a workspace made for the demo, never a real one: everything it
 creates is visible to the whole workspace. Standard library only.
@@ -68,16 +68,16 @@ def timestamp(days_from_today):
 
 
 def login_token():
-    """The OAuth access token linear-tui stored, as an Authorization header."""
+    """The OAuth access token lineup stored, as an Authorization header."""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    path = os.path.join(base, "linear-tui", "tokens.json")
+    path = os.path.join(base, "lineup", "tokens.json")
     try:
         with open(path) as f:
             tokens = json.load(f)
     except FileNotFoundError:
         return None
     if tokens.get("expires_at", 0) <= datetime.now(timezone.utc).timestamp():
-        sys.exit("The linear-tui login has expired; run linear-tui once to refresh it.")
+        sys.exit("The lineup login has expired; run lineup once to refresh it.")
     return f"Bearer {tokens['access_token']}"
 
 
@@ -634,7 +634,7 @@ def main():
 
     auth = os.environ.get("LINEAR_DEMO_API_KEY") or login_token()
     if not auth:
-        sys.exit("Set LINEAR_DEMO_API_KEY, or sign linear-tui in to the demo workspace.")
+        sys.exit("Set LINEAR_DEMO_API_KEY, or sign lineup in to the demo workspace.")
     linear = Linear(auth)
 
     me = linear.gql("{ viewer { id name organization { name urlKey } } }")["viewer"]

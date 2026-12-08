@@ -159,10 +159,10 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linear-tui-${{ matrix.target }}
+          name: lineup-${{ matrix.target }}
           path: |
-            target/${{ matrix.target }}/release/linear-tui
-            target/${{ matrix.target }}/release/linear-tui.exe
+            target/${{ matrix.target }}/release/lineup
+            target/${{ matrix.target }}/release/lineup.exe
           if-no-files-found: error
 
   # release-plz publishes with `cargo publish`, which packages the crate and

@@ -1,9 +1,9 @@
 //! Agents outside herdr: the user's own command lists them.
 //!
-//! linear-tui knows nothing of the terminal the agents run in. The `agents`
+//! lineup knows nothing of the terminal the agents run in. The `agents`
 //! command prints them as JSON in the shape of the herdr plugin's
 //! `agents.json`; it is run with `sh -c` in the workspace, off the UI
-//! thread, every [`EVERY`] and whenever linear-tui has reason to think the
+//! thread, every [`EVERY`] and whenever lineup has reason to think the
 //! list changed.
 
 use std::io::Read;
@@ -34,7 +34,7 @@ pub struct CommandWatch {
 
 impl CommandWatch {
     /// Start running `command` in `workspace`, telling it the agents'
-    /// programs in `LINEAR_TUI_AGENT_COMMANDS`. It stops when this is dropped.
+    /// programs in `LINEUP_AGENT_COMMANDS`. It stops when this is dropped.
     pub fn start(command: String, workspace: PathBuf, commands: String) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let (ask, asked) = mpsc::channel();
@@ -69,7 +69,7 @@ impl CommandWatch {
 }
 
 /// One run of the command, with `commands` (the agents' programs, by spaces)
-/// in `LINEAR_TUI_AGENT_COMMANDS`. Anything but a clean exit with agents that
+/// in `LINEUP_AGENT_COMMANDS`. Anything but a clean exit with agents that
 /// parse counts as no agents, with a warning in the log.
 fn list(command: &str, workspace: &Path, commands: &str, limit: Duration) -> Vec<AgentLink> {
     let mut shell = Command::new("sh");
@@ -77,7 +77,10 @@ fn list(command: &str, workspace: &Path, commands: &str, limit: Duration) -> Vec
         .arg("-c")
         .arg(command)
         .current_dir(workspace)
-        .env(crate::name::env::AGENT_COMMANDS, commands)
+        .envs(crate::name::twinned([(
+            crate::name::env::AGENT_COMMANDS,
+            commands,
+        )]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -212,7 +215,7 @@ mod tests {
     #[test]
     fn a_hung_command_takes_what_it_started_with_it() {
         let noted =
-            std::env::temp_dir().join(format!("linear-tui-agents-hung-{}.pid", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-agents-hung-{}.pid", std::process::id()));
         let command = format!("sleep 30 & echo $! > '{}'; wait", noted.display());
         assert!(list(&command, &here(), COMMANDS, Duration::from_millis(500)).is_empty());
 
@@ -254,7 +257,7 @@ mod tests {
     /// The command learns which programs are agents from its environment.
     #[test]
     fn the_command_is_told_every_agents_command() {
-        let command = r#"printf '{"version":1,"agents":[{"pane":"p","agent":"x","status":"idle","issue":"%s"}]}' "$LINEAR_TUI_AGENT_COMMANDS""#;
+        let command = r#"printf '{"version":1,"agents":[{"pane":"p","agent":"x","status":"idle","issue":"%s"}]}' "$LINEUP_AGENT_COMMANDS""#;
         let agents = list(command, &here(), "claude codex mytool", LIMIT);
         assert_eq!(agents.len(), 1, "{agents:?}");
         assert_eq!(agents[0].issue.as_deref(), Some("claude codex mytool"));

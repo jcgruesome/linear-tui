@@ -1,12 +1,12 @@
 [package]
-name = "linear-tui"
-version = "0.13.1"
+name = "lineup-tui"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A TUI client for Linear.app — manage issues, projects, and cycles from your terminal"
+description = "An unofficial terminal client for Linear: issues, projects, and cycles with Linear's shortcuts, and context for your coding agent"
 license = "MIT"
-repository = "https://github.com/k1-c/linear-tui"
-homepage = "https://github.com/k1-c/linear-tui"
+repository = "https://github.com/jcgruesome/lineup"
+homepage = "https://github.com/jcgruesome/lineup"
 keywords = ["tui", "linear", "issue-tracker", "cli", "project-management"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
@@ -24,6 +24,12 @@ exclude = [
     "docs/superpowers/",
     "skills-lock.json",
 ]
+
+# The package is lineup-tui on crates.io (`lineup` is taken there); the
+# command it installs is `lineup`.
+[[bin]]
+name = "lineup"
+path = "src/main.rs"
 
 [features]
 # The embedded terminal for background agents. Off by default: the default
@@ -66,7 +72,7 @@ open = "5"
 toml = "0.8"
 toml_edit = "0.22"
 directories = "5"
-# An advisory lock on a file beside config.toml, so two linear-tui processes
+# An advisory lock on a file beside config.toml, so two lineup processes
 # never interleave a read-modify-write of it. `std::fs::File::try_lock` is
 # stable only from Rust 1.89, after the MSRV. Uses rustix and windows-sys,
 # both already in the tree.

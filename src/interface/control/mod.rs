@@ -1,9 +1,9 @@
-//! The control channel: how an agent works a running linear-tui the way a
+//! The control channel: how an agent works a running lineup the way a
 //! person does — reading the screen, pressing keys, running commands.
 //!
 //! A running instance listens on a local TCP port (loopback only) and
 //! writes where, with a token, to `<pid>.control` beside its view
-//! snapshot: a file only the user can read. `linear-tui tui …` finds the
+//! snapshot: a file only the user can read. `lineup tui …` finds the
 //! instance of the current repository (`usecase::instance::to_report`),
 //! reads the file, and sends one command per connection as a line of JSON;
 //! the answer is a line of JSON back. TCP rather than a Unix socket, so the
@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::interface::control::screen::ScreenReport;
 
-/// What an agent asks of a running linear-tui.
+/// What an agent asks of a running lineup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -44,7 +44,7 @@ pub enum Command {
     Run { title: String },
     /// Open an issue by its identifier.
     Open { issue: String },
-    /// Quit linear-tui.
+    /// Quit lineup.
     Quit,
 }
 
@@ -158,10 +158,10 @@ async fn serve(stream: TcpStream, token: &str, tx: mpsc::UnboundedSender<Asked>)
         Ok(envelope) => {
             let (answer, answered) = oneshot::channel();
             tx.send((envelope.command, answer))
-                .map_err(|_| anyhow::anyhow!("linear-tui is quitting"))?;
+                .map_err(|_| anyhow::anyhow!("Lineup is quitting"))?;
             answered
                 .await
-                .unwrap_or_else(|_| Reply::error("linear-tui quit before answering"))
+                .unwrap_or_else(|_| Reply::error("Lineup quit before answering"))
         }
     };
     let mut out = serde_json::to_string(&reply)?;
@@ -178,14 +178,14 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 pub async fn send(path: &Path, command: Command) -> Result<Reply> {
     let text = std::fs::read_to_string(path).with_context(|| {
         format!(
-            "linear-tui is not accepting commands here ({} is missing)",
+            "Lineup is not accepting commands here ({} is missing)",
             path.display()
         )
     })?;
     let endpoint: Endpoint = serde_json::from_str(&text)?;
     let stream = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], endpoint.port)))
         .await
-        .context("linear-tui did not answer on its control port")?;
+        .context("Lineup did not answer on its control port")?;
     let (read, mut write) = stream.into_split();
     let mut line = serde_json::to_string(&Envelope {
         token: endpoint.token,
@@ -196,9 +196,9 @@ pub async fn send(path: &Path, command: Command) -> Result<Reply> {
     let mut answer = String::new();
     tokio::time::timeout(SEND_TIMEOUT, BufReader::new(read).read_line(&mut answer))
         .await
-        .context("linear-tui did not answer in time")??;
+        .context("Lineup did not answer in time")??;
     if answer.is_empty() {
-        bail!("linear-tui closed the connection without answering");
+        bail!("Lineup closed the connection without answering");
     }
     Ok(serde_json::from_str(&answer)?)
 }
@@ -209,7 +209,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("linear-tui-control-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("lineup-control-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("1.json")
@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_control_file_says_linear_tui_is_not_listening() {
+    async fn no_control_file_says_lineup_is_not_listening() {
         let error = send(Path::new("/nonexistent/1.control"), Command::Screen)
             .await
             .unwrap_err();

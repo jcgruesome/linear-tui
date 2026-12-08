@@ -1,14 +1,14 @@
 {
-  "name": "linear-tui",
+  "name": "lineup",
   "owner": {
-    "name": "k1-c"
+    "name": "James Sugrue"
   },
-  "description": "linear-tui's plugin for coding agents",
+  "description": "Lineup's plugin for coding agents",
   "plugins": [
     {
-      "name": "linear-tui",
+      "name": "lineup",
       "source": "./agent-plugin",
-      "description": "Lets a coding agent see what you are looking at in linear-tui and act on Linear with your credentials"
+      "description": "Lets a coding agent see what you are looking at in Lineup and act on Linear with your credentials"
     }
   ]
 }
