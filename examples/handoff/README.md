@@ -1,15 +1,15 @@
 # Hand an issue to a coding agent
 
 **A recipe here runs only with `terminal = "command"`, or with `handoff` set
-and `terminal` left unset.** Otherwise `g` `h` uses lineup's built-in
+and `terminal` left unset.** Otherwise `g` `h` uses Lineup's built-in
 hand-off, which makes the worktree, runs `setup`, and starts the agent in
-lineup's own terminal with no script
+Lineup's own terminal with no script
 ([configuration.md](../../docs/configuration.md#the-built-in-hand-off)), or,
 with `terminal = "cmux"`, in a cmux workspace per agent
 ([In cmux](../../docs/configuration.md#in-cmux)). A recipe is the way to do
 what those settings cannot.
 
-With a recipe, lineup does not start the agent itself: it runs the command
+With a recipe, Lineup does not start the agent itself: it runs the command
 you configure, and that command does whatever fits your terminal. `cmux.sh`
 here is a worked example.
 
@@ -21,7 +21,7 @@ handoff = "/path/to/cmux.sh"
 
 ## What the command receives
 
-lineup runs it with `sh -c`, in the repository's directory, with these
+Lineup runs it with `sh -c`, in the repository's directory, with these
 environment variables.
 
 | Variable | Example |
@@ -33,7 +33,7 @@ environment variables.
 | `LINEUP_PROMPT_FILE` | Path of the prompt, a file only the user can read |
 | `LINEUP_WORKSPACE` | The repository's path |
 
-When the `harness` setting is set, lineup adds these.
+When the `harness` setting is set, Lineup adds these.
 
 | Variable | Example |
 | --- | --- |
@@ -47,13 +47,13 @@ A recipe uses `LINEUP_AGENT_COMMAND` when it is there and ignores
 `LINEUP_AGENT` then.
 
 Treat all of them as untrusted text: a title can contain quotes, `$(...)`, or
-newlines. lineup deletes the prompt file after a day, so copy it if the
+newlines. Lineup deletes the prompt file after a day, so copy it if the
 agent needs it later.
 
 ## What the command must do
 
 - Return once the agent is started (the pane is open), not when it finishes.
-  lineup waits 30 seconds at most.
+  Lineup waits 30 seconds at most.
 - Exit 0 only when an agent was started. Exit non-zero when nothing was; the
   first line written to stderr is shown to the user, and nothing changes in
   Linear. A command killed at the 30 second limit gets no chance to clean up
@@ -65,7 +65,7 @@ agent needs it later.
 `terminal = "cmux"` does what `cmux.sh`, `cmux-agents.sh` and `cmux-show.sh`
 do, with no script and no `jq`
 ([configuration.md](../../docs/configuration.md#in-cmux)). These scripts stay
-the reference for every cmux call lineup makes, and the way to use cmux
+the reference for every cmux call Lineup makes, and the way to use cmux
 with `terminal = "command"`.
 
 For a cmux user: makes a git worktree on `LINEUP_BRANCH` at
@@ -96,7 +96,7 @@ harness_profile = "~/.claude-acme"
 Take the new recipes before choosing Gemini CLI, OpenCode, GitHub Copilot CLI,
 Goose, Qwen Code or a custom command. An older copy of a recipe reads only
 `LINEUP_AGENT` and passes the prompt bare, which is right for Claude Code,
-Codex, pi and Droid and starts the others the wrong way, and lineup cannot
+Codex, pi and Droid and starts the others the wrong way, and Lineup cannot
 tell. An older `cmux.sh` carries only Claude Code's profile, so a profile for
 any other agent is dropped without a message.
 
@@ -104,10 +104,10 @@ Check it with `shellcheck -x examples/handoff/cmux.sh`.
 
 ## Seeing and reaching the agents: `cmux-agents.sh`, `cmux-show.sh`
 
-With `terminal = "cmux"` neither script is needed: lineup lists and docks
+With `terminal = "cmux"` neither script is needed: Lineup lists and docks
 the cmux agents itself. They are for `terminal = "command"`.
 
-Once agents run in cmux, two more scripts let lineup mark the issues that
+Once agents run in cmux, two more scripts let Lineup mark the issues that
 have one and bring an agent beside it:
 
 ```toml
@@ -118,7 +118,7 @@ show = "/path/to/cmux-show.sh"
 
 - `cmux-agents.sh` lists the cmux terminals that run any built-in agent (or
   the first word of the custom command) in a checkout whose branch names an
-  issue. lineup gives it their commands in `LINEUP_AGENT_COMMANDS`.
+  issue. Lineup gives it their commands in `LINEUP_AGENT_COMMANDS`.
   An exported `LINEUP_AGENT` is looked for as well, so an agent that is
   not built in can be marked. Without the list, it looks for
   `LINEUP_AGENT`, or `claude`.
@@ -134,12 +134,12 @@ show = "/path/to/cmux-show.sh"
   - cmux does not say whether an agent is working or waiting, so each is
     listed with the status `unknown`.
 - `cmux-show.sh` is run by `g` `w`. It moves the agent's terminal into a split
-  to the right of lineup, or, when it is already there, back to a
+  to the right of Lineup, or, when it is already there, back to a
   workspace named after the issue. Nothing is restarted. Set
   `LINEUP_DOCK_FOCUS=true` to move the keyboard to the agent as it docks.
 
 Both need `jq`, and `cmux-show.sh` must be run from a terminal cmux owns,
-which is the case when lineup runs in one. They use `cmux tree`,
+which is the case when Lineup runs in one. They use `cmux tree`,
 `move-surface`, `split-off`, `break-pane`, and `rename-workspace`.
 
 Check them with `shellcheck examples/handoff/cmux-agents.sh
@@ -150,17 +150,17 @@ examples/handoff/cmux-show.sh`.
 For any terminal, with no terminal multiplexer: makes a git worktree on
 `LINEUP_BRANCH` at `<repo>-worktrees/<issue>`, like `cmux.sh`, and runs
 `lineup agent start` there, with the prompt as the agent's first message.
-The agent runs in a host process of lineup's own, which outlives
-lineup and the terminal. It refuses when that worktree or branch exists,
-and removes what it made when git or the start fails. It needs a lineup
+The agent runs in a host process of Lineup's own, which outlives
+Lineup and the terminal. It refuses when that worktree or branch exists,
+and removes what it made when git or the start fails. It needs a Lineup
 built with the embedded terminal (`--features agent-terminal`, see
 [agents.md](../../docs/agents.md#install-with-the-embedded-terminal)) on PATH.
 
-- `g` `w` in lineup shows the agent's terminal in a pane,
+- `g` `w` in Lineup shows the agent's terminal in a pane,
   `lineup agent list` shows that it runs and its state, and
   `lineup agent stop <issue>` ends it. No pane opens by itself, so an
   agent that stops to ask (a trust or permission prompt) waits unseen until
-  you open it, with the issue already picked up. lineup adds no flag to skip those prompts, so
+  you open it, with the issue already picked up. Lineup adds no flag to skip those prompts, so
   settle them before a hand-off: open the agent once in the repository to
   trust it, or set the agent's own option in its own configuration.
 - The agent is chosen as with `cmux.sh`: `LINEUP_AGENT_COMMAND` when the

@@ -50,7 +50,7 @@ fn an_agent_reads_the_view_on_screen() {
         context.contains(&format!("- Showing: {} › Issues › {id}", seeded.team_name)),
         "{context}"
     );
-    assert!(context.contains("lineup is open"), "{context}");
+    assert!(context.contains("Lineup is open"), "{context}");
     assert!(context.contains(&format!("{id} {CRASH}")), "{context}");
 }
 

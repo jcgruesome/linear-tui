@@ -307,14 +307,14 @@ fn the_status_bar_says_the_agent_has_the_keys() {
     app.pane.as_mut().unwrap().keys = crate::interface::tui::app::Side::Pane;
     let lines = render(&mut app, 200, 40);
     assert!(
-        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ back to lineup"),
+        status_bar(&lines).contains("agent has the keys \u{b7} Ctrl+\\ back to Lineup"),
         "{}",
         status_bar(&lines)
     );
     app.leave_key = crate::core::entity::PaneKey::leave_key("alt+x").unwrap();
     let lines = render(&mut app, 200, 40);
     assert!(
-        status_bar(&lines).contains("agent has the keys \u{b7} Alt+x back to lineup"),
+        status_bar(&lines).contains("agent has the keys \u{b7} Alt+x back to Lineup"),
         "{}",
         status_bar(&lines)
     );

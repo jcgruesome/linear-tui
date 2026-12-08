@@ -542,10 +542,7 @@ fn a_failed_setup_names_the_step_and_leaves_the_worktree() {
     let ran = lab.launch(&file, &["claude"]);
     ran.assert_failed();
     let stderr = ran.stderr();
-    assert!(
-        stderr.contains("lineup: running setup failed:"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("lineup: running setup failed:"), "{stderr}");
     assert!(stderr.contains("exit status 3"), "{stderr}");
     assert!(
         stderr.contains(&format!(
@@ -680,8 +677,7 @@ fn a_launch_file_of_another_version_is_refused() {
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
-        stderr.contains("lineup: reading the launch file failed:")
-            && stderr.contains("version 2"),
+        stderr.contains("lineup: reading the launch file failed:") && stderr.contains("version 2"),
         "{stderr}"
     );
     assert!(!file.exists(), "the launch file was left");

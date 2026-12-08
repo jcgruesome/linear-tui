@@ -1,13 +1,13 @@
 # Agent plugin
 
 `agent-plugin/` is a plugin for Claude Code and Codex. It tells a coding agent
-that you use lineup, so "fix this issue" or "comment on the top three" can
+that you use Lineup, so "fix this issue" or "comment on the top three" can
 work without spelling out IDs: the agent runs `lineup context` to see what
 is on your screen, `lineup issue …` to act, and `lineup tui …` to work
 the running TUI itself (see [cli.md](cli.md)).
 
-It needs lineup 0.7.0 or newer on the agent's `PATH`, and works with or
-without herdr. `lineup tui …` came after 0.9.0; with an older lineup
+It needs Lineup 0.7.0 or newer on the agent's `PATH`, and works with or
+without herdr. `lineup tui …` came after 0.9.0; with an older Lineup
 the agent still has `context` and `issue`.
 
 ## Install
@@ -34,11 +34,11 @@ comments, changing state, updating fields, filing — the rule that an issue is
 only moved or edited when you ask, and that it can
 work the running TUI — `lineup tui screen` to read it, `tui press`,
 `tui run`, `tui type`, and `tui open` to act, each answering with the new
-screen — to show you something or to check lineup by using it. Inside a
+screen — to show you something or to check Lineup by using it. Inside a
 worktree whose branch names an issue it adds `This worktree is for ENG-42`.
 
-It prints only when lineup is installed and `lineup context` has
-something for the repository: a recorded view (you have opened lineup there)
+It prints only when Lineup is installed and `lineup context` has
+something for the repository: a recorded view (you have opened Lineup there)
 or a worktree issue. In other repositories the plugin does not add extra
 context.
 
@@ -55,7 +55,7 @@ comment on, move, or file an issue. It explains how to read `lineup context`
 `cycle`, `view`, and `favorite` commands, so an agent can do whatever the TUI
 does without reaching for Linear's API, and working the
 TUI: reading the screen, pressing keys, running palette commands, typing, and
-`lineup --headless` when no lineup is open.
+`lineup --headless` when no Lineup is open.
 
 ## Layout
 

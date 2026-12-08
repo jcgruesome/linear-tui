@@ -540,11 +540,11 @@ fn pane_status(app: &App) -> Option<String> {
         return Some(if pane.phase == PanePhase::Opening && covers {
             format!("opening the agent's terminal \u{b7} {leave} closes the pane")
         } else if pane.phase == PanePhase::Opening {
-            format!("opening the agent's terminal \u{b7} {leave} back to lineup")
+            format!("opening the agent's terminal \u{b7} {leave} back to Lineup")
         } else if covers {
             format!("agent has the keys \u{b7} {leave} closes the pane")
         } else {
-            format!("agent has the keys \u{b7} {leave} back to lineup")
+            format!("agent has the keys \u{b7} {leave} back to Lineup")
         });
     }
     (pane.has_ended() && covers)

@@ -222,7 +222,7 @@ async fn a_headless_instance_holds_an_embedded_hand_off() {
     assert!(runtime.app.handing_off.is_none());
     assert_eq!(
         runtime.held,
-        ["would start the agent on ENG-42 in lineup's own terminal"]
+        ["would start the agent on ENG-42 in Lineup's own terminal"]
     );
     assert!(runtime.receive());
     assert_eq!(
@@ -320,10 +320,8 @@ fn runtime_watching_cmux(
     PathBuf,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
-    let dir = std::env::temp_dir().join(format!(
-        "lineup-runtime-cmux-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("lineup-runtime-cmux-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
@@ -466,10 +464,8 @@ async fn a_new_session_lists_the_agents_with_its_own_command() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
-    let path = std::env::temp_dir().join(format!(
-        "lineup-runtime-custom-{}.toml",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("lineup-runtime-custom-{}.toml", std::process::id()));
     let agents = "agents = \"printf '{\\\"version\\\":1,\\\"agents\\\":[{\\\"pane\\\":\\\"p\\\",\\\"agent\\\":\\\"%s\\\",\\\"status\\\":\\\"working\\\"}]}' \\\"${LINEUP_AGENT_COMMANDS##* }\\\"\"\n";
     std::fs::write(&path, format!("[agent]\n{agents}")).unwrap();
     let origin = Origin {
@@ -666,8 +662,7 @@ async fn settle(runtime: &mut Runtime) {
 }
 
 fn scratch_config(name: &str, text: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("lineup-runtime-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lineup-runtime-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");

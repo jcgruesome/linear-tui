@@ -14,7 +14,7 @@ const API_KEY_SETTINGS_URL: &str = "https://linear.app/settings/account/security
 /// the TUI has no business starting until there is a workspace to show.
 /// Returns `false` when the user backed out, which is a quit and not an error.
 pub async fn run(token_store: &TokenStore) -> Result<bool> {
-    println!("lineup is not connected to Linear yet.");
+    println!("Lineup is not connected to Linear yet.");
     println!();
     println!("  1  Log in through your browser  (recommended)");
     println!("  2  Paste a personal API key");

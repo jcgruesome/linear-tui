@@ -472,7 +472,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
                     format!("would hand {} off with `{command}`", launch.identifier)
                 }
                 Starter::Embedded(_) => format!(
-                    "would start the agent on {} in lineup's own terminal",
+                    "would start the agent on {} in Lineup's own terminal",
                     launch.identifier
                 ),
                 Starter::Cmux(_) => {
@@ -482,10 +482,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
             "Hand-off held: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::Dock(dock)) => Some((
-            format!(
-                "would dock the agent on {} beside lineup",
-                dock.identifier
-            ),
+            format!("would dock the agent on {} beside Lineup", dock.identifier),
             "Agent not moved: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::OpenPane { identifier }) => Some((

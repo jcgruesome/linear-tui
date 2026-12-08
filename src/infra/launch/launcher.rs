@@ -181,9 +181,7 @@ pub fn keep_open(failure: &Failure) -> i32 {
         None => match std::env::current_dir() {
             Ok(dir) => dir,
             Err(error) => {
-                return wait_for_enter(&format!(
-                    "lineup could not tell where it runs ({error})"
-                ));
+                return wait_for_enter(&format!("Lineup could not tell where it runs ({error})"));
             }
         },
     };

@@ -213,7 +213,7 @@ impl App {
     ) -> Option<usecase::agent::Request> {
         let Some(settings) = self.handoff_settings.as_ref() else {
             self.handing_off = None;
-            self.set_status("Where lineup runs is not known yet");
+            self.set_status("Where Lineup runs is not known yet");
             return None;
         };
         let outcome = usecase::agent::hand_off(
@@ -1311,7 +1311,7 @@ mod tests {
                     surface: surface.to_string(),
                     window: "window:1".into(),
                 }),
-                None => Err("lineup is not running in a cmux terminal".into()),
+                None => Err("Lineup is not running in a cmux terminal".into()),
             });
         }
         app.handle_message(Message::HandedOff(Box::new(launch)));
@@ -1353,9 +1353,8 @@ mod tests {
         assert!(!docks(&app));
         let status = app.view.status_message.clone().unwrap_or_default();
         assert!(
-            status.ends_with(
-                "; not docked: lineup is not running in a cmux terminal; g w docks it"
-            ),
+            status
+                .ends_with("; not docked: Lineup is not running in a cmux terminal; g w docks it"),
             "{status}"
         );
     }

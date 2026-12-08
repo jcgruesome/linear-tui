@@ -2,13 +2,13 @@
 
 `lineup context`, `lineup issue …`, and the commands for projects,
 milestones, teams, cycles, views, and favorites run without the TUI. They are
-how a coding agent reads what you are looking at in lineup and does
+how a coding agent reads what you are looking at in Lineup and does
 whatever you can do in the TUI, on Linear itself, using the credentials `lineup auth` set up and the same request
 code as the TUI, so there is no second client and no second sign-in. They act
 in the workspace in use ([authentication.md](authentication.md#several-workspaces)).
 `lineup tui …` goes further and works the running TUI itself, and
 `lineup --headless` runs one for agents alone. `lineup agent …` runs
-coding agents in host processes of lineup's own.
+coding agents in host processes of Lineup's own.
 
 This document defines the contract. Output is meant for agents first:
 
@@ -31,7 +31,7 @@ it.
 
 ## `lineup tui <command> [--json] [--workspace <path>]`
 
-Works the lineup running in this repository (or in `--workspace`) the way
+Works the Lineup running in this repository (or in `--workspace`) the way
 a person does: read the screen, press keys, run a command. Each command waits
 until Linear has answered what it asked for — up to 15 seconds, after which
 the screen is reported still loading — and prints the screen it leads to.
@@ -43,7 +43,7 @@ the screen is reported still loading — and prints the screen it leads to.
 | `tui type <text>` | Types into the field that has focus (`-` reads stdin) |
 | `tui run <title>` | Runs the command palette entry of that title, in any case, `…` optional; part of a title will do when it names one entry |
 | `tui open <ID>` | Opens an issue over whatever is on screen |
-| `tui quit` | Quits lineup; prints `lineup quit` |
+| `tui quit` | Quits Lineup; prints `Lineup quit` |
 
 ````markdown
 # lineup screen
@@ -77,7 +77,7 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
   after its agent has ended. What the agent drew is never reported: in the
   frame, every reply shows the pane's area, title included, as one line,
   `ENG-42: an agent's terminal, shown only to the person at the keyboard`
-  on its first row, and the rest blank. Anything lineup draws over the
+  on its first row, and the rest blank. Anything Lineup draws over the
   pane (an error, the help, a picker) reads as drawn.
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
@@ -106,7 +106,7 @@ it starts a new agent with its notes, as `lineup issue handoff --note`
 does.
 `g` `w` and its palette entry (`Go to the agent working on this issue`) fail
 the same way whatever they would do: they ask herdr to focus no agent's pane,
-dock no cmux agent beside lineup, and run no `show` command, and they are refused even where `g` `w` would only
+dock no cmux agent beside Lineup, and run no `show` command, and they are refused even where `g` `w` would only
 have said why it could not reach an agent. A batch of keys stops at the first
 such key, and the keys before it stay pressed (in `tui press "g w"`, the `g`).
 Should anything else put a key in front of the agent, ask to open or close a
@@ -130,7 +130,7 @@ press `g` `w`, or reach the agent through herdr or your terminal directly.
 While the pane has the keys, a person is using the agent's terminal, and the
 control channel changes nothing on screen: `tui press`, `tui type`, `tui run`,
 `tui open` and `tui quit` all fail before they do anything, board commands
-included, with `A person is using an agent's terminal in lineup: the
+included, with `A person is using an agent's terminal in Lineup: the
 control channel changes nothing on screen until they give the board the keys`,
 and exit non-zero. That holds under the help or a picker over the pane too, as
 closing it would hand the person's next keys to the agent. `tui screen` still
@@ -152,7 +152,7 @@ turn it off.
 
 ## `lineup --headless [--size <W>x<H>]`
 
-Runs lineup with no terminal — for an agent, a script, or CI to drive
+Runs Lineup with no terminal — for an agent, a script, or CI to drive
 with `lineup tui` in the same repository. It draws a screen of the given
 size (120×40 by default) that only `tui screen` shows, records its view as a
 running instance does (so `lineup context` reads it), opens nothing in a
@@ -164,13 +164,13 @@ is held.
 
 ## `lineup paths [--json]`
 
-Where lineup keeps its files: `config` (`config.toml`) and `state` (view
+Where Lineup keeps its files: `config` (`config.toml`) and `state` (view
 snapshots, and the herdr plugin's outbox). With `--json`:
 `{ "config": "…", "state": "…" }`. Honors `LINEUP_STATE_DIR`.
 
 ## `lineup config list [--directory <path>] [--json]`, `config get <key>`, `config set <key> <value>`, `config unset <key>`
 
-lineup's own settings, the ones the Settings screen (`g s`) shows, read and
+Lineup's own settings, the ones the Settings screen (`g s`) shows, read and
 changed in `config.toml` without opening the TUI. Credentials are never here:
 `auth.*` keys are refused by every one of these ([authentication.md](authentication.md)).
 
@@ -254,7 +254,7 @@ when it is under the home directory, else as an absolute path. `set` and
 
 ## `lineup context [--json] [--workspace <path>]`
 
-What lineup is showing in the repository of the current directory (or of
+What Lineup is showing in the repository of the current directory (or of
 `--workspace`), read from its [view snapshot](view-snapshot.md): the page, the
 issue open on it, and the list on screen with the row under the cursor. It
 reads the snapshot of a running instance first, and says when the only one
@@ -479,19 +479,19 @@ team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 Starts a coding agent on the issue, where `agent.terminal` for the current
 directory says ([configuration.md](configuration.md#agent)):
 
-- **`embedded`** (the default with no `handoff` command): in lineup's own
+- **`embedded`** (the default with no `handoff` command): in Lineup's own
   terminal, with no script. It looks at the repository of the issue's team
   first, then starts a hosted agent that makes the worktree, runs `setup`, and
   becomes the agent chosen in the settings (`agent.harness`), as
   [configuration.md](configuration.md#the-built-in-hand-off) describes. Nothing
   opens on screen, and the worktree and `setup` run after the command
   returns: `lineup agent list` shows whether the agent started or which
-  step failed, and `g w` in lineup opens its terminal.
+  step failed, and `g w` in Lineup opens its terminal.
 - **`command`**: with the command set as `handoff`, as before. The command
   starts the agent chosen in the settings (`agent.harness`, with its custom
   command and profile folder).
 - **`cmux`**: as `embedded`, but in a new cmux workspace named after the
-  issue, running lineup's launcher
+  issue, running Lineup's launcher
   ([configuration.md](configuration.md#in-cmux)); it needs no embedded
   terminal, and the cmux program (`agent.cmux`) must be found. The command
   line never docks the workspace beside lineup.
@@ -510,10 +510,10 @@ under, the home directory written as `~`: `ENG-42: handed off to Claude Code
 under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
 is named as its makers write it, a custom one by the first word of
 `harness_command`. With no agent chosen the recipe decides, and none is
-named. In lineup's own terminal a second line follows: ``The agent starts in
-lineup's own terminal. Its worktree and setup run after this command
+named. In Lineup's own terminal a second line follows: ``The agent starts in
+Lineup's own terminal. Its worktree and setup run after this command
 returns: `lineup agent list` shows whether the agent started or which
-step failed, and g w in lineup opens its terminal.`` In cmux the second
+step failed, and g w in Lineup opens its terminal.`` In cmux the second
 line is `The agent runs in the cmux workspace ENG-42.` `--json` prints `{ "issue": "ENG-42", "assigned": true,
 "from": "Todo", "to": "In Progress", "agent": "Claude Code", "profile":
 "~/.claude-acme", "terminal": "embedded" }`, where `from` and `to` are the
@@ -526,7 +526,7 @@ terminal with `terminal = "embedded"`; the cmux program not found with
 `terminal = "cmux"`; no coding agent set; or anything the
 look at the repository refuses, each message naming what to change), when an
 agent already works on the issue (one herdr
-reports, or a running one lineup hosts in this workspace; the hosted
+reports, or a running one Lineup hosts in this workspace; the hosted
 agents must be readable), when the look at the repository or the agent's host
 fails to start, or when the command fails, exits non-zero, or does not return
 within 30 seconds; the
@@ -543,8 +543,8 @@ agent's terminal, not here.
 
 Runs `<command…>` (everything after `--`, flags included) as a coding agent
 on the issue, in `--cwd` or the current directory, inside a host process of
-lineup's own. The agent keeps running after the command returns, after
-lineup quits, and after the terminal closes; `agent stop` ends it, and
+Lineup's own. The agent keeps running after the command returns, after
+Lineup quits, and after the terminal closes; `agent stop` ends it, and
 so does `SIGTERM` or `SIGINT` sent to the host, while `SIGHUP` is ignored.
 The command returns once the host is listening and the agent has started.
 Linear is not asked, so it works signed out and offline. Prints
@@ -579,10 +579,10 @@ The state is `working`, `waiting for you`, `idle`, `done`, `launch failed
 (`making the worktree`, `running setup`, `starting the agent`), or `unknown` for
 a running host that did not answer within 2 seconds or could not be asked
 (`agent stop` still reaches it). The command is shown on one line, cut to 60
-columns, as `agent start` prints it. A host started by a lineup
+columns, as `agent start` prints it. A host started by a Lineup
 of another version runs on, but this one cannot show its terminal: stop it
-and start it again. An agent a hand-off started in lineup's own terminal runs
-under lineup's launcher (`lineup agent launch <file> -- claude …`);
+and start it again. An agent a hand-off started in Lineup's own terminal runs
+under Lineup's launcher (`lineup agent launch <file> -- claude …`);
 the table shows the agent's own words after `--`. With none it prints `No
 hosted agents.` `--json` prints an array of `{ "identifier", "organization",
 "command", "agent", "cwd", "status", "title", "showable", "launch_failed" }`, with `command`
@@ -590,7 +590,7 @@ whole, one string per argument (the launcher's too), `agent` the name of the
 agent's program (`claude`), `launch_failed` `{ "step", "reason" }` for a
 failed launch (its `status` is `done`) and `null` otherwise,
 where `status` is `working`, `blocked`, `idle`, `done`, or `unknown`, and
-`showable` is whether this lineup can show it.
+`showable` is whether this Lineup can show it.
 
 ## `lineup agent stop <ISSUE>`
 
@@ -602,7 +602,7 @@ out the 5 seconds. Prints
 works on the issue (`No hosted agent is working on ENG-7`).
 
 `lineup agent host` and `lineup agent launch` are hidden commands for
-lineup's own use: a hosted agent's host, and the launcher a built-in
+Lineup's own use: a hosted agent's host, and the launcher a built-in
 hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it

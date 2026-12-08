@@ -44,8 +44,7 @@ pub struct Lab {
 
 impl Lab {
     pub fn new(name: &str) -> Lab {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-cmux-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-cmux-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for sub in ["bin", "out", "state", "repo"] {
             fs::create_dir_all(dir.join(sub)).unwrap();

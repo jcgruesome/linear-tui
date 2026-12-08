@@ -35,7 +35,7 @@ pub fn run(args: &[String], host: &impl Host) -> Result<()> {
     let worktree_issue = worktree_issue(&cwd);
     if found.is_none() && worktree_issue.is_none() {
         bail!(
-            "No lineup view recorded for {} — open lineup there first.",
+            "No lineup view recorded for {} — open Lineup there first.",
             workspace.display()
         );
     }
@@ -209,7 +209,7 @@ pub fn render(
         "**closed — this is the last view before it quit, and may be stale**".into()
     };
     out.push_str(&format!(
-        "- Updated: {ago} ({}); lineup is {state}\n",
+        "- Updated: {ago} ({}); Lineup is {state}\n",
         s.updated_at
     ));
 
@@ -307,10 +307,7 @@ mod tests {
             url_key: "other".into(),
         };
         let warning = other_workspace(&snapshot, Some(&account("elsewhere"))).unwrap();
-        assert!(
-            warning.contains("`lineup auth switch shop`"),
-            "{warning}"
-        );
+        assert!(warning.contains("`lineup auth switch shop`"), "{warning}");
         assert!(other_workspace(&snapshot, Some(&account("b41d…org"))).is_none());
         assert!(other_workspace(&snapshot, None).is_none());
     }
@@ -342,7 +339,7 @@ mod tests {
         );
         assert!(text.contains("2 minutes ago"), "{text}");
         assert!(text.contains("- Linear workspace: Shop (shop)\n"), "{text}");
-        assert!(text.contains("lineup is open (pid 48213)"), "{text}");
+        assert!(text.contains("Lineup is open (pid 48213)"), "{text}");
         assert!(
             text.contains("## The list it was opened from (2)"),
             "{text}"

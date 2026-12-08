@@ -351,12 +351,9 @@ fn a_missing_agent_is_named(recipe: Recipe, name: &str) {
 fn an_agent_that_starts_with_a_dash_is_refused(recipe: Recipe, name: &str) {
     // `command -v -v` succeeds, so the word must be refused before the PATH
     // check, whichever variable it comes from.
-    for (i, extra) in [
-        ("LINEUP_AGENT_COMMAND", "-v x"),
-        ("LINEUP_AGENT", "-v"),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, extra) in [("LINEUP_AGENT_COMMAND", "-v x"), ("LINEUP_AGENT", "-v")]
+        .into_iter()
+        .enumerate()
     {
         let lab = Lab::new(&format!("{name}-{i}"));
         let ran = lab.run(recipe, &[extra]);

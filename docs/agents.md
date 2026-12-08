@@ -1,13 +1,13 @@
 # Working with coding agents
 
 Linear issues are often read, filed, and fixed by coding agents. The human part
-is to read what is on the board, point at it, and say what to do. lineup
+is to read what is on the board, point at it, and say what to do. Lineup
 supports that in two ways:
 
-- **Agents use lineup** (sections 1 to 5). An agent sees what you are
+- **Agents use Lineup** (sections 1 to 5). An agent sees what you are
   looking at, acts on Linear with your credentials, works the running
-  lineup, and gets your notes as one prompt.
-- **lineup starts and shows agents** (sections 6 to 12). `g` `h` hands an
+  Lineup, and gets your notes as one prompt.
+- **Lineup starts and shows agents** (sections 6 to 12). `g` `h` hands an
   issue to a coding agent in a worktree of its own, issue rows show how each
   agent is doing, and `g` `w` brings an agent's terminal beside the board.
 
@@ -19,11 +19,11 @@ This page ties the parts together and links to the reference for each:
 every setting is in [configuration.md](configuration.md#agent), every key in
 [keybindings.md](keybindings.md), and every command in [cli.md](cli.md).
 
-<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/agents.gif" alt="lineup on the left, an agent's shell on the right: notes copied with Ctrl+S, then lineup context and lineup issue show">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/agents.gif" alt="Lineup on the left, an agent's shell on the right: notes copied with Ctrl+S, then lineup context and lineup issue show">
 
 ## Install with the embedded terminal
 
-lineup shows an agent's terminal in a pane of its own, and keeps agents
+Lineup shows an agent's terminal in a pane of its own, and keeps agents
 running in host processes of its own, only when it is built with the
 `agent-terminal` feature. It is off by default, so a plain install has no
 embedded terminal:
@@ -63,7 +63,7 @@ without it can and cannot do is in
 lineup context
 ```
 
-prints what lineup is showing in the current repository: the page, the
+prints what Lineup is showing in the current repository: the page, the
 issue open in the detail view, and the list on screen, numbered, with the row
 under your cursor marked:
 
@@ -94,7 +94,7 @@ lineup issue create --team ENG --title "Retry payment webhooks"
 Every command takes `--json`, prints Markdown otherwise, and fails on stderr
 with a non-zero exit. The contract is [cli.md](cli.md).
 
-## 3. The agent works lineup itself
+## 3. The agent works Lineup itself
 
 ```sh
 lineup tui screen                  # the screen, what is open, the keys and commands here
@@ -107,7 +107,7 @@ lineup tui open ENG-42             # an issue, over whatever is on screen
 Each command answers with the screen it leads to, once Linear has answered,
 so the agent reads, acts, and reads again, as you would. Use it to show you
 something ("open ENG-42 for me"), to walk you through a change, or, while
-developing lineup, to check a change by working the real program. With
+developing Lineup, to check a change by working the real program. With
 no terminal to spare (in CI, or a sandbox), `lineup --headless` runs an
 instance that only agents see. The contract is
 [cli.md](cli.md#lineup-tui-command---json---workspace-path).
@@ -130,9 +130,9 @@ codex plugin marketplace add jcgruesome/lineup
 codex plugin add lineup@lineup
 ```
 
-Every new session in a repository where you use lineup then starts with a
+Every new session in a repository where you use Lineup then starts with a
 few lines on the commands above, through a SessionStart hook. No prompt is sent,
-no turn is spent, and repositories where you do not use lineup get nothing.
+no turn is spent, and repositories where you do not use Lineup get nothing.
 A `lineup` skill covers "this issue" and "the top three". See
 [agent-plugin.md](agent-plugin.md).
 
@@ -147,7 +147,7 @@ act on Linear with their credentials. Only move an issue to Done when told to.
 
 ## 5. You send notes as you read
 
-While reading in lineup, `n` notes the issue under the cursor and
+While reading in Lineup, `n` notes the issue under the cursor and
 `Shift+N` the whole view. `Ctrl+S` sends every note as one prompt, each naming
 its issue:
 
@@ -190,7 +190,7 @@ A hand-off starts the coding agent named by `agent.harness`: `claude`,
 harness = "claude"
 ```
 
-With no `harness`, a hand-off in lineup's own terminal or in cmux is
+With no `harness`, a hand-off in Lineup's own terminal or in cmux is
 refused, naming `agent.harness`. The command each agent is started with, and
 which ones ask to trust a new folder, are in
 [configuration.md](configuration.md#which-coding-agent-a-hand-off-starts).
@@ -210,7 +210,7 @@ line names the folder (`ENG-42: handed off to Claude Code under
 ~/.claude-acme`). The folder must exist and be a full path or start with `~/`;
 the rules are in [configuration.md](configuration.md#the-profile-folder).
 
-lineup never adds a flag that skips an agent's trust or permission
+Lineup never adds a flag that skips an agent's trust or permission
 prompts: an agent that asks waits for you where it runs.
 
 ## 7. Where an agent runs
@@ -220,12 +220,12 @@ agent. There are three places:
 
 | `terminal` | The agent runs | Needs |
 | --- | --- | --- |
-| `embedded` | in a host process of lineup's own, shown in a pane beside the board | a build with the embedded terminal |
-| `cmux` | in a new cmux workspace named after the issue, docked beside lineup | cmux, on a Unix system |
+| `embedded` | in a host process of Lineup's own, shown in a pane beside the board | a build with the embedded terminal |
+| `cmux` | in a new cmux workspace named after the issue, docked beside Lineup | cmux, on a Unix system |
 | `command` | wherever your own `handoff` command starts it | your command |
 
 **The default.** Unset, `terminal` is `command` when a `handoff` command is
-set for the directory lineup runs in, and `embedded` otherwise. It is
+set for the directory Lineup runs in, and `embedded` otherwise. It is
 never `cmux` unless you set it. A `[workspaces."<path>"]` entry's own
 `terminal` wins for that directory. `lineup config list` says which rule
 gave the value (`default (no hand-off command is set)`), and Settings shows
@@ -237,19 +237,19 @@ harness = "claude"
 terminal = "cmux"                       # or "embedded", or "command"
 ```
 
-- **`embedded`** is the built-in hand-off (section 8) in lineup's own
-  terminal. The agent keeps running when lineup quits or its terminal
+- **`embedded`** is the built-in hand-off (section 8) in Lineup's own
+  terminal. The agent keeps running when Lineup quits or its terminal
   closes, and `g` `w` shows its terminal in a pane (section 9).
 - **`cmux`** is the same built-in hand-off, but the launcher runs in a new
   cmux workspace. It needs no embedded terminal, so a build without the
-  feature hands off in cmux too. When you press `g` `h` in lineup running
-  in a cmux terminal, the new workspace is docked to the right of lineup
+  feature hands off in cmux too. When you press `g` `h` in Lineup running
+  in a cmux terminal, the new workspace is docked to the right of Lineup
   at once; when it cannot be (cmux did not show the new workspace, say), the
-  status line says why. `g` `w` docks a cmux agent from lineup's own cmux
-  window and sends back the one this lineup docked last, never anything
-  you placed beside it yourself; on an agent already beside lineup, it
-  sends it back. lineup lists the agents in cmux itself, with no script
-  and no `jq`. Set `agent.cmux` to cmux's full path when lineup starts outside a
+  status line says why. `g` `w` docks a cmux agent from Lineup's own cmux
+  window and sends back the one this Lineup docked last, never anything
+  you placed beside it yourself; on an agent already beside Lineup, it
+  sends it back. Lineup lists the agents in cmux itself, with no script
+  and no `jq`. Set `agent.cmux` to cmux's full path when Lineup starts outside a
   shell. The details are in [configuration.md](configuration.md#in-cmux).
 - **`command`** runs your own `handoff` command, which opens a terminal and
   starts the agent there. None of the built-in hand-off's settings apply to
@@ -264,19 +264,19 @@ terminal = "cmux"                       # or "embedded", or "command"
 `g` `h` on an issue, in the list or the detail view, starts a coding agent on
 it. From the command line it is `lineup issue handoff ENG-42 [--note
 <text>]` ([cli.md](cli.md#lineup-issue-handoff-id---note-text---json)).
-With `terminal` set to `embedded` or `cmux`, lineup does it all itself:
+With `terminal` set to `embedded` or `cmux`, Lineup does it all itself:
 
 1. **The repository.** The team is the part of the identifier before the last
    `-` (`ENG` for `ENG-42`). When `[teams.ENG] repositories` lists the
-   repository lineup runs in, that one is used; otherwise the first in
-   the list. A team with no list works in the repository lineup runs in.
+   repository Lineup runs in, that one is used; otherwise the first in
+   the list. A team with no list works in the repository Lineup runs in.
 
    ```toml
    [teams.ENG]
    repositories = ["~/dev/acme-app", "~/dev/acme-infra"]   # the first is the default
    ```
 
-2. **A look first.** Before anything changes, lineup looks at the
+2. **A look first.** Before anything changes, Lineup looks at the
    repository (whether it is git, its worktrees, remotes and branches) and
    whether the agent's program is on `PATH`. Nothing is fetched.
 3. **The refusals.** What the look finds can refuse the hand-off, and then
@@ -286,7 +286,7 @@ With `terminal` set to `embedded` or `cmux`, lineup does it all itself:
    is not known, or an agent already works on the issue (then `g` `w` goes
    to it). Each refusal names what to change; the whole table is in
    [configuration.md](configuration.md#the-built-in-hand-off).
-4. **The launcher.** lineup starts its own launcher (the hidden
+4. **The launcher.** Lineup starts its own launcher (the hidden
    `lineup agent launch`), in a hosted agent or in the cmux workspace,
    and the issue is picked up (below).
 5. **The worktree.** The launcher makes the agent's checkout as
@@ -316,9 +316,9 @@ run), the issue is picked up:
   started state; any other keeps its state.
 - The notes that went into the first message are cleared.
 
-These rules are judged against the issue as lineup holds it when the
+These rules are judged against the issue as Lineup holds it when the
 agent has started; it is not read again from Linear first. If you moved to
-another list meanwhile, so lineup no longer holds the issue, nothing
+another list meanwhile, so Lineup no longer holds the issue, nothing
 changes in Linear (the notes are still cleared, since the agent has them) and
 the status reads "ENG-42 handed off, but it is no longer on screen, so it was
 not assigned or started". When the issue's team's states have not arrived
@@ -330,25 +330,25 @@ nothing changes in Linear and your notes stay.
 **A step that fails.** The worktree, `setup` and the agent run after the
 issue was picked up, so a failure there shows where the agent runs: the
 launcher names the step and the reason, and a worktree it made is left in
-place. In lineup's own terminal the issue's row is marked `✗` and
+place. In Lineup's own terminal the issue's row is marked `✗` and
 `lineup agent list` reads `launch failed (running setup)`, so it shows
 with no pane open. In cmux the workspace stays open with your shell in it. A
 step that waits for input (an SSH passphrase on `git fetch`) waits there: `g`
 `w` opens its pane, or docks its cmux workspace. Hand the issue off again once the cause is fixed.
 
 **Who sees it start.** A hand-off you ask for with a key opens the agent's
-pane (or, with lineup in a cmux terminal, docks the new cmux workspace),
+pane (or, with Lineup in a cmux terminal, docks the new cmux workspace),
 so a trust prompt is answered there. One
 asked through the control channel (`lineup tui press "g h"`) or from the
 command line (`lineup issue handoff`) opens no pane and docks nothing:
 the status line adds `g w opens its terminal` (or `g w docks it`). A second
 `g` `h` while one hand-off is under way is refused until the first has
 answered. Switching workspace while a hand-off is under way does not stop an
-agent already starting, but lineup does not pick the issue up or say how
+agent already starting, but Lineup does not pick the issue up or say how
 the hand-off went. A `lineup --headless` instance holds a hand-off of any
 kind: it starts nothing and changes nothing.
 
-While a hand-off is under way lineup tells the terminal so, and when it
+While a hand-off is under way Lineup tells the terminal so, and when it
 ends it sends a desktop notification saying how it went. Ghostty (and so
 cmux) and WezTerm show the progress in the tab or title bar; other terminals
 get only the notification, and ignore it if they do not know it.
@@ -356,25 +356,25 @@ get only the notification, and ignore it if they do not know it.
 ## 9. The agent's pane
 
 In a build with the embedded terminal, `g` `w` on an issue whose agent
-lineup hosts opens that agent's terminal in a pane on the right half of
+Lineup hosts opens that agent's terminal in a pane on the right half of
 the content area. `g` `w` on the same issue closes the pane, and on another
 hosted agent's issue swaps the pane to it; the agent keeps running either
 way. An agent that has exited still opens, showing its last screen for as
 long as its host keeps it (10 minutes).
 
 **Who has the keys.** The pane has the keys as it opens. While it has them,
-none of lineup's bindings run: every key goes to the agent, `Ctrl+C`
+none of Lineup's bindings run: every key goes to the agent, `Ctrl+C`
 included, and so does a paste. The leave key, `Ctrl+\` unless
 `agent.leave_key` says otherwise, moves the keys between the pane and the
 board. A click in the pane gives it the keys while its agent runs, and a
 click elsewhere gives them to the board. The status bar says who has them
-(`agent has the keys · Ctrl+\ back to lineup`).
+(`agent has the keys · Ctrl+\ back to Lineup`).
 
 **On a narrow screen.** Under 120 columns of content area the pane covers the
 board, and the leave key closes it instead.
 
 **Reading back.** `Shift+PageUp` and `Shift+PageDown` scroll the pane's
-scrollback by a page, and the wheel over the pane by 3 rows; lineup keeps
+scrollback by a page, and the wheel over the pane by 3 rows; Lineup keeps
 these keys, so they never reach the agent. The wheel goes to the agent
 instead when the agent tracks the mouse in a mode that reports the wheel. On
 an agent's full-screen (alternate) screen, which has no scrollback, the page
@@ -391,7 +391,7 @@ keys back and the pane keeps the last screen, its title saying `exited` (or
 `gone`, when only the connection went).
 
 Every key and edge case (keys pressed while the pane opens, a second
-lineup showing the same agent, the colours an agent asks for) is in
+Lineup showing the same agent, the colours an agent asks for) is in
 [keybindings.md](keybindings.md#in-an-agents-pane), and the leave key's
 spellings are in [configuration.md](configuration.md#agent).
 
@@ -406,10 +406,10 @@ issue page names the agent:
 | `●` | working |
 | `○` | idle |
 | `✓` | done: a hosted agent that has exited, while its host keeps its last screen |
-| `✗` | its launch failed before the agent started (lineup's own terminal) |
+| `✗` | its launch failed before the agent started (Lineup's own terminal) |
 | `·` | state not known: cmux reports none, so every cmux agent reads so |
 
-The marks come from lineup's hosted agents (read every 10 seconds, and
+The marks come from Lineup's hosted agents (read every 10 seconds, and
 straight from an open pane, so the row and the pane agree), from cmux with
 `terminal = "cmux"`, from herdr's plugin inside herdr, or from your `agents`
 command (section 12). An agent ties to the issue its checkout's branch
@@ -420,8 +420,8 @@ handed off again.
 
 ## 11. Hosted agents from the command line
 
-The agents lineup hosts run in host processes of its own: they keep
-running after lineup quits and after the terminal closes. Three commands
+The agents Lineup hosts run in host processes of its own: they keep
+running after Lineup quits and after the terminal closes. Three commands
 work with them, in a build with the embedded terminal:
 
 ```sh
@@ -438,11 +438,11 @@ issue's row in the workspace you are signed in to, and `g` `w` shows it in a
 pane, like any other. None of the three asks Linear anything. The contract is
 in [cli.md](cli.md#lineup-agent-start-issue---cwd-dir----command).
 
-## 12. Agents beside lineup, outside herdr
+## 12. Agents beside Lineup, outside herdr
 
-With `terminal = "command"`, two more commands of your own let lineup see
+With `terminal = "command"`, two more commands of your own let Lineup see
 and reach the agents your terminal runs, without knowing the terminal. With
-`terminal = "cmux"` neither is needed: lineup lists and docks the cmux
+`terminal = "cmux"` neither is needed: Lineup lists and docks the cmux
 agents itself (section 7).
 
 ```toml
@@ -454,7 +454,7 @@ show = "path/to/cmux-show.sh"
 - `agents` lists the agents at work. Issue rows then mark the issues that
   have one, and an issue with an agent is not handed off a second time.
 - `show` is what `g` `w` runs on such an issue. With the cmux recipe it moves
-  the agent's terminal into a split beside lineup; `g` `w` again sends it
+  the agent's terminal into a split beside Lineup; `g` `w` again sends it
   back to a workspace of its own, and showing another agent sends the first
   back. The agent keeps running throughout.
 
@@ -464,17 +464,17 @@ Without `show`, `g` `w` says which setting to add. The recipes are in
 
 ## 13. In herdr
 
-The [herdr plugin](herdr.md) puts lineup in a pane next to your agents, and
+The [herdr plugin](herdr.md) puts Lineup in a pane next to your agents, and
 adds what only a workspace manager can:
 
-- `Ctrl+S` delivers your notes to the agent beside lineup;
+- `Ctrl+S` delivers your notes to the agent beside Lineup;
 - issue rows show the state of the agent working on them, and `g w` brings
   that agent's pane to the front;
-- Ctrl+click on a Linear issue URL in any pane opens it in lineup;
-- after herdr restarts, lineup comes back in its panes, on the page it was
+- Ctrl+click on a Linear issue URL in any pane opens it in Lineup;
+- after herdr restarts, Lineup comes back in its panes, on the page it was
   showing.
 
-An agent lineup hosts still opens in lineup's own pane inside herdr,
+An agent Lineup hosts still opens in Lineup's own pane inside herdr,
 and comes first on its issue.
 
 ## A build without the embedded terminal

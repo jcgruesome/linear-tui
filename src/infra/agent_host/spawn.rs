@@ -232,7 +232,7 @@ fn host_command(start: &HostStart, state: &Path) -> Result<tokio::process::Comma
         "the state directory {} is not absolute",
         state.display()
     );
-    let program = std::env::current_exe().context("finding lineup's own program")?;
+    let program = std::env::current_exe().context("finding Lineup's own program")?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(["agent", "host", &start.identifier, "--cwd"])

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::tui::app::{App, InputMode, Popup};
 use crate::interface::tui::keys;
-use crate::name::command;
+use crate::name::{command, title};
 
 /// What is on the screen of a running lineup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,7 +194,7 @@ fn snake(name: &str) -> String {
 impl ScreenReport {
     /// The report as Markdown, for an agent's context.
     pub fn markdown(&self) -> String {
-        let mut out = String::from(concat!("# ", command!(), " screen\n\n"));
+        let mut out = String::from(concat!("# ", title!(), " screen\n\n"));
         out.push_str(&format!("- Showing: {}\n", self.showing));
         out.push_str(&format!("- Focus: {}\n", self.focus));
         if let Some(overlay) = &self.overlay {
@@ -326,7 +326,7 @@ mod tests {
             vec!["opened https://x".into()],
         )
         .markdown();
-        assert!(text.starts_with("# lineup screen\n\n- Showing: Engineering › Issues\n"));
+        assert!(text.starts_with("# Lineup screen\n\n- Showing: Engineering › Issues\n"));
         assert!(text.contains("```text\n│ ENG-42 │\n```"));
         assert!(text.contains("- Held: opened https://x"));
         assert!(text.contains("## Commands here"));

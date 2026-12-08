@@ -176,7 +176,7 @@ async fn hosted_links(organization: Option<String>) -> Result<Vec<AgentLink>> {
         use anyhow::Context as _;
         agent_host::list()
             .await
-            .context("reading the agents lineup hosts")?
+            .context("reading the agents Lineup hosts")?
     };
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     let hosted: Vec<Hosted> = Vec::new();

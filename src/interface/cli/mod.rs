@@ -167,7 +167,7 @@ Usage:
 
 For agents and scripts (Markdown by default, --json for JSON):
   ", command!(), " context [--json] [--workspace <path>]
-                                 What lineup is showing in this repository
+                                 What Lineup is showing in this repository
   ", command!(), " issue list (--team <key> [--preset active|backlog|all] | --mine
                         | --view <name> | --project <name> | --cycle <name|current> --team <key>)
                         [--status <name>] [--priority <level>] [--query <text>] [--limit <n>]
@@ -193,7 +193,7 @@ For agents and scripts (Markdown by default, --json for JSON):
   ", command!(), " issue handoff <ID> [--note <text>] [--json]
                                  Start a coding agent on an issue, then pick it up
   ", command!(), " agent start <ISSUE> [--cwd <dir>] -- <command…>
-                                 Run a coding agent that outlives lineup
+                                 Run a coding agent that outlives Lineup
   ", command!(), " agent list [--json] The agents running that way
   ", command!(), " agent stop <ISSUE>  Stop one
   ", command!(), " project list (--team <key> | --view <name>)
@@ -215,7 +215,7 @@ For agents and scripts (Markdown by default, --json for JSON):
   ", command!(), " view list [--team <key>]
   ", command!(), " favorite list       Each of these takes --json too
   ", command!(), " tui screen [--json]
-                                 The screen of the lineup running here
+                                 The screen of the Lineup running here
   ", command!(), " tui press <keys>    Press keys in it (`g m`, `<Enter>`, `<C-k>`)
   ", command!(), " tui type <text>     Type into the field that has focus
   ", command!(), " tui run <title>     Run a command palette entry by its title

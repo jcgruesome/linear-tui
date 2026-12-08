@@ -169,7 +169,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some("default"),
         section: Section::Appearance,
         label: "Theme",
-        help: "The colors lineup draws with. Default is for dark terminals, light for bright ones.",
+        help: "The colors Lineup draws with. Default is for dark terminals, light for bright ones.",
     },
     Definition {
         path: &["ui", "sidebar"],
@@ -194,9 +194,9 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Agents,
         label: "Let agents control this app",
         help: concat!(
-            "Whether a coding agent can read and drive a running lineup with `",
+            "Whether a coding agent can read and drive a running Lineup with `",
             command!(),
-            " tui`. Takes effect the next time lineup starts."
+            " tui`. Takes effect the next time Lineup starts."
         ),
     },
     Definition {
@@ -213,7 +213,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "List-agents command",
-        help: "The shell command that prints the agents at work, as JSON. It is how lineup knows which issues have an agent.",
+        help: "The shell command that prints the agents at work, as JSON. It is how Lineup knows which issues have an agent.",
     },
     Definition {
         path: &["agent", "show"],
@@ -221,7 +221,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Show-agent command",
-        help: "The shell command that brings an agent beside lineup, or sends it back.",
+        help: "The shell command that brings an agent beside Lineup, or sends it back.",
     },
     Definition {
         path: &["agent", "harness"],
@@ -232,7 +232,7 @@ pub const DEFINITIONS: &[Definition] = &[
         help: concat!(
             "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over ",
             env_prefix!(),
-            "AGENT. In lineup's own terminal a hand-off needs it."
+            "AGENT. In Lineup's own terminal a hand-off needs it."
         ),
     },
     Definition {
@@ -257,7 +257,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Where agents start",
-        help: "Embedded is lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
+        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
     },
     Definition {
         path: &["agent", "cmux"],
@@ -315,7 +315,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: Some(DEFAULT_LEAVE_KEY),
         section: Section::Agents,
         label: "Key that leaves the agent's terminal",
-        help: "The key that moves the keys between an agent's terminal and lineup, such as ctrl+\\ or f12, but not ctrl+c, which quits lineup, nor ctrl+h, which many terminals send for Backspace, nor a key a terminal without the Kitty keyboard protocol cannot send, such as ctrl+m, ctrl+i or ctrl+[. Every other key goes to the agent while its terminal has the keys.",
+        help: "The key that moves the keys between an agent's terminal and Lineup, such as ctrl+\\ or f12, but not ctrl+c, which quits Lineup, nor ctrl+h, which many terminals send for Backspace, nor a key a terminal without the Kitty keyboard protocol cannot send, such as ctrl+m, ctrl+i or ctrl+[. Every other key goes to the agent while its terminal has the keys.",
     },
     Definition {
         path: &["workspaces", "*", "team"],
@@ -323,7 +323,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Team",
-        help: "The team to open on in this directory, by name or key. It wins over the view lineup remembers here.",
+        help: "The team to open on in this directory, by name or key. It wins over the view Lineup remembers here.",
     },
     Definition {
         path: &["workspaces", "*", "handoff"],
@@ -371,7 +371,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Where agents start",
-        help: "Embedded is lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "worktree"],
@@ -421,7 +421,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Teams,
         label: "Repositories",
-        help: "The repositories this team's issues are worked in. The first is used, unless lineup runs in another of them. Full paths or from ~/, separated by commas.",
+        help: "The repositories this team's issues are worked in. The first is used, unless Lineup runs in another of them. Full paths or from ~/, separated by commas.",
     },
 ];
 

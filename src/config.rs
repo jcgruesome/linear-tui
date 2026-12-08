@@ -993,7 +993,7 @@ pub fn while_writing<T>(path: &Path, work: impl FnOnce() -> Result<T>) -> Result
                 return Err(e).with_context(|| format!("Failed to lock {}", lock_path.display()));
             }
             Err(_) if std::time::Instant::now() >= deadline => anyhow::bail!(
-                "config.toml is being changed by another lineup ({} has been locked for \
+                "config.toml is being changed by another Lineup ({} has been locked for \
                  over {}s): nothing was written, try again",
                 lock_path.display(),
                 LOCK_PATIENCE.as_secs()
@@ -2200,7 +2200,7 @@ mod tests {
     /// and with it the table's header.
     #[test]
     fn unsetting_the_only_key_of_the_first_table_keeps_the_files_top_comment() {
-        let before = "# my lineup\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
+        let before = "# my Lineup\n[auth]\napi_key = \"k\"\n\n[ui]\ntheme = \"light\"\n";
         let after = edit(before, &key("auth.api_key"), None).unwrap();
         assert_eq!(after, before.replace("api_key = \"k\"\n", ""));
         assert_eq!(comment_lines(&after), comment_lines(before));
@@ -2369,8 +2369,7 @@ mod tests {
     #[test]
     fn an_edit_of_the_file_that_changes_nothing_writes_nothing() {
         use std::os::unix::fs::PermissionsExt;
-        let dir =
-            std::env::temp_dir().join(format!("lineup-config-no-op-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-config-no-op-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
         let logout: &[(&[&str], Option<toml_edit::Value>)] = &[
@@ -2391,8 +2390,7 @@ mod tests {
     /// `lineup auth`'s writes take their turn with the settings' own.
     #[test]
     fn an_edit_of_the_file_waits_for_another_under_way() {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-config-turns-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-config-turns-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
         let other = held_here(&path);
@@ -2434,8 +2432,7 @@ mod tests {
 
     /// A config file path in a fresh temporary directory, holding `text`.
     fn config_in(name: &str, text: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-config-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-config-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -2476,10 +2473,7 @@ mod tests {
             "it waited {:?}",
             started.elapsed()
         );
-        assert!(
-            error.to_string().contains("another lineup"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("another Lineup"), "{error:#}");
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 

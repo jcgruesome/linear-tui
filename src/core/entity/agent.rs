@@ -361,14 +361,7 @@ mod tests {
     /// agent that finished.
     #[test]
     fn a_host_whose_launch_failed_is_marked_so() {
-        let mut host = host_running(&[
-            "/x/lineup",
-            "agent",
-            "launch",
-            "/s/f.json",
-            "--",
-            "claude",
-        ]);
+        let mut host = host_running(&["/x/lineup", "agent", "launch", "/s/f.json", "--", "claude"]);
         host.status = AgentStatus::Done;
         assert_eq!(host.link().status, AgentStatus::Done);
         host.launch_failed = Some(LaunchFailure {

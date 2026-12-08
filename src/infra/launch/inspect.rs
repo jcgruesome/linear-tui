@@ -212,8 +212,8 @@ mod tests {
 
     impl Lab {
         fn new(name: &str) -> Lab {
-            let dir = std::env::temp_dir()
-                .join(format!("lineup-inspect-{}-{name}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("lineup-inspect-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let lab = Lab {

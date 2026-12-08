@@ -411,7 +411,7 @@ async fn another_version_can_ask_and_stop_but_not_attach() {
     assert_eq!(
         read_frame(&mut stream).await.unwrap(),
         Frame::Refused(
-            "ENG-42's agent runs on, but was started by another version of lineup: \
+            "ENG-42's agent runs on, but was started by another version of Lineup: \
              stop it and start it again to show it here"
                 .into()
         )

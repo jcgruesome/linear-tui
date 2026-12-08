@@ -1,11 +1,11 @@
 ---
-name: lineup
-description: Resolve what the user is looking at in lineup, act on Linear through the lineup CLI, and work the running TUI itself. Use when the user refers to an issue or list on their screen without naming it ("this issue", "the one I have open", "the top three", "この issue", "今見てるやつ", "上の 3 つ"), asks to comment on, move, edit, or file a Linear issue, or pastes notes that came from lineup.
+name: Lineup
+description: Resolve what the user is looking at in Lineup, act on Linear through the Lineup CLI, and work the running TUI itself. Use when the user refers to an issue or list on their screen without naming it ("this issue", "the one I have open", "the top three", "この issue", "今見てるやつ", "上の 3 つ"), asks to comment on, move, edit, or file a Linear issue, or pastes notes that came from lineup.
 ---
 
-# lineup
+# Lineup
 
-The user reads and triages Linear in lineup, a terminal UI. Its CLI shows
+The user reads and triages Linear in Lineup, a terminal UI. Its CLI shows
 you what is on their screen and acts on Linear with their credentials — no
 Linear MCP server or separate sign-in is needed.
 
@@ -17,7 +17,7 @@ Run `lineup context` before guessing. It prints, as Markdown:
 - `## Open issue` — the issue open in the detail view, if any;
 - the list on screen, numbered in display order, with `← cursor` on the row the
   user has selected (on an issue page, the list it was opened from);
-- whether lineup is still open. A closed instance's view may be stale — say
+- whether Lineup is still open. A closed instance's view may be stale — say
   so if you rely on it.
 
 "The top three" means rows 1–3 of that list; "this one" is the open issue, or
@@ -55,7 +55,7 @@ other change.
 
 ## Work the TUI itself
 
-When the user wants to see something, or you want to check lineup by
+When the user wants to see something, or you want to check Lineup by
 using it, drive the running instance the way a person does:
 
 | Task | Command |
@@ -67,7 +67,7 @@ using it, drive the running instance the way a person does:
 | Show an issue | `lineup tui open ENG-42` |
 
 Each answers with the screen it leads to; read it before the next step. A
-chord is two keys (`g m`). With no lineup open, `lineup --headless`
+chord is two keys (`g m`). With no Lineup open, `lineup --headless`
 runs one only you can see. Keys and commands change issues exactly as the
 user's would, so the rules below hold here too.
 
@@ -79,4 +79,4 @@ user's would, so the rules below hold here too.
 - Edit or delete only the comments you were asked to.
 - Quote the identifier (`ENG-42`) when you report what you did.
 
-The full output formats are in `docs/cli.md` of the lineup repository.
+The full output formats are in `docs/cli.md` of the Lineup repository.

@@ -58,7 +58,7 @@ impl Tui {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
-            .expect("lineup starts");
+            .expect("Lineup starts");
         self.child = Some(child);
         self.wait_until_ready();
     }
@@ -79,7 +79,7 @@ impl Tui {
             }
             assert!(
                 Instant::now() < deadline,
-                "lineup did not come up within {STARTUP:?}"
+                "Lineup did not come up within {STARTUP:?}"
             );
             std::thread::sleep(Duration::from_millis(250));
         }

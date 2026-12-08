@@ -136,7 +136,7 @@ pub fn handoff_dir(state_dir: &Path) -> Result<PathBuf> {
 pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
     if file.version != VERSION {
         bail!(
-            "a launch file of version {} cannot be written; this lineup writes version {VERSION}",
+            "a launch file of version {} cannot be written; this Lineup writes version {VERSION}",
             file.version
         );
     }
@@ -273,7 +273,7 @@ pub fn take(path: &Path) -> Result<LaunchFile> {
     match value.get("version").and_then(serde_json::Value::as_u64) {
         Some(version) if version == u64::from(VERSION) => {}
         Some(version) => bail!(
-            "{} is a launch file of version {version}; this lineup reads version {VERSION}",
+            "{} is a launch file of version {version}; this Lineup reads version {VERSION}",
             path.display()
         ),
         None => bail!("{} holds no launch file version", path.display()),
@@ -287,10 +287,8 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "lineup-launch-file-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lineup-launch-file-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

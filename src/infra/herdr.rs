@@ -154,7 +154,7 @@ pub async fn deliver(handoff: &Handoff) -> Result<()> {
         } else {
             stderr
         };
-        bail!("the lineup herdr plugin did not run: {}", reason.trim());
+        bail!("the Lineup herdr plugin did not run: {}", reason.trim());
     }
     Ok(())
 }

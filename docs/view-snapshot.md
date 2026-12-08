@@ -1,6 +1,6 @@
 # View snapshot
 
-A view snapshot records what one lineup instance is showing. lineup
+A view snapshot records what one Lineup instance is showing. Lineup
 writes it as you move around and reads it back on the next launch in the same
 repository; other programs, such as an agent or a herdr plugin, can read it to
 learn what you are looking at.
@@ -29,12 +29,12 @@ $STATE/workspaces/<name>-<hash>/<pid>.json
 
 The file is written owner-only (`0600`) and atomically, so a reader does not see
 a half-written one. It is rewritten at most every half second while the view
-changes, and a last time when lineup quits, with `closed_at` set. The newest
+changes, and a last time when Lineup quits, with `closed_at` set. The newest
 four files of instances that are gone are kept; older ones are deleted.
 
 ### Which file to read
 
-- **Reopening** (what lineup does on launch): the file with the latest
+- **Reopening** (what Lineup does on launch): the file with the latest
   `closed_at`; if none has one, because every earlier instance crashed or is
   still running, the one with the latest `updated_at`.
 - **Reporting** (what `lineup context` does): the file of a running instance
@@ -152,7 +152,7 @@ issue's assignee or a project's lead.
 
 ## Reopening
 
-On launch lineup follows the recorded path as Linear answers: the
+On launch Lineup follows the recorded path as Linear answers: the
 team, then the destination, then the project or cycle page, then the issue, and
 puts each list's cursor back on its issue. Whatever no longer exists opens its
 parent instead:

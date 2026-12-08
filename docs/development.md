@@ -29,7 +29,7 @@ follow [api-type-guide.md](api-type-guide.md).
 
 ## Checking a change by using it
 
-After a change to what lineup shows or does, work the real program, not
+After a change to what Lineup shows or does, work the real program, not
 only the tests. An agent does this the way a person would, through the
 control channel:
 
@@ -43,14 +43,14 @@ LINEUP_STATE_DIR=$(mktemp -d) ./target/debug/lineup --headless &   # or `mise ru
 ```
 
 Use the same `LINEUP_STATE_DIR` for every command, so they find the
-instance and it does not replace the view your own lineup reopens.
+instance and it does not replace the view your own Lineup reopens.
 The instance acts on the Linear account you are signed in to: keys and
 commands change issues for real, so change nothing you did not mean to.
 The commands are in [cli.md](cli.md#lineup-tui-command---json---workspace-path).
 
 ## The use case layer
 
-`src/core/usecase/` is the specification of lineup: what a person or an agent
+`src/core/usecase/` is the specification of Lineup: what a person or an agent
 can do, and the rules each thing follows. It is written to be read as such,
 by people and by agents working on the code.
 
@@ -135,7 +135,7 @@ Around the use cases:
   subcommand, and `control/` drives `tui/` for an agent.
 - In `src/infra/`, `dispatch` carries out the returned request against
   Linear or herdr, and `agent_host` starts, lists, and stops the agents
-  lineup hosts itself.
+  Lineup hosts itself.
 
 **An agent's pane crosses all three layers, and each owns one part of it.**
 What the layers hand each other is plain data in `core/entity/pane.rs`: the
@@ -270,7 +270,7 @@ Then one command runs them, in about two minutes:
 mise run e2e     # cargo test --test e2e -- --ignored --test-threads=1
 ```
 
-Run them before merging a change to what lineup shows or does; CI does
+Run them before merging a change to what Lineup shows or does; CI does
 not run them on the pull request unless it is labelled `e2e`. Only one run
 may use the workspaces at a time, so do not run them while a CI run is in
 progress (`gh run list --workflow e2e.yml`), nor two locally. A plain `cargo test` never touches Linear: the
@@ -300,9 +300,9 @@ Linear workspace filled with made-up data for a weather app, not a real one.
 | `demo/demo.tape` | `assets/demo.gif` | The tour: grouped lists, presets, an issue with Markdown and comments, a project, a cycle, a saved view, the sidebar |
 | `demo/palette.tape` | `assets/palette.gif` | The command palette: commands, issue search, pickers, places |
 | `demo/resume.tape` | `assets/resume.gif` | Quitting a few pages deep and relaunching where you left off |
-| `demo/agents.tape` | `assets/agents.gif` | lineup beside an agent's shell (tmux, `demo/tmux.conf`): notes on what you read, and what the agent sees with `lineup context` and `issue show` |
+| `demo/agents.tape` | `assets/agents.gif` | Lineup beside an agent's shell (tmux, `demo/tmux.conf`): notes on what you read, and what the agent sees with `lineup context` and `issue show` |
 
-Sign lineup in to the throwaway workspace (or use an API key for it), fill
+Sign Lineup in to the throwaway workspace (or use an API key for it), fill
 it with demo data once, then record:
 
 ```sh
@@ -313,10 +313,10 @@ LINEAR_DEMO_API_KEY=lin_api_... demo/record.sh all      # with an API key instea
 ```
 
 `record.sh` needs `vhs`, `ttyd`, and `ffmpeg` (and `tmux` for `agents.tape`),
-and runs on Linux. lineup runs with a throwaway config and a fresh state
+and runs on Linux. Lineup runs with a throwaway config and a fresh state
 directory per tape, so neither your settings nor a remembered view leak into a
 recording, and no tape leaves one behind. It also drops herdr's environment,
-so a recording made inside herdr still shows lineup as it runs elsewhere. The tapes change nothing in the
+so a recording made inside herdr still shows Lineup as it runs elsewhere. The tapes change nothing in the
 workspace: pickers are closed without choosing, and notes go to the clipboard.
 
 A new tape follows the same pattern: launch off camera (`Hide` … `Show`), wait

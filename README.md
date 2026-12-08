@@ -2,22 +2,22 @@
 
 <img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/icon.png" alt="" width="120" height="120">
 
-# lineup
+# Lineup
 
-**[Linear](https://linear.app) in your terminal, with Linear's shortcuts, and context for your coding agent.**
+**An unofficial terminal client for [Linear](https://linear.app), with Linear's shortcuts, and context for your coding agent.**
 
 [![Crates.io](https://img.shields.io/crates/v/lineup-tui.svg)](https://crates.io/crates/lineup-tui)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml/badge.svg)](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 
-<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/demo.gif" alt="lineup browsing issues grouped by status, opening an issue with Markdown and comments, then a project, a cycle, and a saved view">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/demo.gif" alt="Lineup browsing issues grouped by status, opening an issue with Markdown and comments, then a project, a cycle, and a saved view">
 
 </div>
 
 ---
 
-## Why use lineup
+## Why use Lineup
 
 - **It works like Linear.** The sidebar, Favorites, saved
   views, grouped and collapsible lists, the issue page with rendered Markdown
@@ -50,11 +50,11 @@ Each repository, including each worktree of it, reopens on the page, list
 settings, and issue you last had open there. Pages are remembered by Linear ID,
 so a reordered sidebar does not reopen the wrong one.
 
-<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/resume.gif" alt="Opening an issue in a saved view grouped by priority, quitting, and launching lineup again straight back on that issue, with Esc returning to the view">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/resume.gif" alt="Opening an issue in a saved view grouped by priority, quitting, and launching Lineup again straight back on that issue, with Esc returning to the view">
 
 ### Agent context
 
-<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/agents.gif" alt="lineup on the left, an agent's shell on the right: two notes jotted on an issue and the view are copied with Ctrl+S, then lineup context shows the open issue with the cursor, and lineup issue show prints it">
+<img src="https://raw.githubusercontent.com/jcgruesome/lineup/main/assets/agents.gif" alt="Lineup on the left, an agent's shell on the right: two notes jotted on an issue and the view are copied with Ctrl+S, then lineup context shows the open issue with the cursor, and lineup issue show prints it">
 
 ```sh
 lineup context                       # the page, the open issue, the list with your cursor
@@ -90,11 +90,11 @@ assigned to you if it has no assignee, and started if it was not. Where the
 agent runs is `agent.terminal`:
 
 - `embedded` (the default, unless a `handoff` command is set): in
-  lineup's own terminal. The agent keeps
-  running after lineup quits; `g` `w` opens its terminal in a pane beside
+  Lineup's own terminal. The agent keeps
+  running after Lineup quits; `g` `w` opens its terminal in a pane beside
   the board, with its scrollback, and `Ctrl+S` pastes your notes into it.
   This needs a build with the embedded terminal ([below](#install)).
-- `cmux`: in a new cmux workspace per agent, docked beside lineup
+- `cmux`: in a new cmux workspace per agent, docked beside Lineup
   when you press `g` `h` in a cmux terminal.
 - `command`: your own `handoff` script, for any other terminal.
 
@@ -105,7 +105,7 @@ to end.
 
 ### herdr integration
 
-In [herdr](https://herdr.dev/), lineup opens in a pane beside your agents:
+In [herdr](https://herdr.dev/), Lineup opens in a pane beside your agents:
 notes go to the agent next to it, issue rows show which agent is working on
 them, `g w` jumps to that agent, and Ctrl+clicking a Linear link opens it in
 lineup. [The herdr plugin](docs/herdr.md)
@@ -183,6 +183,15 @@ A few keys to begin with:
 | [Development](docs/development.md) | Building, testing, recording the demos |
 
 The full index is [docs/README.md](docs/README.md).
+
+## Credits
+
+Lineup began as a fork of [k1-c/linear-tui](https://github.com/k1-c/linear-tui)
+by k1-c, under the MIT licence. The upstream author is not responsible for
+Lineup.
+
+Lineup is an independent project. It is not affiliated with or endorsed by
+Linear.
 
 ## License
 

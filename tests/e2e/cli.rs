@@ -16,7 +16,7 @@ fn json(text: String) -> Value {
 /// What a command prints, or the scenario stops with its error.
 fn run(tui: &Tui, args: &[&str]) -> String {
     tui.cli(args)
-        .unwrap_or_else(|e| panic!("lineup {}: {e}", args.join(" ")))
+        .unwrap_or_else(|e| panic!("Lineup {}: {e}", args.join(" ")))
 }
 
 /// The identifiers a list printed as JSON holds.
@@ -260,10 +260,8 @@ fn a_project_and_its_milestones_are_made_changed_and_deleted() {
 
 /// A directory of the scenario's own, for what the hand-off command writes.
 fn handoff_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "lineup-e2e-handoff-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("lineup-e2e-handoff-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the temp dir is writable");
     dir

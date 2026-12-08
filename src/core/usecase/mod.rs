@@ -212,27 +212,27 @@ pub enum Refusal {
     )]
     NoShowCommand,
     /// A dock in cmux, but lineup's own terminal is not one of cmux's.
-    #[error("lineup is not running in a cmux terminal")]
+    #[error("Lineup is not running in a cmux terminal")]
     NotInCmux,
     /// The agent to dock is in no cmux terminal any more.
     #[error("The agent's terminal is gone: {0}")]
     AgentGone(String),
     /// With `terminal = "cmux"`, the issue's agent came from the `agents`
-    /// command, which lineup does not dock, and no `show` command is set.
+    /// command, which Lineup does not dock, and no `show` command is set.
     #[error(
-        "The agent on {0} was listed by your `agents` command, which lineup does not dock in cmux: set `show` under `[agent]` to reach it"
+        "The agent on {0} was listed by your `agents` command, which Lineup does not dock in cmux: set `show` under `[agent]` to reach it"
     )]
     NotACmuxAgent(String),
     /// cmux gave lineup's window no ref, so no move can name it.
-    #[error("cmux did not say which window lineup is in, so nothing is moved")]
+    #[error("cmux did not say which window Lineup is in, so nothing is moved")]
     NoWindowRef,
     /// The agent's terminal is in another cmux window than lineup's.
     #[error(
-        "The agent's terminal {0} is in another cmux window: move it to lineup's window to dock it"
+        "The agent's terminal {0} is in another cmux window: move it to Lineup's window to dock it"
     )]
     OtherWindow(String),
     /// The terminal to dock is lineup's own.
-    #[error("`{0}` is lineup's own terminal: it is not docked")]
+    #[error("`{0}` is Lineup's own terminal: it is not docked")]
     OwnTerminal(String),
     /// What names the agent's terminal is not a cmux surface.
     #[error("`{0}` is not a cmux surface")]
@@ -240,7 +240,7 @@ pub enum Refusal {
     /// A hosted agent was started by another version of lineup, which
     /// this one cannot show.
     #[error(
-        "{0}'s agent runs on, but was started by another version of lineup: stop it and start it again to show it here"
+        "{0}'s agent runs on, but was started by another version of Lineup: stop it and start it again to show it here"
     )]
     NotShowable(String),
     /// This build has no embedded terminal to show a hosted agent in.
@@ -257,7 +257,7 @@ pub enum Refusal {
     /// A person is typing in an agent's pane, so the control channel acts on
     /// nothing on screen.
     #[error(
-        "A person is using an agent's terminal in lineup: the control channel changes nothing on screen until they give the board the keys"
+        "A person is using an agent's terminal in Lineup: the control channel changes nothing on screen until they give the board the keys"
     )]
     PersonAtThePane,
     /// No hand-off command is configured.
@@ -273,7 +273,7 @@ pub enum Refusal {
     ProfileNeedsHarness,
     /// The coding agent chosen has no variable that names a profile folder.
     #[error(
-        "{0} has no profile folder that lineup knows of: unset harness_profile, or start it from a wrapper script"
+        "{0} has no profile folder that Lineup knows of: unset harness_profile, or start it from a wrapper script"
     )]
     NoProfileFor(String),
     /// A hand-off in lineup's own terminal, with no coding agent set.
@@ -294,7 +294,7 @@ pub enum Refusal {
     /// The first message of an embedded hand-off is too long to pass to the
     /// agent as an argument.
     #[error(
-        "The notes for {0} are too long for lineup's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
+        "The notes for {0} are too long for Lineup's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
     )]
     PromptTooLong(String),
     /// The worktree is to be made by a command, and none is set.
@@ -402,7 +402,7 @@ pub enum Refusal {
 /// was looked for on `PATH`, a path was looked at as written.
 fn cmux_not_found(program: &str) -> String {
     if program.contains('/') {
-        format!("{program} is not a program lineup can run: check agent.cmux")
+        format!("{program} is not a program Lineup can run: check agent.cmux")
     } else {
         format!(
             "{program} is not on PATH: set agent.cmux to its full path, such as /Applications/cmux.app/Contents/Resources/bin/cmux"

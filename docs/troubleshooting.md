@@ -8,8 +8,8 @@ your workspace, so check it before you paste it anywhere.
 
 ## Signing in
 
-**The browser opens, but lineup does not hear back.** The callback goes to
-`http://localhost:53681` (or 53682, 53683) on the machine lineup runs on.
+**The browser opens, but Lineup does not hear back.** The callback goes to
+`http://localhost:53681` (or 53682, 53683) on the machine Lineup runs on.
 Over SSH, or in a container, the browser's `localhost` is a different machine.
 Use a personal API key instead: `lineup auth token <key>`
 ([authentication.md](authentication.md#with-a-personal-api-key)).
@@ -40,13 +40,13 @@ The same applies to `Ctrl+S` outside herdr, which copies your notes.
 **`Ctrl+.`, `Ctrl+Shift+,`, `Ctrl+Shift+.`, `Ctrl+M`.** Most terminals cannot
 tell these apart from other keys. Use their aliases `y`, `Y`, `b`, `m`, or a
 terminal with the kitty keyboard protocol (kitty, Ghostty, WezTerm, foot,
-Alacritty), which lineup enables automatically.
+Alacritty), which Lineup enables automatically.
 
 **Inside tmux or a multiplexer,** the multiplexer may take the key first. For
 example, `Ctrl+b` is tmux's and herdr's prefix. The sidebar can also be
 toggled from the command palette (`Ctrl+K`, *Toggle sidebar*).
 
-**`Ctrl+S` freezes the terminal** in some setups with flow control on. lineup
+**`Ctrl+S` freezes the terminal** in some setups with flow control on. Lineup
 turns it off while it runs; if your terminal emulator intercepts `Ctrl+S`
 itself, use the palette's *Send notes to your agent*.
 
@@ -57,7 +57,7 @@ widen the window. On a wide terminal, `Ctrl+b` shows it again if it was hidden,
 and `sidebar = false` in `config.toml` keeps it hidden at start
 ([configuration.md](configuration.md)).
 
-## lineup does not reopen where I left off
+## Lineup does not reopen where I left off
 
 - The view is remembered per repository. Starting in another repository, or
   outside git in another directory, opens that one's view.
@@ -67,45 +67,45 @@ and `sidebar = false` in `config.toml` keeps it hidden at start
 - A page that was deleted opens its parent; a project or cycle is looked for in
   the first page of its list only.
 
-## An agent does not know about lineup
+## An agent does not know about Lineup
 
 - `lineup context` in that repository should print a view. If it says none
-  is recorded, open lineup there once.
-- The agent plugin needs lineup 0.7.0 or newer on the agent's `PATH`
+  is recorded, open Lineup there once.
+- The agent plugin needs Lineup 0.7.0 or newer on the agent's `PATH`
   (`lineup --version`). Check it is enabled: `claude plugin list`.
 - Codex asks you to trust the plugin's hook before running it.
 
 See [agents.md](agents.md) and [agent-plugin.md](agent-plugin.md).
 
-## `lineup tui` cannot reach lineup
+## `lineup tui` cannot reach Lineup
 
-**"No lineup is running for …"** `lineup tui …` works the lineup
+**"No Lineup is running for …"** `lineup tui …` works the Lineup
 open for the repository it is run in: every worktree of one repository shares
 it, but another repository, or another directory outside git, has its own.
 Run it in the same repository, or pass `--workspace <path>`. Both must also
-use the same state directory: if lineup was started with
+use the same state directory: if Lineup was started with
 `LINEUP_STATE_DIR` set, set the same value for `lineup tui`. With no
-lineup open, start one — `lineup --headless` needs no terminal. With
+Lineup open, start one — `lineup --headless` needs no terminal. With
 several open in one repository, commands go to the one that moved last.
 
-**"lineup is not accepting commands here (… is missing)".** That instance
+**"Lineup is not accepting commands here (… is missing)".** That instance
 does not listen for agents: `[agent] control = false` in `config.toml`
 ([configuration.md](configuration.md#agent)), or its control channel could not
 start — the log says why (`control channel disabled`).
 
-**After a crash.** A lineup that did not quit cleanly leaves its
+**After a crash.** A Lineup that did not quit cleanly leaves its
 `<pid>.control` file behind. It is ignored once the process is gone, so start
-lineup again. If another program has since been given the same process id,
+Lineup again. If another program has since been given the same process id,
 commands fail with "did not answer on its control port"; starting a new
-lineup there fixes that too.
+Lineup there fixes that too.
 
 **The screen comes back still loading.** A command answers once Linear has
 answered what it asked for, but waits no longer than 15 seconds; after that it
 answers with the screen as it is. Run `lineup tui screen` again a moment
-later. "did not answer in time" means lineup gave no answer at all for a
+later. "did not answer in time" means Lineup gave no answer at all for a
 minute.
 
-**`--headless` exits at once** with "A headless lineup needs its control
+**`--headless` exits at once** with "A headless Lineup needs its control
 channel": it is only driven through `lineup tui …`, so it needs
 `[agent] control = true` (the default). With it on, the log says why the
 channel could not start. It also needs you signed in already
@@ -119,7 +119,7 @@ The plugin reports failures to herdr's plugin log:
 herdr plugin log list --plugin jcgruesome.lineup
 ```
 
-- **"lineup is not installed":** herdr starts plugins with a short `PATH`.
+- **"Lineup is not installed":** herdr starts plugins with a short `PATH`.
   Set `LINEUP_BIN` in the plugin's `config.env`.
 - **Notes were not sent:** no agent was in the workspace, or it did not take
   the prompt. The prompt is saved under `~/.local/state/lineup/herdr/outbox/undelivered/`.

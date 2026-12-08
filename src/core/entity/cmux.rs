@@ -80,7 +80,7 @@ impl CmuxTree {
     /// The tree cmux printed, or why it is not one.
     pub fn parse(json: &str) -> Result<CmuxTree, String> {
         serde_json::from_str(json)
-            .map_err(|e| format!("cmux printed a tree lineup cannot read: {e}"))
+            .map_err(|e| format!("cmux printed a tree Lineup cannot read: {e}"))
     }
 
     /// The windows with a ref lineup may hand on, or none; a window

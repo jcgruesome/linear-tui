@@ -214,11 +214,11 @@ async fn run(args: Vec<String>) -> Result<()> {
         Mode::Headless { size } => {
             if endpoint.is_none() {
                 anyhow::bail!(
-                    "A headless lineup needs its control channel: set `[agent] control = true`."
+                    "A headless Lineup needs its control channel: set `[agent] control = true`."
                 );
             }
             println!(
-                "lineup is running headless (pid {}) for {}; drive it with `{COMMAND} tui …` there.",
+                "Lineup is running headless (pid {}) for {}; drive it with `{COMMAND} tui …` there.",
                 std::process::id(),
                 workspace.display()
             );
@@ -902,8 +902,7 @@ mod tests {
 
     /// A config file path inside a fresh temporary directory, holding `text`.
     fn config_file(name: &str, text: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-main-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-main-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");

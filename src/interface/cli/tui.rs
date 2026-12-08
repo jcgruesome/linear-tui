@@ -33,11 +33,11 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         bail!("{error}");
     }
     if quitting {
-        println!("lineup quit");
+        println!("Lineup quit");
         return Ok(());
     }
     let Some(screen) = reply.screen else {
-        bail!("lineup answered without a screen");
+        bail!("Lineup answered without a screen");
     };
     if args.flag("json") {
         println!("{}", serde_json::to_string_pretty(&screen)?);
@@ -79,7 +79,7 @@ fn control_file(host: &impl Host, cwd: &std::path::Path) -> Result<PathBuf> {
             &host.snapshot_file(&workspace, instance.id.pid)?,
         )),
         _ => bail!(
-            "No lineup is running for {} — start one there (`{COMMAND}`, or `{COMMAND} --headless`).",
+            "No Lineup is running for {} — start one there (`{COMMAND}`, or `{COMMAND} --headless`).",
             workspace.display()
         ),
     }

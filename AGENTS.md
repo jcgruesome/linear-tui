@@ -1,4 +1,4 @@
-# lineup
+# Lineup
 
 Linear.app TUI client written in Rust, built on ratatui, crossterm, tokio, and
 the Linear GraphQL API.
@@ -45,7 +45,7 @@ the pins current, so never add one by tag or branch.
 ## Project Structure
 
 `src/` is three directories, one per layer (see [Architecture](#architecture)):
-`core/` (what lineup is), `interface/` (the ways in), and `infra/` (the
+`core/` (what Lineup is), `interface/` (the ways in), and `infra/` (the
 systems it calls on). Beside them sit the entry point, the main loop that
 wires the two outer layers together, and what every outer layer is handed.
 
@@ -64,13 +64,13 @@ wires the two outer layers together, and what every outer layer is handed.
   `src/logging.rs`;
   `src/private_file.rs` — files only the user may read
 - `src/core/` — no terminal, no network, no files:
-  - `entity/` — what lineup is about: entities (with an id: `Issue`,
+  - `entity/` — what Lineup is about: entities (with an id: `Issue`,
     `Team`, `User`, `Project`, `Cycle`, `CustomView`, `Favorite`,
     `Instance`) and value objects (`Preset`, `Priority`, `IssueFilter`,
     `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
     `snapshot.rs`, and an agent's pane in `pane.rs`: `PaneScreen`, `PaneKey`
     with the leave key's spelling, `PaneCommand`, `PaneEvent`), one file per
-    aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as lineup reads
+    aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as Lineup reads
     and drives it (the shape of `cmux tree`, the workspace's command text,
     the moves of a dock). They
     keep serde derives with Linear's field names, so the API decodes
@@ -148,7 +148,7 @@ wires the two outer layers together, and what every outer layer is handed.
     statuses, cycles, views, and parents; `args.rs` parses their arguments.
     Each command names the use cases it serves on a `Covers:` line, and
     `mod.rs` lists, with the reason, those no command needs
-- `src/infra/` — the systems lineup calls on:
+- `src/infra/` — the systems Lineup calls on:
   - `linear/` — Linear's GraphQL client (`client.rs`, `error.rs`;
     `decode_tests.rs` checks decoding against `tests/fixtures/`) and
     `auth/` — OAuth2 + PKCE, token storage, API key fallback
@@ -165,7 +165,7 @@ wires the two outer layers together, and what every outer layer is handed.
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
     binding marked `.herdr_only()` neither answers nor is listed unless
     `App::herdr` is set
-  - `settings.rs`: lineup's own settings in config.toml, read and
+  - `settings.rs`: Lineup's own settings in config.toml, read and
     written one key at a time for the settings use cases; credentials are
     never read or written here
   - `handoff.rs`: the hand-off command (`terminal = "command"`): writes the
@@ -176,9 +176,9 @@ wires the two outer layers together, and what every outer layer is handed.
     through a shell) and opens a workspace running the launcher; `agents.rs`
     lists the agents in cmux terminals (`ps`, `lsof`, `git`, no `jq`) in the
     background for the main loop (`CmuxWatch`); `dock.rs` docks an agent
-    beside lineup and sends one back; `support.rs` the stub `cmux`, `ps`
+    beside Lineup and sends one back; `support.rs` the stub `cmux`, `ps`
     and `lsof` its tests run against
-  - `launch/`: lineup's own hand-off (`terminal = "embedded"`).
+  - `launch/`: Lineup's own hand-off (`terminal = "embedded"`).
     `inspect.rs` looks at a repository before anything changes (git, its
     worktrees and remotes, the branch, the agent on `PATH`; never fetches);
     `file.rs` the private launch file a hand-off hands its launcher;
@@ -186,7 +186,7 @@ wires the two outer layers together, and what every outer layer is handed.
     words>`, which `main` runs before any runtime, as `agent host`: it makes
     the worktree, runs `setup`, and replaces itself with the agent; `mod.rs`
     writes the launch file and starts the launcher in a host
-  - `agent_host/`: agents in host processes of lineup's own, which
+  - `agent_host/`: agents in host processes of Lineup's own, which
     outlive it (behind the `agent-terminal` feature; without it every entry
     point fails with `NO_TERMINAL`). `host.rs` (with `host/connection.rs`)
     is the host: the agent on a PTY, a libghostty-vt terminal, a Unix

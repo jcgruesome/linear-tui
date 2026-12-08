@@ -33,13 +33,13 @@ pub async fn start(launch: &Launch) -> Result<()> {
 /// written; a host that does not start takes its launch file with it.
 async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
     let Starter::Embedded(embedded) = &launch.starter else {
-        bail!("a hand-off command is not run in lineup's own terminal");
+        bail!("a hand-off command is not run in Lineup's own terminal");
     };
     if !PANES {
         return Err(anyhow!(NO_TERMINAL));
     }
     let path = write_file(launch, embedded, state_dir)?;
-    let started = match std::env::current_exe().context("could not find lineup's own program") {
+    let started = match std::env::current_exe().context("could not find Lineup's own program") {
         Ok(exe) => agent_host::start(&host_start(launch, &exe, &path)).await,
         Err(error) => Err(error),
     };
@@ -61,7 +61,7 @@ pub(crate) fn write_file(
     let agent = launch
         .agent
         .as_ref()
-        .expect("a launch of lineup's own launcher always names its agent");
+        .expect("a launch of Lineup's own launcher always names its agent");
     crate::infra::handoff::check_profile(agent)?;
     let dir = file::handoff_dir(state_dir)?;
     let written = LaunchFile {
@@ -147,8 +147,7 @@ mod tests {
 
     /// An empty state directory of the test's own.
     fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-launch-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-launch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

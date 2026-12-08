@@ -122,7 +122,7 @@ pub fn dock_with(
                         ),
                         Err(again) => bail!(
                             "cmux could not split the agent off: {error:#}; moving it back \
-                             failed too ({again:#}), so it may be a tab over lineup in its pane"
+                             failed too ({again:#}), so it may be a tab over Lineup in its pane"
                         ),
                     }
                 }
@@ -343,7 +343,7 @@ mod tests {
         let error = docking(&lab, "surface:1", "ENG-1", 3).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "`surface:1` is lineup's own terminal: it is not docked"
+            "`surface:1` is Lineup's own terminal: it is not docked"
         );
         assert_eq!(lab.calls(), [words(TREE)]);
     }
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(
             format!("{error:#}"),
             "cmux could not split the agent off: no room; moving it back failed too (stuck), \
-             so it may be a tab over lineup in its pane"
+             so it may be a tab over Lineup in its pane"
         );
     }
 
@@ -483,7 +483,7 @@ mod tests {
         let error = docking(&lab, "surface:7", "ENG-7", 3).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "lineup is not running in a cmux terminal"
+            "Lineup is not running in a cmux terminal"
         );
         assert_eq!(lab.calls(), [words(TREE)]);
     }

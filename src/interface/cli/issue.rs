@@ -755,9 +755,9 @@ struct HandoffWay {
 /// What `issue handoff` adds when the agent runs in lineup's own
 /// terminal, where nothing is on the person's screen yet.
 const EMBEDDED_LINE: &str = concat!(
-    "The agent starts in lineup's own terminal. Its worktree and setup run after this command returns: `",
+    "The agent starts in Lineup's own terminal. Its worktree and setup run after this command returns: `",
     command!(),
-    " agent list` shows whether the agent started or which step failed, and g w in lineup opens its terminal."
+    " agent list` shows whether the agent started or which step failed, and g w in Lineup opens its terminal."
 );
 
 /// `issue handoff`: start a coding agent on an issue, with the hand-off
@@ -1602,9 +1602,9 @@ mod tests {
             .unwrap();
         assert!(
             out.ends_with(
-                "\nThe agent starts in lineup's own terminal. Its worktree and setup run \
+                "\nThe agent starts in Lineup's own terminal. Its worktree and setup run \
                  after this command returns: `lineup agent list` shows whether the agent \
-                 started or which step failed, and g w in lineup opens its terminal."
+                 started or which step failed, and g w in Lineup opens its terminal."
             ),
             "{out}"
         );

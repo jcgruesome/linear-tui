@@ -11,14 +11,14 @@ lineup auth login
 ```
 
 This opens Linear in your browser, and the authorization screen appears as
-**k1-c/tui**, the application lineup is registered as. (Linear does not
+**k1-c/tui**, the application Lineup is registered as. (Linear does not
 allow "Linear" in an application's name, which is why it is not called
-lineup there.)
+Lineup there.)
 
 The authorization screen is shown every time, even after you have approved the
 application once. It names the workspace the token will be issued for; if you
 belong to several, switch to the one you mean there before you approve. Once
-you are back, lineup prints who you signed in as and in which workspace.
+you are back, Lineup prints who you signed in as and in which workspace.
 
 Approving it hands a token back to a local callback on port 53681, 53682, or
 53683, whichever is free. The token is stored in
@@ -47,7 +47,7 @@ TUI switches them too. A remembered view is only reopened in the workspace it
 was recorded in.
 
 No client secret is involved: Linear's PKCE flow makes one optional, so
-lineup ships as a public OAuth client.
+Lineup ships as a public OAuth client.
 
 ## With a personal API key
 

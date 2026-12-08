@@ -186,7 +186,7 @@ impl PaneKey {
         }
         if ctrl && code == PaneKeyCode::Char('c') {
             return Err(format!(
-                "`{text}` quits lineup, so it would quit on the press meant to go back to the agent"
+                "`{text}` quits Lineup, so it would quit on the press meant to go back to the agent"
             ));
         }
         // Many terminals send Backspace as 0x08, which is `Ctrl+H`: the leave
@@ -501,7 +501,7 @@ mod tests {
     fn ctrl_c_cannot_leave_because_it_quits() {
         for text in ["ctrl+c", "Ctrl+C", "ctrl+alt+c", "ctrl+shift+c"] {
             let refusal = PaneKey::leave_key(text).unwrap_err();
-            assert!(refusal.contains("quits lineup"), "{text}: {refusal}");
+            assert!(refusal.contains("quits Lineup"), "{text}: {refusal}");
         }
         assert!(PaneKey::leave_key("alt+c").is_ok());
     }

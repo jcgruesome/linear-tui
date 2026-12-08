@@ -1,12 +1,12 @@
 {
   "name": "lineup",
   "interface": {
-    "displayName": "lineup"
+    "displayName": "Lineup"
   },
   "plugins": [
     {
       "name": "lineup",
-      "description": "Lets a coding agent see what you are looking at in lineup and act on Linear with your credentials",
+      "description": "Lets a coding agent see what you are looking at in Lineup and act on Linear with your credentials",
       "source": {
         "source": "local",
         "path": "./agent-plugin"

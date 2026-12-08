@@ -32,7 +32,7 @@ pub const COMMAND: &str = command!();
 /// browser shows after signing in.
 macro_rules! title {
     () => {
-        "lineup"
+        "Lineup"
     };
 }
 pub(crate) use title;
@@ -101,8 +101,8 @@ mod tests {
         assert_eq!(APPLICATION, "lineup");
         assert_eq!(COMMAND, "lineup");
         assert_eq!(command!(), "lineup");
-        assert_eq!(TITLE, "lineup");
-        assert_eq!(title!(), "lineup");
+        assert_eq!(TITLE, "Lineup");
+        assert_eq!(title!(), "Lineup");
         assert_eq!(herdr_plugin!(), "jcgruesome.lineup");
         assert_eq!(env_prefix!(), "LINEUP_");
         assert_eq!(env::ISSUE, "LINEUP_ISSUE");

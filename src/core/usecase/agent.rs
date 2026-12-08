@@ -3556,7 +3556,7 @@ mod tests {
                     surface: surface.to_string(),
                     window: "window:1".into(),
                 }),
-                None => Err("lineup is not running in a cmux terminal".into()),
+                None => Err("Lineup is not running in a cmux terminal".into()),
             });
         }
         launch
@@ -3592,7 +3592,7 @@ mod tests {
         assert_eq!(done.dock, None);
         assert_eq!(
             done.undocked.as_deref(),
-            Some("lineup is not running in a cmux terminal")
+            Some("Lineup is not running in a cmux terminal")
         );
     }
 
@@ -3920,7 +3920,7 @@ mod tests {
         assert_eq!(refusal, Refusal::NotShowable("ENG-42".into()));
         assert_eq!(
             refusal.to_string(),
-            "ENG-42's agent runs on, but was started by another version of lineup: \
+            "ENG-42's agent runs on, but was started by another version of Lineup: \
              stop it and start it again to show it here"
         );
     }

@@ -105,7 +105,7 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
         .collect();
     let notes = lines.join("\n");
     let text =
-        format!("My notes on what I am looking at in lineup ({view}):\n\n{notes}\n\n({HINT})");
+        format!("My notes on what I am looking at in Lineup ({view}):\n\n{notes}\n\n({HINT})");
     Handoff::Prompt {
         text,
         notes,
@@ -285,9 +285,7 @@ mod tests {
              - **This view**: the top three are one bug"
         );
         assert!(
-            text.starts_with(
-                "My notes on what I am looking at in lineup (Engineering › Issues):"
-            )
+            text.starts_with("My notes on what I am looking at in Lineup (Engineering › Issues):")
         );
     }
 

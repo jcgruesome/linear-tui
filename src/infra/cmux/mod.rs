@@ -49,7 +49,7 @@ pub async fn start(launch: &Launch) -> Result<Result<Opened, String>> {
     let launch = launch.clone();
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
     let exe = std::env::current_exe()
-        .map_err(|error| anyhow::anyhow!("could not find lineup's own program: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("could not find Lineup's own program: {error}"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let pid = std::process::id();
     tokio::task::spawn_blocking(move || {
@@ -197,16 +197,12 @@ pub fn start_with(
         }
     }
     let Some(place) = before.place_of_tty(&tty) else {
-        return Ok(Err(
-            "lineup is not running in a cmux terminal".to_string()
-        ));
+        return Ok(Err("Lineup is not running in a cmux terminal".to_string()));
     };
     // The new workspace opens in the caller's window, lineup's; it is
     // looked for there alone, and a dock names that window.
     let Some(window) = place.window else {
-        return Ok(Err(
-            "cmux did not say which window lineup is in".to_string()
-        ));
+        return Ok(Err("cmux did not say which window Lineup is in".to_string()));
     };
     for _ in 0..looking.looks {
         std::thread::sleep(looking.every);
@@ -304,7 +300,7 @@ pub(crate) fn tree_with(program: &str, path: &OsStr) -> Result<crate::core::enti
     let tree =
         crate::core::entity::CmuxTree::parse(&json).map_err(|error| anyhow::anyhow!(error))?;
     for odd in tree.odd_items() {
-        tracing::warn!("cmux's tree holds {odd}, which lineup leaves out");
+        tracing::warn!("cmux's tree holds {odd}, which Lineup leaves out");
     }
     Ok(tree)
 }
@@ -315,7 +311,7 @@ pub(crate) fn tree_with(program: &str, path: &OsStr) -> Result<crate::core::enti
 pub(crate) fn own_tty_with(pid: u32, path: &OsStr) -> Result<String> {
     let args = ["-o", "tty=", "-p", &pid.to_string()].map(String::from);
     let tty = run_program("ps", &args, path, &[], CALL_LIMIT)
-        .map_err(|error| anyhow::anyhow!("could not tell lineup's terminal: {error:#}"))?;
+        .map_err(|error| anyhow::anyhow!("could not tell Lineup's terminal: {error:#}"))?;
     Ok(tty.trim().to_string())
 }
 
@@ -487,7 +483,7 @@ mod tests {
     ) -> Result<Option<String>> {
         start_opening(lab, launch, exe, state, looks, OPEN_LIMIT).map(|found| {
             found.ok().map(|opened| {
-                assert_eq!(opened.window, "window:1", "lineup's window");
+                assert_eq!(opened.window, "window:1", "Lineup's window");
                 opened.surface
             })
         })
@@ -846,7 +842,7 @@ mod tests {
         );
         assert_eq!(
             answer.unwrap(),
-            Err("lineup is not running in a cmux terminal".to_string())
+            Err("Lineup is not running in a cmux terminal".to_string())
         );
         lab.own_tty("ttys001");
         let answer = start_opening(

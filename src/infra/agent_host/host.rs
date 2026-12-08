@@ -746,7 +746,7 @@ impl Host {
         };
         if hello.protocol != PROTOCOL || hello.emulator != EMULATOR {
             let reason = format!(
-                "{}'s agent runs on, but was started by another version of lineup: \
+                "{}'s agent runs on, but was started by another version of Lineup: \
                  stop it and start it again to show it here",
                 self.start.identifier
             );

@@ -279,7 +279,7 @@ mod tests {
             [
                 Signal::Idle,
                 Signal::Notify {
-                    title: "lineup".into(),
+                    title: "Lineup".into(),
                     body: "ENG-42: handed off".into()
                 }
             ]
@@ -523,9 +523,6 @@ mod tests {
             title: "lineup".into(),
             body: "a;b\x07c\x1bd".into(),
         };
-        assert_eq!(
-            encode(&signal, false),
-            "\x1b]777;notify;lineup;a b c d\x07"
-        );
+        assert_eq!(encode(&signal, false), "\x1b]777;notify;lineup;a b c d\x07");
     }
 }

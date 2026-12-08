@@ -1,6 +1,6 @@
-# lineup documentation
+# Lineup documentation
 
-## Using lineup
+## Using Lineup
 
 | | |
 | --- | --- |
@@ -15,11 +15,11 @@
 | --- | --- |
 | [Working with coding agents](agents.md) | What an agent can see and do, how you hand it notes and issues, the agent's pane, hosted agents, and installing with the embedded terminal |
 | [Headless commands](cli.md) | `context`, `issue show / create / comment / status`, `tui` (working a running TUI), `--headless`, `open`, `paths`, and the output contract |
-| [Agent plugin](agent-plugin.md) | Teaching Claude Code and Codex about lineup through a SessionStart hook |
-| [herdr plugin](herdr.md) | lineup in a herdr pane: notes to the agent, agent states on issues, links, restarts |
+| [Agent plugin](agent-plugin.md) | Teaching Claude Code and Codex about Lineup through a SessionStart hook |
+| [herdr plugin](herdr.md) | Lineup in a herdr pane: notes to the agent, agent states on issues, links, restarts |
 | [View snapshot](view-snapshot.md) | The file format behind "where you left off" and `lineup context` |
 
-## Working on lineup
+## Working on Lineup
 
 | | |
 | --- | --- |

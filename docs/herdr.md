@@ -1,10 +1,10 @@
 # herdr plugin
 
 [herdr](https://herdr.dev/) is a terminal workspace manager for coding agents.
-The plugin in `herdr-plugin/` puts lineup in a herdr pane and connects it
+The plugin in `herdr-plugin/` puts Lineup in a herdr pane and connects it
 to the agents running next to it.
 
-lineup does not depend on herdr: it builds, runs, and passes its tests
+Lineup does not depend on herdr: it builds, runs, and passes its tests
 without it. The herdr-specific pieces live in the plugin's scripts.
 
 ## Install
@@ -32,22 +32,22 @@ description = "lineup"
 
 | Action | |
 | --- | --- |
-| `jcgruesome.lineup.open` | Focus the workspace's lineup pane, or open one in the focused pane's directory. |
-| `jcgruesome.lineup.deliver` | Send what lineup left in its outbox. lineup invokes it itself; see below. |
-| `jcgruesome.lineup.open-link` | Open the Ctrl+clicked Linear issue URL in a new lineup pane. |
+| `jcgruesome.lineup.open` | Focus the workspace's Lineup pane, or open one in the focused pane's directory. |
+| `jcgruesome.lineup.deliver` | Send what Lineup left in its outbox. Lineup invokes it itself; see below. |
+| `jcgruesome.lineup.open-link` | Open the Ctrl+clicked Linear issue URL in a new Lineup pane. |
 
-lineup opens where it was last left in that repository (see
+Lineup opens where it was last left in that repository (see
 [view-snapshot.md](view-snapshot.md)), so an agent in the same workspace can run
 `lineup context` and see the same view.
 
 **Links.** Ctrl+click on `https://linear.app/<org>/issue/ENG-42/…` in any pane
-opens a lineup pane on ENG-42 (`lineup open <URL>`) instead of the
+opens a Lineup pane on ENG-42 (`lineup open <URL>`) instead of the
 browser.
 
-**Restarts.** After the herdr server restarts, a startup hook runs lineup
+**Restarts.** After the herdr server restarts, a startup hook runs Lineup
 again in each pane it was running in. It finds those panes from view snapshots
 that name a herdr pane, were not closed, and belong to a process that is gone.
-The pane must have come back as a plain shell in the same directory; lineup
+The pane must have come back as a plain shell in the same directory; Lineup
 then reopens its own view.
 
 ## Agents on issues
@@ -58,14 +58,14 @@ worktrees open or close, and at startup. Each agent is tied to the issue named
 by its checkout's branch. `me/eng-42-checkout-fails` is ENG-42, as Linear
 suggests branch names.
 
-lineup, inside herdr, reads the list once a second when it changes:
+Lineup, inside herdr, reads the list once a second when it changes:
 
 - an issue row carries the state of the agent working on it: `▲` waiting for
   you, `●` working, `○` idle, `✓` done;
 - the issue page's panel names the agent, its state, and its workspace;
 - `g w` brings that agent's pane to the front (only inside herdr).
 
-With several agents on one issue, lineup shows the one waiting for you,
+With several agents on one issue, Lineup shows the one waiting for you,
 then the one at work.
 
 ```json
@@ -85,7 +85,7 @@ then the one at work.
 
 ## Notes for the agent
 
-In lineup, `n` notes the issue under the cursor and `Shift+N` the whole
+In Lineup, `n` notes the issue under the cursor and `Shift+N` the whole
 view; `Ctrl+S` sends every note as one prompt. Inside herdr the prompt goes to
 an agent in the same workspace: one in the same directory first, then one
 that is not busy, then the one that changed state last. Outside herdr it is
@@ -95,7 +95,7 @@ If no agent takes it, the plugin shows a herdr notification and saves the
 prompt to `$STATE/herdr/outbox/undelivered/`.
 
 The prompt ends with a line on `lineup context` and `lineup issue …`,
-so an agent that has not heard of lineup can look closer. To word it
+so an agent that has not heard of Lineup can look closer. To word it
 your own way, put a template in `$(herdr plugin config-dir jcgruesome.lineup)/prompt.md`
 (see `herdr-plugin/prompt.example.md`):
 
@@ -107,7 +107,7 @@ your own way, put a template in `$(herdr plugin config-dir jcgruesome.lineup)/pr
 
 ### The outbox
 
-lineup runs no herdr commands of its own beyond invoking `deliver`. It
+Lineup runs no herdr commands of its own beyond invoking `deliver`. It
 leaves one file per request in `$STATE/herdr/outbox/<millis>-<pid>.json`
 (`$STATE` from `lineup paths`), owner-only:
 
@@ -132,7 +132,7 @@ is taken from `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID`, and the working directory.
 ## Configuration
 
 `$(herdr plugin config-dir jcgruesome.lineup)/config.env`, plain `KEY=value`
-lines, read on every action, with no reload needed. For example, lineup in the
+lines, read on every action, with no reload needed. For example, Lineup in the
 right 40% of the pane you open it from:
 
 ```sh
@@ -146,11 +146,11 @@ SIZE=40
 | --- | --- | --- |
 | `PLACEMENT` | `overlay` | How `open` places the pane: `overlay`, `split`, `tab`, or `zoomed`. |
 | `DIRECTION` | `right` | Where a `split` goes: `right` or `down`. |
-| `SIZE` | half | For a `split`, lineup's share of the pane it splits, in percent (`1`–`99`). |
+| `SIZE` | half | For a `split`, Lineup's share of the pane it splits, in percent (`1`–`99`). |
 | `LINEUP_BIN` | `lineup` on `PATH` | The binary to run. herdr starts plugins with a short `PATH`; the plugin adds `~/.cargo/bin`, `~/.local/bin`, Nix and Homebrew locations. |
 | `NOTIFY_AGENTS` | `0` | `1` tells each newly started agent, once, how to use `lineup context` and `lineup issue …`. |
 
-## How agents learn about lineup
+## How agents learn about Lineup
 
 An agent has to know `lineup context` exists before you say "fix this
 one". In order of preference:
@@ -201,7 +201,7 @@ Checked against herdr 0.9.1 and Claude Code 2.1:
   install and avoids the prompt's costs, so it is now the default way; the
   prompt notice stays as a fallback.
 - An MCP server needs registering per agent and contradicts "no dependency on
-  Linear MCP". A note inside each prompt lineup sends covers only the
+  Linear MCP". A note inside each prompt Lineup sends covers only the
   human-to-agent direction (it is still done: every prompt of notes ends with
   the `{{hint}}` line).
 
@@ -211,7 +211,7 @@ Checked against herdr 0.9.1 and Claude Code 2.1:
 - `lib.sh`, shared helpers: config, `PATH`, the `lineup` binary.
 - `open.sh`, the `open` and `open-link` actions.
 - `deliver.sh`, `prompt.example.md`, the `deliver` action, and a prompt template to start from.
-- `restore.sh`, the startup hook that restarts lineup in its panes.
+- `restore.sh`, the startup hook that restarts Lineup in its panes.
 - `agents.sh`, keeps `agents.json` current.
 - `event.sh`, `notice.md`, the opt-in agent notice.
 

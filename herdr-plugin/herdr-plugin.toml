@@ -1,9 +1,9 @@
 id = "jcgruesome.lineup"
-name = "lineup"
-version = "0.4.0"
+name = "Lineup"
+version = "0.5.0"
 # Tested against 0.9.1: plugin panes with --env, and the pane.agent_status_changed event hook.
 min_herdr_version = "0.9.1"
-description = "Linear in a pane: open lineup over any workspace and let agents read what you are looking at."
+description = "Linear in a pane: open Lineup over any workspace and let agents read what you are looking at."
 platforms = ["linux", "macos"]
 
 # The TUI itself. open.sh passes the resolved binary in LINEUP_BIN, since
@@ -11,35 +11,35 @@ platforms = ["linux", "macos"]
 # LINEUP_OPEN when a link was clicked.
 [[panes]]
 id = "tui"
-title = "lineup"
+title = "Lineup"
 placement = "overlay"
 command = ["sh", "-c", "exec \"${LINEUP_BIN:-lineup}\" ${LINEUP_OPEN:+open \"$LINEUP_OPEN\"}"]
 
 [[actions]]
 id = "open"
-title = "lineup: open"
-description = "Focus this workspace's lineup pane, or open one in the focused pane's directory"
+title = "Lineup: open"
+description = "Focus this workspace's Lineup pane, or open one in the focused pane's directory"
 contexts = ["pane", "workspace"]
 command = ["bash", "open.sh", "open"]
 
 # Invoked by lineup itself (Ctrl+S) to hand its notes to the agent.
 [[actions]]
 id = "deliver"
-title = "lineup: deliver notes to the agent"
-description = "Send what lineup left in its outbox"
+title = "Lineup: deliver notes to the agent"
+description = "Send what Lineup left in its outbox"
 contexts = ["pane", "workspace"]
 command = ["bash", "deliver.sh"]
 
 [[actions]]
 id = "open-link"
-title = "lineup: open a Linear issue link"
+title = "Lineup: open a Linear issue link"
 contexts = ["pane"]
 command = ["bash", "open.sh", "link"]
 
 # Ctrl+click on a Linear issue URL opens it in lineup instead of the browser.
 [[link_handlers]]
 id = "issue"
-title = "Open in lineup"
+title = "Open in Lineup"
 pattern = "^https://linear\\.app/[^/]+/issue/[A-Za-z][A-Za-z0-9]*-[0-9]+([/?#].*)?$"
 action = "open-link"
 

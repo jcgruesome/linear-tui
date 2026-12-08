@@ -158,10 +158,10 @@ async fn serve(stream: TcpStream, token: &str, tx: mpsc::UnboundedSender<Asked>)
         Ok(envelope) => {
             let (answer, answered) = oneshot::channel();
             tx.send((envelope.command, answer))
-                .map_err(|_| anyhow::anyhow!("lineup is quitting"))?;
+                .map_err(|_| anyhow::anyhow!("Lineup is quitting"))?;
             answered
                 .await
-                .unwrap_or_else(|_| Reply::error("lineup quit before answering"))
+                .unwrap_or_else(|_| Reply::error("Lineup quit before answering"))
         }
     };
     let mut out = serde_json::to_string(&reply)?;
@@ -178,14 +178,14 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 pub async fn send(path: &Path, command: Command) -> Result<Reply> {
     let text = std::fs::read_to_string(path).with_context(|| {
         format!(
-            "lineup is not accepting commands here ({} is missing)",
+            "Lineup is not accepting commands here ({} is missing)",
             path.display()
         )
     })?;
     let endpoint: Endpoint = serde_json::from_str(&text)?;
     let stream = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], endpoint.port)))
         .await
-        .context("lineup did not answer on its control port")?;
+        .context("Lineup did not answer on its control port")?;
     let (read, mut write) = stream.into_split();
     let mut line = serde_json::to_string(&Envelope {
         token: endpoint.token,
@@ -196,9 +196,9 @@ pub async fn send(path: &Path, command: Command) -> Result<Reply> {
     let mut answer = String::new();
     tokio::time::timeout(SEND_TIMEOUT, BufReader::new(read).read_line(&mut answer))
         .await
-        .context("lineup did not answer in time")??;
+        .context("Lineup did not answer in time")??;
     if answer.is_empty() {
-        bail!("lineup closed the connection without answering");
+        bail!("Lineup closed the connection without answering");
     }
     Ok(serde_json::from_str(&answer)?)
 }

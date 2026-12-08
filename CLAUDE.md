@@ -1,4 +1,4 @@
-# lineup
+# Lineup
 
 Read [AGENTS.md](AGENTS.md) first — it holds the build commands, project
 structure, architecture invariants, keybinding policy, API type rules, and the
