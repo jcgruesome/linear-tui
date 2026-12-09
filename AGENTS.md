@@ -369,6 +369,12 @@ manual bump collides with its PR. The bump is derived from commit types: `fix` �
 patch, `feat` → minor, and `!` / `BREAKING CHANGE` → minor while the crate is
 still `0.x`.
 
+A release candidate for testers comes first: run the **Pre-release** workflow
+(`.github/workflows/prerelease.yml`) by hand with a tag such as
+`v0.14.0-rc.1`. It builds the four release binaries onto a GitHub pre-release
+(not "Latest", notes from `docs/testing-rc.md`) and never touches crates.io or
+the release PR.
+
 A crates.io publish cannot be undone, only yanked. The end-to-end tests run on
 the release PR against the real Linear test workspaces; merge it only once
 they pass.
