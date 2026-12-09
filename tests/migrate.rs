@@ -171,6 +171,12 @@ fn a_migration_copies_and_leaves_linear_tui_untouched() {
         "{said}"
     );
     assert!(said.contains("- 1 remembered view to "), "{said}");
+    let untouched = if cfg!(target_os = "macos") {
+        "\nlinear-tui's folder is untouched: "
+    } else {
+        "\nlinear-tui's folders are untouched: "
+    };
+    assert!(said.contains(untouched), "{said}");
     assert_eq!(home.linear_tuis_files(), before);
 
     let new = home.config("lineup");

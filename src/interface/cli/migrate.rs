@@ -66,10 +66,18 @@ pub fn run(args: &[String], host: &impl Host) -> Result<String> {
             out.push_str(&format!("- {key}\n"));
         }
     }
-    out.push_str(&format!(
-        "\n{OLD}'s folders are untouched: {} and {}.\n",
-        survey.old_config.display(),
-        survey.old_state.display()
-    ));
+    // On macOS the config and state folders are one.
+    if survey.old_config == survey.old_state {
+        out.push_str(&format!(
+            "\n{OLD}'s folder is untouched: {}.\n",
+            survey.old_config.display()
+        ));
+    } else {
+        out.push_str(&format!(
+            "\n{OLD}'s folders are untouched: {} and {}.\n",
+            survey.old_config.display(),
+            survey.old_state.display()
+        ));
+    }
     Ok(out)
 }
