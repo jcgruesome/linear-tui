@@ -74,6 +74,8 @@ pub const DEFAULT_WORKTREE_DIR: &str = "../{repo}-worktrees";
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RepoSettings {
     pub harness: Option<String>,
+    /// The words of a `custom` agent.
+    pub harness_command: Option<String>,
     /// The home directory expanded.
     pub harness_profile: Option<ProfileFolder>,
     pub worktree: Option<WorktreeKind>,
@@ -88,6 +90,7 @@ pub struct RepoSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub harness: Option<String>,
+    pub harness_command: Option<String>,
     pub harness_profile: Option<ProfileFolder>,
     /// `Git` unless set.
     pub worktree: WorktreeKind,
@@ -112,8 +115,9 @@ pub struct HandoffSettings {
     /// The profile folder for that directory, as `terminal = "command"`
     /// reads it.
     pub here_profile: Option<ProfileFolder>,
-    /// The words of a `custom` agent, from `[agent]` only.
-    pub harness_command: Option<String>,
+    /// The words of a `custom` agent for that directory, as `terminal =
+    /// "command"` reads it.
+    pub here_command: Option<String>,
     /// The cmux program (`agent.cmux`, `[agent]` only), for `terminal =
     /// "cmux"`: a name found on `PATH`, or a full path with `~/` expanded;
     /// `cmux` unless set.
@@ -158,6 +162,23 @@ impl HandoffSettings {
     /// entry is, for the repository lineup runs in, the one that applies
     /// to the folder it runs in (so a subfolder's or a worktree's own entry
     /// counts, as in Settings); for any other, the entry of its root.
+    /// Every `custom` agent's words that config.toml sets, under `[agent]`
+    /// and for each directory, in that order, each once: the programs a
+    /// listing of agents at work looks for besides the built-in ones.
+    pub fn custom_commands(&self) -> Vec<&str> {
+        let mut commands: Vec<&str> = Vec::new();
+        let all = [&self.general, &self.here_entry]
+            .into_iter()
+            .chain(self.repositories.iter().map(|(_, settings)| settings))
+            .filter_map(|settings| settings.harness_command.as_deref());
+        for command in all {
+            if !commands.contains(&command) {
+                commands.push(command);
+            }
+        }
+        commands
+    }
+
     pub fn resolve(&self, repository: &Path) -> Resolved {
         let empty = RepoSettings::default();
         let own = if repository == self.here {
@@ -171,6 +192,10 @@ impl HandoffSettings {
         let general = &self.general;
         Resolved {
             harness: own.harness.clone().or_else(|| general.harness.clone()),
+            harness_command: own
+                .harness_command
+                .clone()
+                .or_else(|| general.harness_command.clone()),
             harness_profile: own
                 .harness_profile
                 .clone()
@@ -379,7 +404,7 @@ mod tests {
             handoff: None,
             here_harness: None,
             here_profile: None,
-            harness_command: None,
+            here_command: None,
             cmux: "cmux".into(),
             here: PathBuf::from(here),
             teams: [("ENG".to_string(), eng.iter().map(PathBuf::from).collect())]
@@ -476,6 +501,41 @@ mod tests {
         assert_eq!(elsewhere.setup.as_deref(), Some("make"));
     }
 
+    /// A repository's own custom command wins over `[agent]`'s; one with
+    /// none takes `[agent]`'s.
+    #[test]
+    fn a_repositorys_own_custom_command_resolves() {
+        let mut settings = settings("/r/here", &[]);
+        settings.general.harness_command = Some("pi-uprys".into());
+        settings.repositories = vec![(
+            PathBuf::from("/r/client"),
+            RepoSettings {
+                harness_command: Some("pi-client".into()),
+                ..RepoSettings::default()
+            },
+        )];
+        let own = settings.resolve(Path::new("/r/client"));
+        assert_eq!(own.harness_command.as_deref(), Some("pi-client"));
+        let other = settings.resolve(Path::new("/r/here"));
+        assert_eq!(other.harness_command.as_deref(), Some("pi-uprys"));
+    }
+
+    /// Every custom command set is listed once, `[agent]`'s first.
+    #[test]
+    fn every_custom_command_is_listed_once() {
+        let mut settings = settings("/r/here", &[]);
+        settings.general.harness_command = Some("pi-uprys".into());
+        settings.here_entry.harness_command = Some("pi-uprys".into());
+        settings.repositories = vec![(
+            PathBuf::from("/r/client"),
+            RepoSettings {
+                harness_command: Some("pi-client".into()),
+                ..RepoSettings::default()
+            },
+        )];
+        assert_eq!(settings.custom_commands(), ["pi-uprys", "pi-client"]);
+    }
+
     #[test]
     fn with_nothing_set_the_defaults_resolve() {
         let resolved = settings("/r/here", &[]).resolve(Path::new("/r/here"));
@@ -483,6 +543,7 @@ mod tests {
             resolved,
             Resolved {
                 harness: None,
+                harness_command: None,
                 harness_profile: None,
                 worktree: WorktreeKind::Git,
                 worktree_dir: PathBuf::from("../{repo}-worktrees"),

@@ -1844,7 +1844,7 @@ fn a_directorys_agent_and_profile_are_taken() {
 
     let settings = app.handoff_settings.clone().unwrap();
     assert_eq!(settings.here_harness.as_deref(), Some("codex"));
-    assert_eq!(app.harness_command(), Some("mine -x"));
+    assert_eq!(app.custom_commands(), ["mine -x"]);
     assert_eq!(
         settings.here_profile.map(|p| p.path),
         Some(std::path::PathBuf::from("/here"))
@@ -2245,6 +2245,7 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
             key("agents"),
             key("show"),
             key("harness"),
+            key("harness_command"),
             key("harness_profile"),
             key("terminal"),
             key("worktree"),

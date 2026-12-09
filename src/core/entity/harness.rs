@@ -121,14 +121,16 @@ pub fn plain_words(text: &str) -> Result<Vec<&str>, char> {
     Ok(words)
 }
 
-/// Every built-in agent's command, then the first word of `custom` when it
-/// has one, by spaces. A first word already in the list is not repeated.
-pub fn commands(custom: Option<&str>) -> String {
+/// Every built-in agent's command, then the first word of each `custom`
+/// command, by spaces. A first word already in the list is not repeated.
+pub fn commands<'a>(custom: impl IntoIterator<Item = &'a str>) -> String {
     let mut words: Vec<&str> = HARNESSES.iter().map(|h| h.command).collect();
-    if let Some(first) = custom.and_then(|text| text.split(' ').find(|w| !w.is_empty()))
-        && !words.contains(&first)
-    {
-        words.push(first);
+    for text in custom {
+        if let Some(first) = text.split(' ').find(|w| !w.is_empty())
+            && !words.contains(&first)
+        {
+            words.push(first);
+        }
     }
     words.join(" ")
 }

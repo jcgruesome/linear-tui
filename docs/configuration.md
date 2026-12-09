@@ -51,6 +51,7 @@ repositories = ["~/dev/acme-app", "~/dev/acme-infra"]
 team = "WEB"
 # harness = "codex"                     # this repository's own coding agent
 # harness_profile = "~/.codex-acme"     # this repository's own profile folder
+# harness_command = "/Users/you/bin/acme-agent"  # its own custom command
 # setup = "pnpm install"                # this repository's own setup, and so on
 # handoff = "path/to/cmux.sh"           # this directory's own hand-off command
 ```
@@ -139,7 +140,7 @@ for each theme.
 | `agents` | unset | Outside herdr, the shell command that lists the agents at work, so issue rows can mark them. It prints JSON in the shape of the herdr plugin's `agents.json` (`{"version":1,"agents":[{"pane":…,"agent":…,"status":…,"issue":"ENG-42"}]}`). Lineup runs it with `sh -c` in the repository when it starts, every 10 seconds, and after a hand-off or `g` `w`; a run gets 5 seconds. A failure, or output that does not parse, counts as no agents and is noted in the log. |
 | `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside Lineup, or to send it back. It is run like `handoff`, with `LINEUP_ISSUE`, `LINEUP_PANE` (the agent's `pane` from `agents`), and `LINEUP_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
 | `harness` | unset | The coding agent a hand-off starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. A built-in hand-off needs it. See [Which coding agent a hand-off starts](#which-coding-agent-a-hand-off-starts). |
-| `harness_command` | unset | The command that starts the agent when `harness` is `"custom"`: words separated by spaces, with no quoting. Ignored for any other `harness`. Shown as "Custom agent command". |
+| `harness_command` | unset | The command that starts the agent when `harness` is `"custom"`: words separated by spaces, with no quoting. Ignored for any other `harness`. A directory's entry can set its own. Shown as "Custom agent command". |
 | `harness_profile` | unset | The folder the agent keeps its account in. It must be a full path or start with `~/`, and it needs `harness` to be set. Shown as "Profile folder". |
 
 ### The built-in hand-off
@@ -196,14 +197,14 @@ git worktree add "../acme-app-worktrees/$LINEUP_SLUG" -b "$LINEUP_BRANCH"
 
 **Whose entry applies.** `terminal`, `handoff`, `agents` and `show` are read
 for the directory Lineup runs in: its `[workspaces."<path>"]` entry, then
-`[agent]`. `harness`, `harness_profile`, `worktree`, `worktree_dir`,
-`worktree_command` and `setup` are read for the repository the hand-off chose:
+`[agent]`. `harness`, `harness_command`, `harness_profile`, `worktree`,
+`worktree_dir`, `worktree_command` and `setup` are read for the repository the
+hand-off chose:
 that repository's own entry, then `[agent]`, key by key. When it chose the
 repository Lineup runs in, that entry is the one that applies to the
 folder Lineup runs in, as "This directory" in Settings shows it (a
 subfolder's own entry wins over the root's); for any other repository, it is
-the entry of that repository's root. `harness_command` is
-read from `[agent]` only. So, run from anywhere, a hand-off of an `ENG` issue
+the entry of that repository's root. So, run from anywhere, a hand-off of an `ENG` issue
 to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 "~/.claude-acme"`.
 
@@ -213,7 +214,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | --- | --- |
 | The build has no embedded terminal | On Linux or macOS, install a release binary newer than 0.13.1 or build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `handoff` command |
 | No coding agent is set | `agent.harness` (Agents in Settings) |
-| `harness = "custom"` with no `harness_command` | `agent.harness_command` |
+| `harness = "custom"` with no `harness_command` | `agent.harness_command`, or the repository's own `harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
 | `worktree = "git"` and Linear gave the issue no branch name | `agent.worktree` to `command` or `none` |
 | `worktree = "git"` and Linear's branch name is not one git can make (by `git check-ref-format --branch`) | `agent.worktree` to `command` or `none` |
@@ -222,7 +223,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | The folder is inside another git repository, not one of its own (the refusal names that repository) | `teams.<KEY>.repositories`, to the repository's top folder |
 | The repository is bare | `teams.<KEY>.repositories`, to a clone or one of its worktrees |
 | git will not work in the repository, as someone else owns it ("dubious ownership") | git's `safe.directory`, or the folder's owner |
-| The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `agent.harness_command` with a full path, or a name on `PATH` |
+| The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `harness_command` with a full path, or a name on `PATH` |
 | The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` Lineup was started with |
 | `terminal = "cmux"` and the cmux program is not found (on `PATH`, or at the path given) | `agent.cmux`, to cmux's full path |
 | `terminal = "cmux"` and the issue's identifier does not read as one (it names the workspace) | Nothing to set: hand it off with another terminal |
@@ -447,7 +448,9 @@ need the variables [below](#the-agent-variables).
 | Qwen Code | `qwen` | `qwen -i "prompt"` | `QWEN_HOME` | Only when its folder trust is turned on, which it is not by default |
 | Droid | `droid` | `droid "prompt"` | none known | Not known |
 
-None of these agents was run by hand. The command forms and profile variables
+Of these, Claude Code with a profile folder, and pi through a launcher as
+`custom` (see "pi through `claude-bridge`" below), have been run by hand. The
+others were not. The command forms and profile variables
 come from each tool's documentation and source. For Codex, OpenCode and Qwen
 Code the sources are thin. Codex's form is sure, but not that it submits the
 prompt, and its `CODEX_HOME` is used in its docs but not defined there.
@@ -487,10 +490,36 @@ harness_command = "/Users/you/bin/mytool-chat"
 ```
 
 With `harness = "custom"` and no `harness_command`, a hand-off is refused and
-names the setting. With another `harness`, `harness_command` is ignored. There
-is one custom command, for all directories. A profile folder is refused for
-`custom`, because Lineup does not know the variable: the wrapper script
-sets it itself.
+names the setting. With another `harness`, `harness_command` is ignored. A
+repository's own `[workspaces."<path>"]` entry can set its own
+`harness_command`, read like `harness`: a launcher per client, say. A profile
+folder is refused for `custom`, because Lineup does not know the variable:
+the wrapper script sets it itself.
+
+**pi through `claude-bridge`.** pi with the
+[pi-claude-bridge](https://www.npmjs.com/package/pi-claude-bridge) extension
+reaches Claude through Claude Code, which takes its account from
+`CLAUDE_CONFIG_DIR` (else `~/.claude`). `harness = "pi"` sets only pi's own
+`PI_CODING_AGENT_DIR`, so the bridge would use your default Claude account.
+Use a launcher that sets both, as `custom`:
+
+```sh
+#!/bin/sh
+# ~/.local/bin/pi-acme
+export PI_CODING_AGENT_DIR="$HOME/.pi-acme/agent"
+export CLAUDE_CONFIG_DIR="$HOME/.claude-acme"
+exec pi "$@"
+```
+
+```toml
+[workspaces."~/dev/acme-app"]
+harness = "custom"
+harness_command = "/Users/you/.local/bin/pi-acme"
+```
+
+This was run by hand: a hand-off through such a launcher answered through the
+bridge, and Claude Code filed its session under the launcher's
+`CLAUDE_CONFIG_DIR`.
 
 Not built in, because their documentation shows no way to open an interactive
 session with a first message:
@@ -523,7 +552,8 @@ gains none of them.
 
 The command that lists agents at work (`agents`) is always given
 `LINEUP_AGENT_COMMANDS`: the command of every built-in agent, and the
-first word of `harness_command` when one is set, separated by spaces.
+first word of each `harness_command` set (under `[agent]` and for each
+directory), separated by spaces.
 
 ### The profile folder
 
@@ -617,7 +647,7 @@ entry for the worktree's top folder does not apply in its subfolders.
 | `team` | Always open on this team, by name or key. |
 | `agents`, `show` | This directory's own commands, in place of `[agent]`'s. A blank value is ignored. |
 | `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
-| `harness`, `harness_profile` | This directory's own coding agent and profile folder, in place of `[agent]`'s ([above](#which-coding-agent-a-hand-off-starts)). For a built-in hand-off they are read for the repository it chose, wherever Lineup runs. There is no `harness_command` here: the custom command is one for all directories. |
+| `harness`, `harness_command`, `harness_profile` | This directory's own coding agent, custom command and profile folder, in place of `[agent]`'s ([above](#which-coding-agent-a-hand-off-starts)). For a built-in hand-off they are read for the repository it chose, wherever Lineup runs. |
 | `terminal` | Where a hand-off from this directory starts its agent, in place of `[agent]`'s. |
 | `worktree`, `worktree_dir`, `worktree_command`, `setup` | This repository's own, in place of `[agent]`'s, for a built-in hand-off that chose it ([above](#the-built-in-hand-off)). |
 

@@ -13,7 +13,7 @@ pub(super) fn command_watch(app: &App, origin: &Origin) -> Option<CommandWatch> 
         .then(|| app.agents_command.clone())
         .flatten()
         .map(|command| {
-            let commands = crate::core::entity::commands(app.harness_command());
+            let commands = crate::core::entity::commands(app.custom_commands());
             CommandWatch::start(command, origin.workspace.clone(), commands)
         })
 }

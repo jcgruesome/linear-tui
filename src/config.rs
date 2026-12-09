@@ -86,6 +86,7 @@ const WORKSPACE_KEYS: &[&str] = &[
     "agents",
     "show",
     "harness",
+    "harness_command",
     "harness_profile",
     "terminal",
     "worktree",
@@ -124,6 +125,10 @@ pub struct WorkspaceConfig {
     /// The coding agent a hand-off starts here, in place of `[agent]`'s.
     #[serde(default)]
     pub harness: Option<String>,
+    /// The words of a `custom` agent here, in place of `[agent]`'s.
+    /// Checked when the file is loaded.
+    #[serde(default)]
+    pub harness_command: Option<String>,
     /// The agent's profile folder here, in place of `[agent]`'s.
     #[serde(default)]
     pub harness_profile: Option<String>,
@@ -562,12 +567,24 @@ impl Config {
                 );
             }
         }
-        if let Some(command) = set(&self.agent.harness_command)
-            && plain_words(command).is_err()
-        {
-            anyhow::bail!(
-                "agent.harness_command in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -"
-            );
+        let commands = std::iter::once((
+            "agent.harness_command".to_string(),
+            &self.agent.harness_command,
+        ))
+        .chain(self.workspaces.iter().map(|(path, entry)| {
+            (
+                format!("workspaces.\"{path}\".harness_command"),
+                &entry.harness_command,
+            )
+        }));
+        for (key, value) in commands {
+            if let Some(command) = set(value)
+                && plain_words(command).is_err()
+            {
+                anyhow::bail!(
+                    "{key} in config.toml may only hold plain words separated by spaces; put an argument with a space or a quote in a wrapper script; the command may not start with -"
+                );
+            }
         }
         Ok(())
     }
@@ -734,7 +751,7 @@ impl Config {
             handoff: self.handoff_command(workspace, cwd).map(String::from),
             here_harness: self.harness(workspace, cwd).map(String::from),
             here_profile: self.harness_profile(workspace, cwd),
-            harness_command: self.harness_command().map(String::from),
+            here_command: self.harness_command(workspace, cwd).map(String::from),
             cmux: self.cmux_program(),
             here: resolve(workspace.to_path_buf()),
             teams: self
@@ -751,6 +768,7 @@ impl Config {
                 .collect(),
             general: repo_settings(
                 &self.agent.harness,
+                &self.agent.harness_command,
                 &self.agent.harness_profile,
                 &self.agent.worktree,
                 &self.agent.worktree_dir,
@@ -762,6 +780,7 @@ impl Config {
                 .map(|entry| {
                     repo_settings(
                         &entry.harness,
+                        &entry.harness_command,
                         &entry.harness_profile,
                         &entry.worktree,
                         &entry.worktree_dir,
@@ -776,6 +795,7 @@ impl Config {
                 .map(|(path, entry)| {
                     let settings = repo_settings(
                         &entry.harness,
+                        &entry.harness_command,
                         &entry.harness_profile,
                         &entry.worktree,
                         &entry.worktree_dir,
@@ -797,10 +817,12 @@ impl Config {
             .or_else(|| set(&self.agent.harness))
     }
 
-    /// The words of the custom agent, from `[agent]` only: a command is not
-    /// set per directory. A blank one counts as none.
-    pub fn harness_command(&self) -> Option<&str> {
-        set(&self.agent.harness_command)
+    /// The words of the custom agent for `workspace` (or `cwd`): the
+    /// directory's own, else `[agent]`'s. A blank one counts as none.
+    pub fn harness_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+        self.workspace(workspace, cwd)
+            .and_then(|entry| set(&entry.harness_command))
+            .or_else(|| set(&self.agent.harness_command))
     }
 
     /// The cmux program (`agent.cmux`, `[agent]` only), `cmux` unless set,
@@ -866,6 +888,7 @@ impl Config {
 /// the load's check ([`Config::parse`]), so one off the list is a bug.
 fn repo_settings(
     harness: &Option<String>,
+    harness_command: &Option<String>,
     harness_profile: &Option<String>,
     worktree: &Option<String>,
     worktree_dir: &Option<String>,
@@ -874,6 +897,7 @@ fn repo_settings(
 ) -> RepoSettings {
     RepoSettings {
         harness: set(harness).map(String::from),
+        harness_command: set(harness_command).map(String::from),
         harness_profile: set(harness_profile).map(|profile| {
             let path = expand_home(profile);
             ProfileFolder {
@@ -1599,7 +1623,7 @@ mod tests {
         .unwrap();
         let r = Path::new("/r");
         assert_eq!(config.harness(r, r), None);
-        assert_eq!(config.harness_command(), None);
+        assert_eq!(config.harness_command(r, r), None);
         assert_eq!(config.harness_profile(r, r), None);
     }
 
@@ -1615,6 +1639,29 @@ mod tests {
         let error = Config::parse("[workspaces.\"/r\"]\nharness = \"aider\"\n").unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains("harness") && text.contains("aider"), "{text}");
+    }
+
+    /// A directory's own custom command wins over `[agent]`'s, there only.
+    #[test]
+    fn a_directorys_own_custom_command_wins() {
+        let config = Config::parse(
+            "[agent]\nharness_command = \"pi-uprys\"\n\
+             [workspaces.\"/r\"]\nharness_command = \"pi-client --x\"\n",
+        )
+        .unwrap();
+        let (r, other) = (Path::new("/r"), Path::new("/elsewhere"));
+        assert_eq!(config.harness_command(r, r), Some("pi-client --x"));
+        assert_eq!(config.harness_command(other, other), Some("pi-uprys"));
+    }
+
+    /// A directory's custom command that is not plain words fails the load,
+    /// naming its key.
+    #[test]
+    fn a_directorys_custom_command_that_is_not_plain_words_fails_the_load() {
+        let error =
+            Config::parse("[workspaces.\"/r\"]\nharness_command = \"a $(b)\"\n").unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("workspaces.\"/r\".harness_command"), "{text}");
     }
 
     /// A custom command that is not plain words fails the load.
@@ -1968,8 +2015,8 @@ mod tests {
             assert_eq!(settings.here_harness.as_deref(), config.harness(dir, dir));
             assert_eq!(settings.here_profile, config.harness_profile(dir, dir));
             assert_eq!(
-                settings.harness_command.as_deref(),
-                config.harness_command()
+                settings.here_command.as_deref(),
+                config.harness_command(dir, dir)
             );
             assert_eq!(settings.terminal, Terminal::Command);
         }
@@ -1998,6 +2045,7 @@ mod tests {
                 agents: Some("list-agents".into()),
                 show: Some("show-agent".into()),
                 harness: Some("pi".into()),
+                harness_command: Some("pi-launcher".into()),
                 harness_profile: Some("~/profiles/pi".into()),
                 terminal: Some("command".into()),
                 worktree: Some("none".into()),

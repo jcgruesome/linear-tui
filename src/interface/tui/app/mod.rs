@@ -471,12 +471,14 @@ impl App {
         }
     }
 
-    /// The words of the custom agent, when set, for the directory
-    /// lineup runs in.
-    pub fn harness_command(&self) -> Option<&str> {
+    /// The words of every custom agent config.toml sets, under `[agent]`
+    /// and for each directory: the programs a listing of agents looks for
+    /// besides the built-in ones.
+    pub fn custom_commands(&self) -> Vec<&str> {
         self.handoff_settings
             .as_ref()
-            .and_then(|settings| settings.harness_command.as_deref())
+            .map(|settings| settings.custom_commands())
+            .unwrap_or_default()
     }
 
     /// Send what a use case asked for, or say why it declined. True when it ran.

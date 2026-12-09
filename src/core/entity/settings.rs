@@ -241,7 +241,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Custom agent command",
-        help: "Used only when the agent is custom. Words separated by spaces, with no quoting. The prompt is added as its last argument.",
+        help: "Used only when the agent is custom. Words separated by spaces, with no quoting. The prompt is added as its last argument. A directory can set its own.",
     },
     Definition {
         path: &["agent", "harness_profile"],
@@ -356,6 +356,14 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Directory,
         label: "Coding agent",
         help: "The coding agent a hand-off starts in this directory, used in place of the one under Agents.",
+    },
+    Definition {
+        path: &["workspaces", "*", "harness_command"],
+        kind: Kind::Words,
+        default: None,
+        section: Section::Directory,
+        label: "Custom agent command",
+        help: "Used only when the agent is custom, in place of the one under Agents: a launcher per repository, such as one per client. Words separated by spaces, with no quoting.",
     },
     Definition {
         path: &["workspaces", "*", "harness_profile"],
