@@ -143,7 +143,11 @@ fn linear_tuis_settings_stop_the_start_until_migrated() {
     }
     let paths = text(&home.run(&["paths"]).stdout);
     assert!(
-        paths.contains("linear-tui's folders are still at"),
+        paths.contains(if cfg!(target_os = "macos") {
+            "linear-tui's folder is still at"
+        } else {
+            "linear-tui's folders are still at"
+        }),
         "{paths}"
     );
 }

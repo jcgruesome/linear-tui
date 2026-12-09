@@ -167,7 +167,7 @@ is held.
 Where Lineup keeps its files: `config` (`config.toml`) and `state` (view
 snapshots, and the herdr plugin's outbox). After them, the record `lineup
 migrate` left, if any, and while linear-tui's folders still hold settings, a
-line naming them (Lineup does not read them). With `--json`:
+line naming them (one folder on macOS) (Lineup does not read them). With `--json`:
 `{ "config": "…", "state": "…", "migrated_from": "…" | null, "linear_tui":
 { "config": "…", "state": "…" } | null }`. Honors `LINEUP_STATE_DIR`. It runs
 before a migration, as `help` and `--version` do.
