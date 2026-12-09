@@ -335,17 +335,15 @@ impl Runtime {
                     .set_error(format!("config.toml could not be read: {e:#}"));
             }
         };
-        let watched = (
-            self.app.agents_command.clone(),
-            self.app.harness_command().map(String::from),
-        );
+        let commands = |app: &App| -> Vec<String> {
+            app.custom_commands()
+                .into_iter()
+                .map(String::from)
+                .collect()
+        };
+        let watched = (self.app.agents_command.clone(), commands(&self.app));
         self.app.apply_config(&config);
-        if (watched.0.as_deref(), watched.1.as_deref())
-            != (
-                self.app.agents_command.as_deref(),
-                self.app.harness_command(),
-            )
-        {
+        if watched != (self.app.agents_command.clone(), commands(&self.app)) {
             self.listed = command_watch(&self.app, &self.origin);
         }
         let place = self.app.cmux_place();

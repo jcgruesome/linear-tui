@@ -266,7 +266,7 @@ pub enum Refusal {
     NoHandoffCommand,
     /// The coding agent is `custom`, and no command says how to start it.
     #[error(
-        "The coding agent is set to custom: set agent.harness_command to the command that starts it"
+        "The coding agent is set to custom: set harness_command (under [agent], or for the repository) to the command that starts it"
     )]
     NoHarnessCommand,
     /// A profile folder is set, but no coding agent says whose it is.
@@ -322,7 +322,7 @@ pub enum Refusal {
     /// The agent's program is a relative path, which would be found from
     /// lineup's folder but run from the worktree.
     #[error(
-        "{0} is a relative path, but the agent starts in its worktree: give agent.harness_command a full path, or a program name on PATH"
+        "{0} is a relative path, but the agent starts in its worktree: give harness_command a full path, or a program name on PATH"
     )]
     RelativeProgram(String),
     /// The agent's program cannot be found.

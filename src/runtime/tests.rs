@@ -492,7 +492,7 @@ async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
     )
     .unwrap();
     runtime.apply_read_config(true);
-    assert_eq!(runtime.app.harness_command(), Some("mine -x"));
+    assert_eq!(runtime.app.custom_commands(), ["mine -x"]);
 
     let mut seen = Vec::new();
     for _ in 0..300 {

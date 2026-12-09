@@ -482,7 +482,7 @@ pub struct Turn {
 struct Chosen<'a> {
     /// `agent.harness`.
     harness: Option<&'a str>,
-    /// `agent.harness_command`.
+    /// `harness_command`, the repository's own or `[agent]`'s.
     command: Option<&'a str>,
     /// `agent.harness_profile`: the folder, and how the user reads it.
     profile: Option<&'a ProfileFolder>,
@@ -518,7 +518,8 @@ pub const WORKTREE_LINE: &str =
 ///
 /// An agent in the table starts with its program and its words, and is
 /// named as the table names it (Claude Code). `custom` starts with the words
-/// of `harness_command`, and is named by its first word; that command is
+/// of `harness_command`, the repository's own or else `[agent]`'s, as the
+/// agent itself is chosen, and is named by its first word; that command is
 /// ignored for any other agent. A profile folder goes in the variable that
 /// names it for the chosen agent. Some choices are refused, in this order: a
 /// `custom` agent with no command, or a blank one (the user is told which
@@ -614,7 +615,7 @@ pub fn hand_off(
             let issue = issue_to_hand_off(store, agents, issue_id)?;
             let agent = start_of(&Chosen {
                 harness: settings.here_harness.as_deref(),
-                command: settings.harness_command.as_deref(),
+                command: settings.here_command.as_deref(),
                 profile: settings.here_profile.as_ref(),
             })?;
             let (prompt, notes) = prompt_for(issue, notes);
@@ -731,7 +732,7 @@ fn own_launcher(
     let harness = resolved.harness.as_deref().ok_or(Refusal::NoHarness)?;
     let agent = start_of(&Chosen {
         harness: Some(harness),
-        command: settings.harness_command.as_deref(),
+        command: resolved.harness_command.as_deref(),
         profile: resolved.harness_profile.as_ref(),
     })?
     .expect("an agent is chosen when harness is set");
@@ -864,7 +865,7 @@ fn own_launcher(
         Some(program) => Starter::Cmux(Box::new(CmuxLaunch {
             cmux: Cmux {
                 program,
-                names: commands(settings.harness_command.as_deref())
+                names: commands(settings.custom_commands())
                     .split(' ')
                     .map(String::from)
                     .collect(),
@@ -1410,7 +1411,7 @@ mod tests {
             handoff: command.map(String::from),
             here_harness: chosen.harness.map(String::from),
             here_profile: chosen.profile.cloned(),
-            harness_command: chosen.command.map(String::from),
+            here_command: chosen.command.map(String::from),
             cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: Default::default(),
@@ -2228,7 +2229,7 @@ mod tests {
             handoff: None,
             here_harness: None,
             here_profile: None,
-            harness_command: None,
+            here_command: None,
             cmux: "cmux".into(),
             here: PathBuf::from("/r/here"),
             teams: [("ENG".to_string(), vec![PathBuf::from("/r/acme-app")])]
@@ -2446,13 +2447,13 @@ mod tests {
     fn a_relative_program_is_refused_in_the_embedded_terminal() {
         let mut settings = settings(WorktreeKind::Git);
         settings.general.harness = Some("custom".into());
-        settings.harness_command = Some("./bin/agent --chat".into());
+        settings.general.harness_command = Some("./bin/agent --chat".into());
         assert_eq!(
             embedded_with(&settings, None),
             Err(Refusal::RelativeProgram("./bin/agent".into()))
         );
         for fine in ["/opt/bin/agent", "agent"] {
-            settings.harness_command = Some(fine.into());
+            settings.general.harness_command = Some(fine.into());
             assert!(
                 matches!(embedded_with(&settings, None), Ok(Request::Inspect(_))),
                 "{fine}"
@@ -2804,6 +2805,36 @@ mod tests {
         let agent = embedded_launch(&settings, &found).agent.unwrap();
         assert_eq!(agent.command, words(&["codex"]));
         assert_eq!(agent.profile, Some(("CODEX_HOME", folder("/p/codex-acme"))));
+    }
+
+    /// A repository's own custom command wins over `[agent]`'s, so each
+    /// repository can start its own launcher; another repository keeps
+    /// `[agent]`'s.
+    #[test]
+    fn a_repositorys_own_custom_command_is_used() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.general.harness = Some("custom".into());
+        settings.general.harness_command = Some("pi-uprys".into());
+        settings.repositories = vec![(
+            PathBuf::from("/r/acme-app"),
+            RepoSettings {
+                harness_command: Some("pi-acme --fast".into()),
+                ..RepoSettings::default()
+            },
+        )];
+        let found = Checkout {
+            program: "pi-acme".into(),
+            ..checkout()
+        };
+        let agent = embedded_launch(&settings, &found).agent.unwrap();
+        assert_eq!(agent.command, words(&["pi-acme", "--fast"]));
+        settings.repositories.clear();
+        let found = Checkout {
+            program: "pi-uprys".into(),
+            ..checkout()
+        };
+        let agent = embedded_launch(&settings, &found).agent.unwrap();
+        assert_eq!(agent.command, words(&["pi-uprys"]));
     }
 
     /// When a worktree is made, the prompt ends by saying it is the issue's

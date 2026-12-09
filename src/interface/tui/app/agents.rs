@@ -24,7 +24,7 @@ impl App {
         let settings = self.handoff_settings.as_ref()?;
         (settings.terminal == Terminal::Cmux).then(|| Cmux {
             program: settings.cmux.clone(),
-            names: commands(settings.harness_command.as_deref())
+            names: commands(settings.custom_commands())
                 .split(' ')
                 .map(String::from)
                 .collect(),
@@ -257,7 +257,7 @@ mod tests {
             handoff: command.map(String::from),
             here_harness: None,
             here_profile: None,
-            harness_command: None,
+            here_command: None,
             cmux: "cmux".into(),
             here: "/r/here".into(),
             teams: Default::default(),
@@ -1206,7 +1206,10 @@ mod tests {
         assert_eq!(app.cmux_place(), None);
         app.handoff_settings = Some(crate::core::entity::HandoffSettings {
             terminal: crate::core::entity::Terminal::Cmux,
-            harness_command: Some("mytool --chat".into()),
+            general: crate::core::entity::RepoSettings {
+                harness_command: Some("mytool --chat".into()),
+                ..Default::default()
+            },
             ..command_settings(None)
         });
         let place = app.cmux_place().unwrap();

@@ -1563,7 +1563,7 @@ mod tests {
                 handoff: command.map(String::from),
                 here_harness: harness,
                 here_profile: profile,
-                harness_command,
+                here_command: harness_command,
                 cmux: "cmux".into(),
                 here: std::path::PathBuf::from("/r/here"),
                 teams: Default::default(),

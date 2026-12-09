@@ -55,7 +55,7 @@ pub struct Row {
 /// Every setting is listed in the order the settings screen shows them:
 /// General, Appearance, Agents. A setting the file sets shows that value,
 /// from the file; one it does not set shows its default, or no value when
-/// it has none. With a directory, that directory's six settings follow,
+/// it has none. With a directory, that directory's own settings follow,
 /// keyed by its path; without one they are left out. With teams, each
 /// team's repositories follow the directory's rows, keyed by the team's key,
 /// in the order the teams are given; without teams no team's row is listed.
@@ -775,13 +775,13 @@ mod tests {
         assert_eq!(team.origin, Origin::Default);
     }
 
-    /// With a directory, its eleven settings follow, keyed by its path.
+    /// With a directory, its twelve settings follow, keyed by its path.
     #[test]
     fn a_directorys_settings_follow_when_one_is_given() {
         let settings = file_with(&[(r#"workspaces."/r".team"#, Value::Text("ENG".into()))]);
         let rows = list(&settings, Some("/r"), &[]);
         let general = list(&settings, None, &[]).len();
-        assert_eq!(rows.len(), general + 11);
+        assert_eq!(rows.len(), general + 12);
         let keys: Vec<_> = rows[general..].iter().map(|r| r.key.to_string()).collect();
         assert_eq!(
             keys,
@@ -791,6 +791,7 @@ mod tests {
                 r#"workspaces."/r".agents"#,
                 r#"workspaces."/r".show"#,
                 r#"workspaces."/r".harness"#,
+                r#"workspaces."/r".harness_command"#,
                 r#"workspaces."/r".harness_profile"#,
                 r#"workspaces."/r".terminal"#,
                 r#"workspaces."/r".worktree"#,
