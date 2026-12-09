@@ -372,3 +372,10 @@ still `0.x`.
 A crates.io publish cannot be undone, only yanked. The end-to-end tests run on
 the release PR against the real Linear test workspaces; merge it only once
 they pass.
+
+The release PR gets its checks only when release-plz opens it with the
+`RELEASE_PLZ_TOKEN` secret (a fine-grained token: contents and pull requests
+write, this repository only); GitHub runs no workflow for a PR opened with the
+built-in token. Without it, close and reopen the release PR to start them. The
+end-to-end job also needs its `LINEAR_E2E_*` secrets, or it passes without
+running: check it ran before merging.

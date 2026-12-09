@@ -31,6 +31,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The release PR's branch is pushed with this token, so it must be
+          # the same one that opens the PR (below).
+          token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: stable
@@ -39,7 +42,13 @@ jobs:
         id: release-plz
         uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GitHub runs no workflow for a PR opened with the built-in token, so
+          # the release PR would get no CI and no end-to-end tests. A
+          # fine-grained token (contents and pull requests: write, this
+          # repository only) in RELEASE_PLZ_TOKEN makes its checks run; until
+          # it is set, the built-in token is used and the checks must be
+          # started by hand (close and reopen the release PR).
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   build:
