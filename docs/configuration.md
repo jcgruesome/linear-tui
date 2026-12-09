@@ -442,20 +442,21 @@ need the variables [below](#the-agent-variables).
 | Codex | `codex` | `codex "prompt"` | `CODEX_HOME` | Yes, a trust screen, from its source |
 | Gemini CLI | `gemini` | `gemini -i "prompt"` | `GEMINI_CLI_HOME` | Yes, a dialog |
 | pi | `pi` | `pi "prompt"` | `PI_CODING_AGENT_DIR` | Asks before it trusts a folder's own configuration and extensions (the prompt's wording is not known) |
-| OpenCode | `opencode` | `opencode --prompt "prompt"` | `OPENCODE_CONFIG_DIR` | No folder prompt found |
+| OpenCode | `opencode` | `opencode --prompt "prompt"` | none (see below) | No folder prompt found |
 | GitHub Copilot CLI | `copilot` | `copilot -i "prompt"` | `COPILOT_HOME` | Yes, for the directory and below |
 | Goose | `goose` | `goose run -s -t "prompt"` | `GOOSE_PATH_ROOT` | Not known |
 | Qwen Code | `qwen` | `qwen -i "prompt"` | `QWEN_HOME` | Only when its folder trust is turned on, which it is not by default |
 | Droid | `droid` | `droid "prompt"` | none known | Not known |
 
-Of these, Claude Code with a profile folder, and pi through a launcher as
-`custom` (see "pi through `claude-bridge`" below), have been run by hand. The
-others were not. The command forms and profile variables
-come from each tool's documentation and source. For Codex, OpenCode and Qwen
-Code the sources are thin. Codex's form is sure, but not that it submits the
-prompt, and its `CODEX_HOME` is used in its docs but not defined there.
-OpenCode's `OPENCODE_CONFIG_DIR` is in its older docs only, and so is its
-`--prompt` form (its newer docs omit it). Qwen Code's `QWEN_HOME` is in its
+Run by hand: Claude Code with a profile folder; pi through a launcher as
+`custom` (see "pi through `claude-bridge`" below); OpenCode, whose `--prompt`
+form submits the first message (OpenCode 2.4); and Codex's `CODEX_HOME`,
+which it reads (Codex 0.174), though not yet a Codex prompt. The others were
+not; their command forms and profile variables come from each tool's
+documentation and source. OpenCode has no profile variable here:
+`OPENCODE_CONFIG_DIR` moves its configuration, not its sign-ins, so a
+profile folder would start it under your default account; for an account per
+repository, use a launcher as `custom`. Qwen Code's `QWEN_HOME` is in its
 source only. Test one hand-off before you rely on any of them, above all a
 profile folder, since a wrong variable starts the agent under your default
 account.
@@ -592,7 +593,7 @@ hand-off under the wrong account shows at once.
   not a folder"). A misspelt path would otherwise start the agent in a new,
   empty profile, signed in to nothing. Lineup does not create the folder or
   sign in to it.
-- Droid and `custom` have no variable Lineup knows. A hand-off is refused
+- OpenCode, Droid and `custom` have no variable Lineup knows. A hand-off is refused
   with "<agent> has no profile folder that Lineup knows of: unset
   harness_profile, or start it from a wrapper script".
 - Once set, it wins over the same variable exported in your shell. Unset, an

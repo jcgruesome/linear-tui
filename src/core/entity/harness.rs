@@ -54,7 +54,10 @@ pub const HARNESSES: &[Harness] = &[
         name: "OpenCode",
         command: "opencode",
         words: &["--prompt"],
-        profile_var: Some("OPENCODE_CONFIG_DIR"),
+        // OPENCODE_CONFIG_DIR moves its configuration but not its sign-ins:
+        // run by hand, an empty one still listed every stored key. No
+        // variable separates its accounts, so a profile folder is refused.
+        profile_var: None,
     },
     Harness {
         id: "copilot",
@@ -167,12 +170,7 @@ mod tests {
             ("codex", "codex", &[], Some("CODEX_HOME")),
             ("gemini", "gemini", &["-i"], Some("GEMINI_CLI_HOME")),
             ("pi", "pi", &[], Some("PI_CODING_AGENT_DIR")),
-            (
-                "opencode",
-                "opencode",
-                &["--prompt"],
-                Some("OPENCODE_CONFIG_DIR"),
-            ),
+            ("opencode", "opencode", &["--prompt"], None),
             ("copilot", "copilot", &["-i"], Some("COPILOT_HOME")),
             (
                 "goose",

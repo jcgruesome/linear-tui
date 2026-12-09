@@ -39,11 +39,20 @@ pub fn run(args: &[String], host: &impl Host) -> Result<()> {
             println!("\n{}", record.trim_end());
         }
         if let Some((config, state)) = &old {
-            println!(
-                "\n{OLD}'s folders are still at {} and {}; Lineup does not read them.",
-                config.display(),
-                state.display()
-            );
+            // On macOS the config and state folders are one.
+            let folders = if config == state {
+                format!(
+                    "folder is still at {}; Lineup does not read it",
+                    config.display()
+                )
+            } else {
+                format!(
+                    "folders are still at {} and {}; Lineup does not read them",
+                    config.display(),
+                    state.display()
+                )
+            };
+            println!("\n{OLD}'s {folders}.");
         }
     }
     Ok(())
