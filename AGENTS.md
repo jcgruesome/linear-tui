@@ -375,6 +375,14 @@ A release candidate for testers comes first: run the **Pre-release** workflow
 (not "Latest", notes from `docs/testing-rc.md`) and never touches crates.io or
 the release PR.
 
+**The first release, 0.14.0, only:** release-plz takes a release's changes
+from what crates.io holds, and `lineup-tui` has nothing there, so release PR's
+0.14.0 entry lists linear-tui's whole history too, with upstream PR numbers
+linked to this repository. Just before merging that PR (release-plz rewrites
+it on every push), replace the entry by hand: a "Renamed to Lineup" paragraph
+(`lineup migrate`, the variables, reinstalling the plugins) and Lineup's own
+changes since the fork. Later releases have a baseline and need none of this.
+
 A crates.io publish cannot be undone, only yanked. The end-to-end tests run on
 the release PR against the real Linear test workspaces; merge it only once
 they pass.
