@@ -8,6 +8,7 @@
 | [Keybindings](keybindings.md) | Shortcuts, the command palette, the mouse, and where they differ from Linear |
 | [Configuration](configuration.md) | `config.toml`, per-directory settings, themes, and file locations |
 | [Upgrading from linear-tui](upgrading.md) | `lineup migrate`, the renamed variables, and reinstalling the plugins |
+| [Testing a release candidate](testing-rc.md) | Installing a pre-release, what to try, and reporting problems |
 | [Troubleshooting](troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents, `lineup tui`, and herdr |
 
 ## With coding agents

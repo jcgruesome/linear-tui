@@ -1,0 +1,125 @@
+# A release candidate for testers: the release builds, attached to a GitHub
+# pre-release that is not "Latest". Started by hand. It never publishes to
+# crates.io and never touches release-plz's release PR; the release proper
+# still happens by merging that PR (release-plz.yml).
+name: Pre-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to create, such as v0.14.0-rc.1"
+        required: true
+      ref:
+        description: "Branch or commit to build"
+        default: main
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prerelease
+  cancel-in-progress: false
+
+jobs:
+  create:
+    name: Create the pre-release
+    if: github.repository == 'jcgruesome/lineup'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || {
+            echo "::error::A pre-release tag looks like v0.14.0-rc.1, not $TAG"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Create it, marked as a pre-release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ steps.sha.outputs.sha }}
+          name: ${{ inputs.tag }} (release candidate)
+          body_path: docs/testing-rc.md
+          prerelease: true
+          make_latest: false
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: create
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+
+    # The same steps as release-plz.yml's build job, so a candidate is built
+    # exactly as the release will be.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.create.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (Unix, with the embedded terminal)
+        if: runner.os != 'Windows'
+        run: cargo build --release --locked --features agent-terminal --target ${{ matrix.target }}
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar czf ../../../lineup-${{ matrix.target }}.tar.gz lineup
+          cd ../../..
+          shasum -a 256 lineup-${{ matrix.target }}.tar.gz > lineup-${{ matrix.target }}.tar.gz.sha256
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/${{ matrix.target }}/release/lineup.exe" -DestinationPath "lineup-${{ matrix.target }}.zip"
+          (Get-FileHash "lineup-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower() + "  lineup-${{ matrix.target }}.zip" | Out-File "lineup-${{ matrix.target }}.zip.sha256" -Encoding utf8
+
+      - name: Attach to the pre-release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ inputs.tag }}
+          prerelease: true
+          make_latest: false
+          files: |
+            lineup-*.tar.gz
+            lineup-*.tar.gz.sha256
+            lineup-*.zip
+            lineup-*.zip.sha256
