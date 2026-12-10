@@ -31,6 +31,7 @@ embedded terminal:
 ```sh
 cargo install lineup-tui                            # no embedded terminal
 cargo install lineup-tui --features agent-terminal  # with the embedded terminal
+# until 0.14.0 is on crates.io: --locked --git https://github.com/jcgruesome/lineup in place of lineup-tui
 ```
 
 From a checkout, `cargo install --path . --features agent-terminal` does the
@@ -51,9 +52,9 @@ same. The build with the feature needs more than the default one:
 GitHub release: `lineup-<target>.tar.gz` for
 `x86_64-unknown-linux-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`,
 and `lineup-x86_64-pc-windows-msvc.zip`, each with a `.sha256` file.
-From the first release after 0.13.1, the three Linux and macOS archives are
-built with the feature and have the embedded terminal. The Windows archive
-never has it, and neither do the archives of 0.13.1 and earlier. What a build
+The three Linux and macOS archives are built with the feature and have the
+embedded terminal. The Windows archive never has it. (Releases of linear-tui,
+0.13.1 and earlier, did not have it either.) What a build
 without it can and cannot do is in
 [A build without the embedded terminal](#a-build-without-the-embedded-terminal).
 
@@ -480,13 +481,13 @@ and comes first on its issue.
 ## A build without the embedded terminal
 
 A build without the feature (a plain `cargo install`, the Windows release
-binary, the release binaries of 0.13.1 and earlier, and any build on Windows)
+binary, linear-tui's release binaries, and any build on Windows)
 has no pane and no hosted agents. In it:
 
 - a hand-off with `terminal = "embedded"`, which is the default when no
   `handoff` command is set, is refused with "this build has no embedded
-  terminal, which needs Linux or macOS: install a Linux or macOS release
-  binary newer than 0.13.1, or build with `--features agent-terminal`", and
+  terminal, which needs Linux or macOS: install a Lineup release
+  binary for Linux or macOS, or build with `--features agent-terminal`", and
   is never switched to another terminal;
 - `lineup agent list`, `start` and `stop` fail with the same message, and
   agents hosted by a build that has the feature are neither listed, marked on

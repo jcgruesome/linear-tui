@@ -628,10 +628,9 @@ hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
 each fails with: ``this build has no embedded terminal, which needs Linux or
-macOS: install a Linux or macOS release binary newer than 0.13.1, or build
-with `--features agent-terminal` ``. The Linux and macOS archives of a release
-after 0.13.1 are built with it; the Windows one, and a plain `cargo install`,
-are not ([agents.md](agents.md#install-with-the-embedded-terminal)).
+macOS: install a Lineup release binary for Linux or macOS, or build with
+`--features agent-terminal` ``. The Linux and macOS archives of a release are
+built with it; the Windows one, and a plain `cargo install`, are not ([agents.md](agents.md#install-with-the-embedded-terminal)).
 
 ## `lineup project list (--team <key> | --view <name>) [--json]`
 

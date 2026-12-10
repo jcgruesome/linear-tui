@@ -6,7 +6,6 @@
 
 **An unofficial terminal client for [Linear](https://linear.app), with Linear's shortcuts, and context for your coding agent.**
 
-[![Crates.io](https://img.shields.io/crates/v/lineup-tui.svg)](https://crates.io/crates/lineup-tui)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml/badge.svg)](https://github.com/jcgruesome/lineup/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
@@ -31,7 +30,8 @@
   notes you jot while reading go to it as one prompt.
 - **It hands issues to coding agents.** `g` `h` starts an agent on an issue
   in a git worktree of its own, rows show how each agent is doing, and `g` `w`
-  shows its terminal in a pane beside the board.
+  shows its terminal in a pane beside the board. Each repository can have its
+  own agent and its own account.
 - **It is a single binary.** No application to register, no client secret, no
   OpenSSL: `lineup auth login` and you are in.
 
@@ -81,6 +81,10 @@ harness = "claude"                      # or codex, gemini, pi, opencode, copilo
 
 [teams.ENG]
 repositories = ["~/dev/acme-app"]       # where ENG issues are worked
+
+[workspaces."~/dev/client-site"]        # this repository's own agent and account
+harness = "custom"
+harness_command = "/Users/you/bin/pi-client"   # a launcher that sets the client's profile
 ```
 
 `g` `h` on an issue picks the team's repository, makes a git worktree on the
@@ -119,40 +123,40 @@ light, and ocean themes.
 
 ## Install
 
+Lineup has no public release yet: it is not on crates.io, and its first
+release, 0.14.0, is being tested. Testers install a release candidate from the
+[Releases](https://github.com/jcgruesome/lineup/releases) page, as
+[docs/testing-rc.md](docs/testing-rc.md) shows. Its binaries for Linux and
+macOS (Intel and Apple Silicon) include the embedded terminal; the Windows one
+does not.
+
+From source, with Rust 1.88 or newer and nothing else:
+
 ```sh
-cargo install lineup-tui
+cargo install --locked --git https://github.com/jcgruesome/lineup
 ```
-
-**Coming from linear-tui?** Run `lineup migrate` once to copy your settings,
-sign-ins and remembered views; [docs/upgrading.md](docs/upgrading.md) has the
-rest.
-
-This needs Rust 1.88 or newer and nothing else. Pre-built binaries for Linux,
-macOS (Intel and Apple Silicon), and Windows are on the
-[Releases](https://github.com/jcgruesome/lineup/releases) page. To build from a
-checkout, `cargo install --path .` needs only a Rust toolchain.
 
 **With the embedded terminal.** The pane that shows an agent's terminal, and
 the host processes that keep agents running, are behind the `agent-terminal`
-feature, which works on Linux and macOS only. A plain `cargo install` does
-not turn it on; this does:
+feature, which works on Linux and macOS only:
 
 ```sh
-cargo install lineup-tui --features agent-terminal
+cargo install --locked --git https://github.com/jcgruesome/lineup --features agent-terminal
 ```
 
 It needs Rust 1.96 or newer, and the network on the first build: while
 compiling, a macOS build downloads a prebuilt copy of the terminal emulator
 library it links (ghostty-vt), and a Linux build downloads that library's
 source and builds it with [Zig](https://ziglang.org/) 0.17, which must be on
-`PATH`. On Windows the feature has no effect.
-
-The release binaries for Linux and macOS (`lineup-<target>.tar.gz`) are
-built with the feature from the first release after 0.13.1; those of 0.13.1
-and earlier, and the Windows one (`lineup-x86_64-pc-windows-msvc.zip`),
-are not. Without it, everything else works, including hand-offs to cmux or
-your own command; see
+`PATH`. On Windows the feature has no effect. Without it, everything else
+works, including hand-offs to cmux or your own command; see
 [agents.md](docs/agents.md#install-with-the-embedded-terminal).
+
+Once 0.14.0 is out, `cargo install lineup-tui` installs the `lineup` command
+from crates.io.
+
+**Used linear-tui before?** `lineup migrate` copies its settings, sign-ins and
+remembered views once; see [docs/upgrading.md](docs/upgrading.md).
 
 ## Get started
 
@@ -184,6 +188,7 @@ A few keys to begin with:
 | [Working with coding agents](docs/agents.md) | `context`, notes, hand-offs, the agent's pane, hosted agents, the agent plugin, herdr |
 | [Headless commands](docs/cli.md) | The CLI contract for agents and scripts, `lineup tui …`, `--headless` |
 | [Troubleshooting](docs/troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents |
+| [Upgrading from linear-tui](docs/upgrading.md) | `lineup migrate`, the renamed variables and plugins |
 | [Development](docs/development.md) | Building, testing, recording the demos |
 
 The full index is [docs/README.md](docs/README.md).
@@ -191,8 +196,29 @@ The full index is [docs/README.md](docs/README.md).
 ## Credits
 
 Lineup began as a fork of [k1-c/linear-tui](https://github.com/k1-c/linear-tui)
-by k1-c, under the MIT licence. The upstream author is not responsible for
+by k1-c, under the MIT licence: the Linear-like TUI, the command palette,
+reopening where you left off, the agent context commands, and the herdr
+plugin all come from there. The upstream author is not responsible for
 Lineup.
+
+Since the fork, Lineup has added:
+
+- **Hand-offs to coding agents** (`g` `h`): a git worktree on the issue's
+  branch, in the team's repository, with your `setup` command, and the issue
+  picked up in Linear.
+- **A choice of agent**: Claude Code, Codex, Gemini CLI, pi, OpenCode, GitHub
+  Copilot CLI, Goose, Qwen Code, Droid, or your own command, with its own
+  agent, command, and profile folder per repository.
+- **An embedded terminal** for agents (libghostty-vt): agents run in host
+  processes that outlive Lineup, shown in a pane beside the board, with
+  scrollback, the wheel, and notes pasted in.
+- **cmux**: a cmux workspace per agent, listed on issues and docked beside
+  Lineup.
+- **Agents outside herdr**, on issue rows and one key away.
+- **A settings screen** (`g` `s`) and `lineup config` commands.
+- Sub-teams under their parent, clickable links in issues, and terminal
+  notifications when a hand-off starts and ends.
+- The rename to Lineup, with `lineup migrate` for linear-tui's settings.
 
 Lineup is an independent project. It is not affiliated with or endorsed by
 Linear.

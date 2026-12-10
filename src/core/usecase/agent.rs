@@ -3964,8 +3964,8 @@ mod tests {
         assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
         assert_eq!(
             refusal.to_string(),
-            "this build has no embedded terminal, which needs Linux or macOS: install a Linux or \
-             macOS release binary newer than 0.13.1, or build with `--features agent-terminal`"
+            "this build has no embedded terminal, which needs Linux or macOS: install a Lineup release \
+             binary for Linux or macOS, or build with `--features agent-terminal`"
         );
     }
 

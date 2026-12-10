@@ -19,6 +19,10 @@ what still runs.
 cargo install lineup-tui
 ```
 
+(Until 0.14.0 is on crates.io: `cargo install --locked --git
+https://github.com/jcgruesome/lineup`, or a release candidate,
+[testing-rc.md](testing-rc.md).)
+
 or a release binary ([README](../README.md#install)).
 
 ## 3. Copy your settings
