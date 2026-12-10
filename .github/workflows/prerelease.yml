@@ -11,7 +11,7 @@ on:
         description: "Tag to create, such as v0.14.0-rc.1"
         required: true
       ref:
-        description: "Branch or commit to build"
+        description: "Branch, tag, or commit (short or full) to build"
         default: main
         required: true
 
@@ -36,11 +36,21 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || {
             echo "::error::A pre-release tag looks like v0.14.0-rc.1, not $TAG"; exit 1; }
+      # The whole history, so a short commit ID or any branch resolves here;
+      # actions/checkout itself takes only a branch, a tag or a full SHA.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          fetch-depth: 0
       - id: sha
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          sha=$(git rev-parse --verify --quiet "origin/$REF^{commit}" \
+            || git rev-parse --verify --quiet "$REF^{commit}") || {
+            echo "::error::$REF is not a branch, tag or commit of this repository"; exit 1; }
+          git checkout --quiet "$sha"
+          echo "Building $REF: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Create it, marked as a pre-release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
