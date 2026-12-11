@@ -872,7 +872,7 @@ async fn a_headless_instance_holds_the_pane() {
 /// terminal. The pane is set through the app, so no host is needed.
 mod control;
 
-/// `g w` in a build without the embedded terminal says what the host
+/// `g w` in a copy of Lineup without the embedded terminal says what the host
 /// commands say there.
 #[test]
 fn the_refusal_is_worded_as_the_host_commands_word_it() {

@@ -448,7 +448,7 @@ mod tests {
         assert!(error.to_string().contains("is not absolute"), "{error:#}");
     }
 
-    /// A host this build can show is one of the same protocol and emulator.
+    /// A host this copy of Lineup can show is one of the same protocol and emulator.
     #[test]
     fn a_host_of_another_version_is_not_showable() {
         let hello = HostHello {

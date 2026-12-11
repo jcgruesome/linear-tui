@@ -744,7 +744,7 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
 const HANDOFF_USAGE: &str = concat!(command!(), " issue handoff <ID> [--note <text>]");
 
 /// What `issue handoff` starts its agent with: the settings for the
-/// directory it runs in, whether this build has lineup's own terminal,
+/// directory it runs in, whether this copy of Lineup has lineup's own terminal,
 /// and the workspace it acts in.
 struct HandoffWay {
     settings: HandoffSettings,
@@ -1577,7 +1577,7 @@ mod tests {
     }
 
     /// How a hand-off in lineup's own terminal starts: Claude Code in
-    /// `/r/here`, with no worktree, when this build has that terminal
+    /// `/r/here`, with no worktree, when this copy of Lineup has that terminal
     /// (`panes`).
     fn embedded_way(panes: bool) -> HandoffWay {
         let mut way = way(None, Default::default());

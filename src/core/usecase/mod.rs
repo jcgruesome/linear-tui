@@ -244,9 +244,9 @@ pub enum Refusal {
         "{0}'s agent runs on, but was started by another version of Lineup: stop it and start it again to show it here"
     )]
     NotShowable(String),
-    /// This build has no embedded terminal to show a hosted agent in.
+    /// This copy of Lineup has no embedded terminal to show a hosted agent in.
     #[error(
-        "this build has no embedded terminal, which needs Linux or macOS: install a Lineup release binary for Linux or macOS, or build with `--features agent-terminal`"
+        "this copy of Lineup has no embedded terminal, which needs Linux or macOS: install a Lineup release binary for Linux or macOS, or build with `--features agent-terminal`"
     )]
     NoEmbeddedTerminal,
     /// Only a person at the keyboard shows an agent's terminal or reaches

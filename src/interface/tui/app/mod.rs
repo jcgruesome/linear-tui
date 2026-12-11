@@ -225,7 +225,7 @@ pub struct App {
     hosted: Vec<crate::core::entity::Hosted>,
     /// The hosts of the organisation on screen, exited ones too.
     hosted_here: Vec<crate::core::entity::Hosted>,
-    /// Whether this build can show an agent's terminal in a pane.
+    /// Whether this copy of Lineup can show an agent's terminal in a pane.
     pub panes: bool,
     /// The agent's terminal on screen beside the board, if one is open.
     pub pane: Option<PaneView>,

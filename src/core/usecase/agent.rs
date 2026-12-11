@@ -126,7 +126,7 @@ pub fn agent_for<'a>(agents: &'a [AgentLink], identifier: &str) -> Option<&'a Ag
 /// Otherwise, when a hosted agent of `hosted` works on the issue, running or
 /// exited (an exited host lingers in the list, its last screen kept), `g w`
 /// opens its pane inside lineup; when the pane shows another issue, this
-/// swaps it. A build without the embedded terminal (`panes` false) says how
+/// swaps it. A copy of Lineup without the embedded terminal (`panes` false) says how
 /// to get one. An agent started by another version of lineup is not
 /// shown: it runs on, and the user is told to stop it and start it again.
 ///
@@ -655,7 +655,7 @@ pub fn hand_off(
 /// Where a hand-off that runs lineup's own launcher starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// lineup's own terminal; `panes` is whether this build has it.
+    /// lineup's own terminal; `panes` is whether this copy of Lineup has it.
     Embedded { panes: bool },
     /// A cmux workspace.
     Cmux,
@@ -3956,7 +3956,7 @@ mod tests {
         );
     }
 
-    /// A build without the embedded terminal says how to get one with it.
+    /// A copy of Lineup without the embedded terminal says how to get one with it.
     #[test]
     fn a_build_without_the_embedded_terminal_says_so() {
         let h = hosted("ENG-42", AgentStatus::Working);
@@ -3964,7 +3964,7 @@ mod tests {
         assert_eq!(refusal, Refusal::NoEmbeddedTerminal);
         assert_eq!(
             refusal.to_string(),
-            "this build has no embedded terminal, which needs Linux or macOS: install a Lineup release \
+            "this copy of Lineup has no embedded terminal, which needs Linux or macOS: install a Lineup release \
              binary for Linux or macOS, or build with `--features agent-terminal`"
         );
     }

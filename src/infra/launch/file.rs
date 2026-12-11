@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::entity::{LaunchFailure, WorktreePlan, is_identifier};
 
-/// The version of the launch file this build writes and reads.
+/// The version of the launch file this copy of Lineup writes and reads.
 pub const VERSION: u32 = 1;
 
 /// One embedded hand-off, as the launcher reads it.
@@ -224,7 +224,7 @@ pub fn record_failure(dir: &Path, identifier: &str, failure: &LaunchFailure) -> 
 /// What the launcher of `identifier` recorded, if it recorded a failure. A
 /// record that cannot be read or does not parse still says the launch
 /// failed, with why it could not be read.
-// Read and cleared by the hosts' list and start, which only a build with
+// Read and cleared by the hosts' list and start, which only a copy of Lineup with
 // the embedded terminal has.
 #[cfg(any(test, all(unix, feature = "agent-terminal")))]
 pub fn recorded_failure(dir: &Path, identifier: &str) -> Option<LaunchFailure> {
@@ -249,7 +249,7 @@ pub fn recorded_failure(dir: &Path, identifier: &str) -> Option<LaunchFailure> {
 
 /// Forget a recorded failure of `identifier`, as a new host for the issue
 /// starts. None recorded is fine.
-// Read and cleared by the hosts' list and start, which only a build with
+// Read and cleared by the hosts' list and start, which only a copy of Lineup with
 // the embedded terminal has.
 #[cfg(any(test, all(unix, feature = "agent-terminal")))]
 pub fn clear_failure(dir: &Path, identifier: &str) -> Result<()> {

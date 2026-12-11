@@ -207,7 +207,7 @@ fn herdr_agents() -> Vec<AgentLink> {
 }
 
 /// The hosted agents of `organization`, as any agent is seen: an exited one
-/// as done, which no hand-off counts as working. A build without the feature
+/// as done, which no hand-off counts as working. A copy of Lineup without the feature
 /// hosts none.
 ///
 /// Covers: agent::hosted_rows

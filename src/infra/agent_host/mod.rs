@@ -10,9 +10,9 @@ use anyhow::{Result, anyhow};
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 use crate::core::entity::{HostStart, Hosted};
 
-/// What every agent command, and an embedded hand-off, says in a build
+/// What every agent command, and an embedded hand-off, says in a copy of Lineup
 /// without the feature.
-pub const NO_TERMINAL: &str = "this build has no embedded terminal, which needs Linux or macOS: \
+pub const NO_TERMINAL: &str = "this copy of Lineup has no embedded terminal, which needs Linux or macOS: \
      install a Lineup release binary for Linux or macOS, or build with \
      `--features agent-terminal`";
 
@@ -46,7 +46,7 @@ pub mod pane;
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub use spawn::{list, serve_from_args, start, stop};
 
-/// Whether this build can show an agent's terminal in a pane.
+/// Whether this copy of Lineup can show an agent's terminal in a pane.
 pub const PANES: bool = cfg!(all(unix, feature = "agent-terminal"));
 
 #[cfg(all(unix, feature = "agent-terminal"))]
@@ -55,25 +55,25 @@ mod watch;
 #[cfg(all(unix, feature = "agent-terminal"))]
 pub use watch::HostWatch;
 
-/// The agents hosted by lineup. This build has none to list.
+/// The agents hosted by lineup. This copy of Lineup has none to list.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub async fn list() -> Result<Vec<Hosted>> {
     Err(anyhow!(NO_TERMINAL))
 }
 
-/// Start a host for `start`. This build cannot.
+/// Start a host for `start`. This copy of Lineup cannot.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub async fn start(_start: &HostStart) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))
 }
 
-/// Stop the host of an issue. This build has none.
+/// Stop the host of an issue. This copy of Lineup has none.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub async fn stop(_identifier: &str) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))
 }
 
-/// `lineup agent host …`. This build cannot be a host.
+/// `lineup agent host …`. This copy of Lineup cannot be a host.
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 pub fn serve_from_args(_args: &[String]) -> Result<()> {
     Err(anyhow!(NO_TERMINAL))
@@ -98,18 +98,18 @@ pub const SCROLLBACK: usize = 10_000_000;
 mod tests {
     use super::*;
 
-    /// A build without the feature says how to get one with it.
+    /// A copy of Lineup without the feature says how to get one with it.
     #[test]
     fn a_build_without_the_feature_says_how_to_get_one() {
         assert_eq!(
             NO_TERMINAL,
-            "this build has no embedded terminal, which needs Linux or macOS: \
+            "this copy of Lineup has no embedded terminal, which needs Linux or macOS: \
              install a Lineup release binary for Linux or macOS, or build with \
              `--features agent-terminal`"
         );
     }
 
-    /// Without the feature, starting says how to get a build that has it.
+    /// Without the feature, starting says how to get a copy of Lineup that has it.
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     #[tokio::test]
     async fn without_the_feature_a_start_says_so() {

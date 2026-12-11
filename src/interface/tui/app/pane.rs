@@ -21,7 +21,7 @@ use crate::interface::tui::pane_key::pane_key;
     all(not(test), not(all(unix, feature = "agent-terminal"))),
     allow(
         dead_code,
-        reason = "only a build with the embedded terminal opens a pane"
+        reason = "only a copy of Lineup with the embedded terminal opens a pane"
     )
 )]
 pub const EXIT_GUARD: Duration = Duration::from_millis(750);
@@ -53,12 +53,12 @@ pub enum Side {
 }
 
 /// Where a pane is in its life. `Opening`: the attach has not answered yet.
-// As for `EXIT_GUARD`: only the runtime of that build ends a pane.
+// As for `EXIT_GUARD`: only the runtime of that copy ends a pane.
 #[cfg_attr(
     all(not(test), not(all(unix, feature = "agent-terminal"))),
     allow(
         dead_code,
-        reason = "only a build with the embedded terminal opens a pane"
+        reason = "only a copy of Lineup with the embedded terminal opens a pane"
     )
 )]
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +115,7 @@ impl PaneView {
         all(not(test), not(all(unix, feature = "agent-terminal"))),
         allow(
             dead_code,
-            reason = "only a build with the embedded terminal opens a pane"
+            reason = "only a copy of Lineup with the embedded terminal opens a pane"
         )
     )]
     fn take_keys(&mut self) -> bool {
@@ -130,7 +130,7 @@ impl PaneView {
     all(not(test), not(all(unix, feature = "agent-terminal"))),
     expect(
         dead_code,
-        reason = "only a build with the embedded terminal opens a pane"
+        reason = "only a copy of Lineup with the embedded terminal opens a pane"
     )
 )]
 impl App {
@@ -156,7 +156,7 @@ impl App {
         not(all(unix, feature = "agent-terminal")),
         expect(
             dead_code,
-            reason = "only a build with the embedded terminal closes a pane"
+            reason = "only a copy of Lineup with the embedded terminal closes a pane"
         )
     )]
     pub fn pane_closed(&mut self) {

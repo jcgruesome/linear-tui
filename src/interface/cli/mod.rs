@@ -108,7 +108,7 @@ pub trait Host {
     /// file that cannot be read is an error, not "nothing set".
     fn handoff_settings(&self, cwd: &Path) -> Result<HandoffSettings>;
 
-    /// Whether this build has lineup's own terminal, which an embedded
+    /// Whether this copy of Lineup has lineup's own terminal, which an embedded
     /// hand-off starts its agent in.
     fn panes(&self) -> bool;
 

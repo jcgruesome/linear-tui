@@ -54,9 +54,9 @@ GitHub release: `lineup-<target>.tar.gz` for
 and `lineup-x86_64-pc-windows-msvc.zip`, each with a `.sha256` file.
 The three Linux and macOS archives are built with the feature and have the
 embedded terminal. The Windows archive never has it. (Releases of linear-tui,
-0.13.1 and earlier, did not have it either.) What a build
+0.13.1 and earlier, did not have it either.) What a copy
 without it can and cannot do is in
-[A build without the embedded terminal](#a-build-without-the-embedded-terminal).
+[A copy of Lineup without the embedded terminal](#a-copy-of-lineup-without-the-embedded-terminal).
 
 ## 1. The agent sees your screen
 
@@ -478,22 +478,22 @@ adds what only a workspace manager can:
 An agent Lineup hosts still opens in Lineup's own pane inside herdr,
 and comes first on its issue.
 
-## A build without the embedded terminal
+## A copy of Lineup without the embedded terminal
 
-A build without the feature (a plain `cargo install`, the Windows release
-binary, linear-tui's release binaries, and any build on Windows)
+A copy of Lineup without the feature (a plain `cargo install`, the Windows release
+binary, linear-tui's release binaries, and any copy built for Windows)
 has no pane and no hosted agents. In it:
 
 - a hand-off with `terminal = "embedded"`, which is the default when no
-  `handoff` command is set, is refused with "this build has no embedded
-  terminal, which needs Linux or macOS: install a Lineup release
+  `handoff` command is set, is refused with "this copy of Lineup has no
+  embedded terminal, which needs Linux or macOS: install a Lineup release
   binary for Linux or macOS, or build with `--features agent-terminal`", and
   is never switched to another terminal;
 - `lineup agent list`, `start` and `stop` fail with the same message, and
-  agents hosted by a build that has the feature are neither listed, marked on
+  agents hosted by a copy of Lineup that has the feature are neither listed, marked on
   rows, nor shown;
 - `terminal = "cmux"` (on a Unix system) and `terminal = "command"` work as
-  in any build, and so do sections 1 to 5, 12 and 13.
+  in any copy of Lineup, and so do sections 1 to 5, 12 and 13.
 
 To get the embedded terminal, see
 [Install with the embedded terminal](#install-with-the-embedded-terminal).

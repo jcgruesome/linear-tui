@@ -129,7 +129,7 @@ for each theme.
 | Key | Default | |
 | --- | --- | --- |
 | `control` | `true` | Whether a running Lineup takes commands from agents (`lineup tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `lineup --headless` needs it on. |
-| `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and Lineup, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits Lineup, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops Lineup at launch with an error naming `agent.leave_key`; `lineup config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key Lineup also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every build. |
+| `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and Lineup, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits Lineup, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops Lineup at launch with an error naming `agent.leave_key`; `lineup config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key Lineup also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every copy of Lineup. |
 | `terminal` | the rule | Where `g` `h` and `lineup issue handoff` start the agent: `"embedded"`, Lineup's own terminal ([The built-in hand-off](#the-built-in-hand-off)), `"command"`, the `handoff` command ([below](#the-hand-off-command)), or `"cmux"`, a cmux workspace per agent ([In cmux](#in-cmux)). Unset, it is `"command"` when a `handoff` command is set for the directory, else `"embedded"`, never `"cmux"`; `lineup config list` says which rule gave it. Shown as "Where agents start". |
 | `cmux` | `"cmux"` | The cmux program, for `terminal = "cmux"`: a name found on the `PATH` Lineup was started with, or a full path (from `/` or `~/`), such as `/Applications/cmux.app/Contents/Resources/bin/cmux`. Set it to the full path when Lineup is started outside a shell (from a launcher or the Dock), which often leaves cmux off its `PATH`. Under `[agent]` only: the cmux program belongs to the machine, not to a repository, so `cmux` in a `[workspaces."<path>"]` entry is warned of as an unknown key. A relative path, several words, or a word starting with `-` is refused. Shown as "cmux program". |
 | `worktree` | `"git"` | The checkout a built-in hand-off makes for the agent: `"git"`, a git worktree and branch from the remote's default branch; `"command"`, the one `worktree_command` makes; `"none"`, the repository itself. Shown as "Worktree". |
@@ -212,7 +212,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 
 | Refused when | What to change |
 | --- | --- |
-| The build has no embedded terminal | On Linux or macOS, install a Lineup release binary or build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `handoff` command |
+| This copy of Lineup has no embedded terminal | On Linux or macOS, install a Lineup release binary or build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `handoff` command |
 | No coding agent is set | `agent.harness` (Agents in Settings) |
 | `harness = "custom"` with no `harness_command` | `agent.harness_command`, or the repository's own `harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
@@ -269,11 +269,11 @@ release binaries have
 ([agents.md](agents.md#install-with-the-embedded-terminal)). A plain `cargo
 install`, the Windows release binary, and linear-tui's release binaries do
 not. Without it, and on Windows, a built-in hand-off is refused
-with "this build has no embedded terminal, which needs Linux or macOS: install a
+with "this copy of Lineup has no embedded terminal, which needs Linux or macOS: install a
 Lineup release binary for Linux or macOS, or build with `--features
 agent-terminal`". It is never switched to another terminal. So a config with
 no `handoff` and no `terminal`, which handed off nothing before, now says
-that in such a build.
+that in such a copy.
 
 Lineup never adds a flag that skips an agent's trust or permission
 prompts. An agent that asks to trust a new worktree asks in its pane, where
@@ -299,7 +299,7 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   (`ENG-42`), opened in the repository, runs the launcher; the workspace is
   told Lineup's state directory (`LINEUP_STATE_DIR`, as cmux's
   `--env`), so the launcher finds its file whatever set it. No embedded
-  terminal is needed, so a `cargo install` build without
+  terminal is needed, so a `cargo install`ed copy without
   `--features agent-terminal` hands off in cmux too. The cmux program
   (`agent.cmux`) is looked for in the same look as the agent's program, and
   a hand-off is refused, naming `agent.cmux`, when it is not found.

@@ -627,7 +627,7 @@ Lineup's own use: a hosted agent's host, and the launcher a built-in
 hand-off runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
-each fails with: ``this build has no embedded terminal, which needs Linux or
+each fails with: ``this copy of Lineup has no embedded terminal, which needs Linux or
 macOS: install a Lineup release binary for Linux or macOS, or build with
 `--features agent-terminal` ``. The Linux and macOS archives of a release are
 built with it; the Windows one, and a plain `cargo install`, are not ([agents.md](agents.md#install-with-the-embedded-terminal)).
