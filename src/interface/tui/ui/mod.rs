@@ -1,3 +1,4 @@
+pub mod build_form;
 pub mod cycle_detail;
 pub mod cycle_list;
 pub mod issue_detail;
@@ -248,6 +249,9 @@ pub fn draw(f: &mut Frame, app: &mut App, cache: &mut Cache) {
     }
     if app.view.input_mode == InputMode::NewIssue {
         new_issue::draw(f, app);
+    }
+    if app.view.input_mode == InputMode::Build {
+        build_form::draw(f, app);
     }
     if app.view.input_mode == InputMode::Note {
         note::draw(f, app);

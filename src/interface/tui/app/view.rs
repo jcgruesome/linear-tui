@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use super::{
-    CommentTarget, Input, InputMode, IssueList, IssueLists, NewIssueForm, PerSource, Popup,
-    ViewKind,
+    BuildForm, CommentTarget, Input, InputMode, IssueList, IssueLists, NewIssueForm, PerSource,
+    Popup, ViewKind,
 };
 use crate::core::entity::Issue;
 use crate::core::entity::{FavoriteId, IssueId, Key};
@@ -63,6 +63,8 @@ pub struct ViewState {
     pub setting_error: Option<String>,
     /// Draft issue, present only while the create form is open.
     pub new_issue: Option<NewIssueForm>,
+    /// The Build dialog, while it is open.
+    pub build_form: Option<BuildForm>,
     /// First key of a pending multi-key chord (Linear's `g …` sequences).
     pub pending_chord: Option<char>,
     pub show_help: bool,
@@ -144,6 +146,7 @@ impl ViewState {
             setting_key: None,
             setting_error: None,
             new_issue: None,
+            build_form: None,
             pending_chord: None,
             show_help: false,
             help_scroll: 0,

@@ -132,6 +132,10 @@ fn focus(app: &App, ctx: keys::Ctx) -> String {
         InputMode::Title => "title field",
         InputMode::Description => "description field",
         InputMode::Setting => "setting field",
+        InputMode::Build => match ctx {
+            keys::Ctx::BuildDescription => "build: description",
+            _ => "build: choices",
+        },
         InputMode::NewIssue => match ctx {
             keys::Ctx::IssueDescription => "new issue: description",
             keys::Ctx::IssuePriority => "new issue: priority",

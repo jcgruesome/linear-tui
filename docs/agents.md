@@ -262,9 +262,23 @@ terminal = "cmux"                       # or "embedded", or "command"
 
 ## 8. Building an issue
 
-`b` on an issue, in the list or the detail view, starts a coding agent on
-it. From the command line it is `lineup issue build ENG-42 [--note
-<text>]` ([cli.md](cli.md#lineup-issue-build-id---note-text---json)).
+`b` on an issue, in the list or the detail view, opens the **Build dialog**,
+as Linear's `B` opens its Build prompt. It offers:
+
+- **Agent**: every agent Lineup knows, the repository's own chosen. Another
+  agent starts without the repository's profile folder, which belongs to
+  its own agent; choosing the repository's agent keeps it.
+- **Environment**: Lineup's own terminal (in a copy of Lineup that has
+  it), your build command, or a cmux workspace; `agent.terminal` chosen.
+- **Repository**: the team's repositories, or the one Lineup runs in.
+- **What to build**: the agent's first message, the issue and your notes
+  about it, to change as you like.
+
+`Enter` builds with those; nothing is saved to `config.toml`. *Build now* in
+the palette (`Ctrl+K`) builds straight away with the settings, as Linear's
+Build button does. From the command line it is `lineup issue build ENG-42
+[--note <text>] [--agent <agent>] [--environment <where>] [--repository
+<path>]` ([cli.md](cli.md#lineup-issue-build-id---note-text---json)).
 With `terminal` set to `embedded` or `cmux`, Lineup does it all itself:
 
 1. **The repository.** The team is the part of the identifier before the last

@@ -17,7 +17,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::core::entity::Priority;
 use crate::interface::tui::app::{
-    App, FormField, Front, Hands, Input, InputMode, Nav, Screen, TeamSection,
+    App, BuildField, FormField, Front, Hands, Input, InputMode, Nav, Screen, TeamSection,
 };
 use crate::interface::tui::grouping::Preset;
 use crate::interface::tui::pane_key::pane_key;
@@ -51,6 +51,10 @@ pub enum Ctx {
     Describe,
     /// Typing a setting's new value.
     Setting,
+    /// The Build dialog, on its agent, environment or repository.
+    BuildChoices,
+    /// The Build dialog, writing the first message.
+    BuildDescription,
 }
 
 impl From<Screen> for Ctx {
@@ -137,6 +141,7 @@ const NESTED: &[Ctx] = &[IssueDetail, ProjectDetail, CycleDetail];
 const TEAM_PAGES: &[Ctx] = &[IssueList, ProjectList, CycleList, Sidebar];
 /// Text fields.
 const TEXT: &[Ctx] = &[
+    BuildDescription,
     Search,
     Comment,
     Note,
@@ -147,11 +152,15 @@ const TEXT: &[Ctx] = &[
     Setting,
 ];
 /// Multi-line text fields.
-const MULTILINE: &[Ctx] = &[Comment, Note, IssueDescription, Describe];
+const MULTILINE: &[Ctx] = &[Comment, Note, IssueDescription, Describe, BuildDescription];
+/// The Build dialog, whichever part has focus.
+const BUILD_FORM: &[Ctx] = &[BuildChoices, BuildDescription];
 /// The new-issue form, whichever field has focus.
 const FORM: &[Ctx] = &[IssueTitle, IssueDescription, IssuePriority];
 /// Anything submitted with Ctrl+Enter.
 const SUBMITTABLE: &[Ctx] = &[
+    BuildChoices,
+    BuildDescription,
     Comment,
     Note,
     IssueTitle,
@@ -163,6 +172,8 @@ const SUBMITTABLE: &[Ctx] = &[
 ];
 /// Every input mode that Esc abandons.
 const EDITING: &[Ctx] = &[
+    BuildChoices,
+    BuildDescription,
     Search,
     Comment,
     Note,
@@ -678,14 +689,18 @@ pub static BINDINGS: &[Binding] = &[
         )
         .on(ISSUE_SCREENS)
         .herdr_only(),
-    // Build: start a coding agent on the issue. Linear: `B` on an issue.
-    bind(&[plain('b')], ISSUE_SCREENS, App::build)
+    // Build: Linear's `B` on an issue opens its Build prompt, where the
+    // environment, the model and the project are chosen and the work
+    // described; its Build button starts straight away, with no key.
+    bind(&[plain('b')], ISSUE_SCREENS, App::open_build_form)
         .help(Section::Agent, "b", "Build: start a coding agent")
         .hint_on(&[IssueDetail], 21, "b", "build")
         .command(
-            "Build",
+            "Build…",
             &["agent", "claude", "delegate", "start", "work", "code"],
         ),
+    palette_only(ISSUE_SCREENS, App::build)
+        .command("Build now", &["agent", "start", "work", "code", "default"]),
     // Linear's own `g s`.
     bind(&[plain('s')], &[GoTo], App::open_settings)
         .help(Section::GoTo, "g s", "Settings")
@@ -1035,6 +1050,29 @@ pub static BINDINGS: &[Binding] = &[
         &[IssuePriority],
         |app| app.new_issue_cycle_priority(-1),
     ),
+    // The Build dialog: Tab moves between its parts, the arrows (or j/k)
+    // change a choice, Enter on a choice builds.
+    bind(&[code(KeyCode::Tab)], BUILD_FORM, |app| {
+        app.build_form_step(true)
+    }),
+    bind(&[code(KeyCode::BackTab)], BUILD_FORM, |app| {
+        app.build_form_step(false)
+    }),
+    bind(
+        &[plain('j'), code(KeyCode::Down), code(KeyCode::Right)],
+        &[BuildChoices],
+        |app| app.build_form_cycle(1),
+    ),
+    bind(
+        &[plain('k'), code(KeyCode::Up), code(KeyCode::Left)],
+        &[BuildChoices],
+        |app| app.build_form_cycle(-1),
+    ),
+    bind(
+        &[bare(KeyCode::Enter)],
+        &[BuildChoices],
+        App::submit_build_form,
+    ),
 ];
 
 /// The context a key press lands in.
@@ -1046,6 +1084,10 @@ pub fn context(app: &App) -> Ctx {
         InputMode::Title => Rename,
         InputMode::Description => Describe,
         InputMode::Setting => Setting,
+        InputMode::Build => match app.view.build_form.as_ref().map(|form| form.field) {
+            Some(BuildField::Description) => BuildDescription,
+            _ => BuildChoices,
+        },
         InputMode::NewIssue => match app.view.new_issue.as_ref().map(|form| form.field) {
             Some(FormField::Description) => IssueDescription,
             Some(FormField::Priority) => IssuePriority,
@@ -1429,6 +1471,7 @@ fn cancel(app: &mut App) {
         InputMode::Comment => app.cancel_comment(),
         InputMode::Note => app.cancel_note(),
         InputMode::NewIssue => app.cancel_new_issue(),
+        InputMode::Build => app.cancel_build_form(),
         InputMode::Title | InputMode::Description => app.cancel_edit(),
         InputMode::Setting => app.cancel_setting(),
         InputMode::Normal => {}
@@ -1440,6 +1483,7 @@ fn submit(app: &mut App) {
         InputMode::Comment => app.submit_comment(),
         InputMode::Note => app.submit_note(),
         InputMode::NewIssue => app.submit_new_issue(),
+        InputMode::Build => app.submit_build_form(),
         InputMode::Title => app.submit_rename(),
         InputMode::Description => app.submit_description(),
         InputMode::Setting => app.submit_setting(),
@@ -1456,6 +1500,12 @@ fn active_input(app: &mut App) -> Option<&mut Input> {
         InputMode::Title => Some(&mut app.view.title),
         InputMode::Description => Some(&mut app.view.description),
         InputMode::Setting => Some(&mut app.view.setting),
+        InputMode::Build => app
+            .view
+            .build_form
+            .as_mut()
+            .filter(|form| form.field == BuildField::Description)
+            .map(|form| &mut form.description),
         InputMode::NewIssue => app
             .view
             .new_issue

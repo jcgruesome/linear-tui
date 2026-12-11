@@ -741,7 +741,10 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
     ))
 }
 
-const BUILD_USAGE: &str = concat!(command!(), " issue build <ID> [--note <text>]");
+const BUILD_USAGE: &str = concat!(
+    command!(),
+    " issue build <ID> [--note <text>] [--agent <agent>] [--environment <embedded|command|cmux>] [--repository <path>]"
+);
 
 /// What `issue build` starts its agent with: the settings for the
 /// directory it runs in, whether this copy of Lineup has lineup's own terminal,
@@ -750,6 +753,41 @@ struct BuildWay {
     settings: BuildSettings,
     panes: bool,
     organization: Option<Organization>,
+}
+
+/// What `--agent`, `--environment` and `--repository` choose, each checked
+/// against what it may be before anything is asked of Linear.
+fn build_choice(args: &Args) -> Result<crate::core::entity::BuildChoice> {
+    use crate::core::entity::{HARNESS_CHOICES, TERMINALS};
+    let harness = match args.value("agent") {
+        Some(agent) if !HARNESS_CHOICES.contains(&agent) => bail!(
+            "--agent {agent}: must be one of {}",
+            HARNESS_CHOICES.join(", ")
+        ),
+        agent => agent.map(String::from),
+    };
+    let terminal = match args.value("environment") {
+        Some(id) => Some(Terminal::from_id(id).with_context(|| {
+            format!(
+                "--environment {id}: must be one of {}",
+                TERMINALS.join(", ")
+            )
+        })?),
+        None => None,
+    };
+    let repository = args
+        .value("repository")
+        .map(|typed| {
+            let cwd = std::env::current_dir()?;
+            crate::config::directory_named(typed, &cwd)
+        })
+        .transpose()?;
+    Ok(crate::core::entity::BuildChoice {
+        harness,
+        terminal,
+        repository,
+        prompt: None,
+    })
 }
 
 /// What `issue build` adds when the agent runs in lineup's own
@@ -763,7 +801,9 @@ const EMBEDDED_LINE: &str = concat!(
 /// `issue build`: start a coding agent on an issue, with the build
 /// command configured for this directory or in lineup's own terminal
 /// (after looking at the repository), then assign the issue to me and start
-/// it. A `--note` stands in for the notes a person writes in the TUI.
+/// it. A `--note` stands in for the notes a person writes in the TUI;
+/// `--agent`, `--environment` and `--repository` choose as the Build
+/// dialog does, in place of the settings.
 ///
 /// Covers: agent::build, agent::build_started
 async fn build(
@@ -772,16 +812,21 @@ async fn build(
     way: BuildWay,
     agents: Vec<AgentLink>,
 ) -> Result<String> {
-    let args = Args::parse(args, &["json"], &["note"])?;
+    let args = Args::parse(
+        args,
+        &["json"],
+        &["note", "agent", "environment", "repository"],
+    )?;
     let [key] = args.positionals::<1>(BUILD_USAGE)?;
     let note = args.value("note").map(text_or_stdin).transpose()?;
+    let choice = build_choice(&args)?;
     let BuildWay {
         settings,
         panes,
         organization,
     } = way;
     // Asked before Linear is, so a missing setting costs no round trip.
-    match settings.terminal {
+    match choice.terminal.unwrap_or(settings.terminal) {
         Terminal::Command if settings.build_command.is_none() => {
             return Err(usecase::Refusal::NoBuildCommand.into());
         }
@@ -828,7 +873,7 @@ async fn build(
             &agents,
             &notes,
             &issue.id,
-            &settings,
+            (&settings, &choice),
             panes,
             looked.as_ref(),
         )?;
@@ -1855,6 +1900,56 @@ mod tests {
             usecase::Refusal::NoBuildCommand.to_string()
         );
         assert!(linear.sent.borrow().is_empty());
+    }
+
+    /// An `--agent` or `--environment` off its list is refused by name,
+    /// before Linear is asked anything.
+    #[tokio::test]
+    async fn build_refuses_an_unknown_agent_or_environment() {
+        for (flag, value, said) in [
+            ("--agent", "aider", "--agent aider: must be one of claude,"),
+            (
+                "--environment",
+                "tmux",
+                "--environment tmux: must be one of embedded, command, cmux",
+            ),
+        ] {
+            let linear = FakeLinear::default();
+            let err = build(
+                &linear,
+                &args(&["web-7", flag, value]),
+                way(Some("run"), Default::default()),
+                Vec::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().starts_with(said), "{err}");
+            assert!(linear.sent.borrow().is_empty());
+        }
+    }
+
+    /// `--agent` starts that agent in place of the one the settings chose.
+    #[tokio::test]
+    async fn build_starts_the_agent_given_with_agent() {
+        let linear = FakeLinear::default();
+        build(
+            &linear,
+            &args(&["web-7", "--agent", "codex"]),
+            way(Some("run"), Default::default()),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let launch = linear
+            .sent
+            .borrow()
+            .iter()
+            .find_map(|r| match r {
+                Request::Agent(usecase::agent::Request::Launch(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .expect("a launch");
+        assert_eq!(launch.agent.unwrap().name, "Codex");
     }
 
     /// The build starts the agent the settings chose.

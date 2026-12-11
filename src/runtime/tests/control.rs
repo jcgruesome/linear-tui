@@ -911,7 +911,7 @@ async fn a_control_channel_build_never_moves_the_keys() {
     runtime.draw(&mut terminal).unwrap();
     let before = (runtime.app.hands, pane_has_the_keys(&runtime.app));
 
-    let reply = asked(&mut runtime, &tx, &mut terminal, press("b"));
+    let reply = asked(&mut runtime, &tx, &mut terminal, press("b <Enter>"));
     assert_eq!(reply.error, None);
     let inspect = runtime
         .app

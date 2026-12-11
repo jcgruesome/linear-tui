@@ -87,7 +87,9 @@ harness = "custom"
 harness_command = "/Users/you/bin/pi-client"   # a launcher that sets the client's profile
 ```
 
-`b` on an issue picks the team's repository, makes a git worktree on the
+`b` on an issue opens the Build dialog, as in Linear: the agent, where it
+starts, the repository, and the first message, with the settings chosen.
+Then Lineup picks the team's repository, makes a git worktree on the
 issue's branch, runs your `setup` command, and starts the agent there with the
 issue and your notes as its first message. The issue is then picked up:
 assigned to you if it has no assignee, and started if it was not. Where the

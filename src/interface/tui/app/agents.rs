@@ -165,17 +165,98 @@ impl App {
         let Some(issue) = self.focused_issue() else {
             return;
         };
-        let (id, identifier) = (issue.id.clone(), issue.identifier.clone());
+        let id = issue.id.clone();
+        self.start_build(&id, crate::core::entity::BuildChoice::default());
+    }
+
+    /// Open the Build dialog on the issue under the cursor
+    /// (`usecase::agent::prepare_build`), or say why there is nothing to
+    /// build.
+    pub fn open_build_form(&mut self) {
+        let Some(issue) = self.focused_issue() else {
+            return;
+        };
+        let id = issue.id.clone();
+        if let Some(refusal) = self.build_under_way() {
+            self.set_status(refusal);
+            return;
+        }
+        let Some(settings) = self.build_settings.as_ref() else {
+            self.set_status("Where Lineup runs is not known yet");
+            return;
+        };
+        match usecase::agent::prepare_build(
+            &self.store,
+            &self.agents,
+            &self.notes,
+            &id,
+            settings,
+            self.panes,
+        ) {
+            Ok(draft) => {
+                self.view.build_form = Some(BuildForm::new(draft));
+                self.view.input_mode = InputMode::Build;
+            }
+            Err(refusal) => self.set_status(refusal.to_string()),
+        }
+    }
+
+    /// Close the Build dialog, building nothing.
+    pub fn cancel_build_form(&mut self) {
+        self.view.build_form = None;
+        self.view.input_mode = InputMode::Normal;
+    }
+
+    /// Move the focus to the next part of the Build dialog, or the previous.
+    pub fn build_form_step(&mut self, forward: bool) {
+        if let Some(form) = self.view.build_form.as_mut() {
+            form.field = form.field.step(forward);
+        }
+    }
+
+    /// Change the choice of the focused part of the Build dialog.
+    pub fn build_form_cycle(&mut self, delta: isize) {
+        if let Some(form) = self.view.build_form.as_mut() {
+            form.cycle(delta);
+        }
+    }
+
+    /// Build the dialog's issue with what it chose, and close it.
+    pub fn submit_build_form(&mut self) {
+        let Some(form) = self.view.build_form.take() else {
+            return;
+        };
+        self.view.input_mode = InputMode::Normal;
+        self.start_build(&form.draft.issue_id, form.choice());
+    }
+
+    /// The status that says a build is already under way, if one is.
+    fn build_under_way(&self) -> Option<String> {
+        let (under_way, _) = self.building.as_ref()?;
+        let identifier = self
+            .store
+            .issue(under_way)
+            .map_or_else(|| "an issue".to_string(), |issue| issue.identifier.clone());
+        Some(format!("A build of {identifier} is under way"))
+    }
+
+    /// Build the issue `id` with `choice`, unless a build is under way.
+    fn start_build(&mut self, id: &IssueId, choice: crate::core::entity::BuildChoice) {
+        let Some(issue) = self.store.issue(id) else {
+            self.set_status("That issue is not loaded");
+            return;
+        };
         let team_id = self.issue_team_id(issue).cloned();
         if let Some((under_way, _)) = &self.building {
             let under_way = self
                 .store
                 .issue(under_way)
-                .map_or(identifier, |issue| issue.identifier.clone());
+                .map_or_else(|| "an issue".to_string(), |issue| issue.identifier.clone());
             self.set_status(format!("A build of {under_way} is under way"));
             return;
         }
-        let Some(asked) = self.judge_build(&id, self.hands, None) else {
+        self.build_choice = choice;
+        let Some(asked) = self.judge_build(id, self.hands, None) else {
             return;
         };
         // The team's states are wanted when the agent has started. Asked
@@ -221,7 +302,7 @@ impl App {
             &self.agents,
             &self.notes,
             id,
-            settings,
+            (settings, &self.build_choice),
             self.panes,
             looked,
         );
@@ -494,7 +575,7 @@ mod tests {
     fn b_asks_for_the_teams_states_before_running_the_command() {
         let mut app = app_with_todo_issue(false);
         app.build_settings = Some(command_settings(Some("run")));
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         let kinds: Vec<&str> = app
             .outbox
             .requests
@@ -545,7 +626,11 @@ mod tests {
             handle_key(
                 app,
                 KeyEvent {
-                    code: KeyCode::Char(c),
+                    code: if c == '\n' {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Char(c)
+                    },
                     modifiers: KeyModifiers::NONE,
                     kind: KeyEventKind::Press,
                     state: KeyEventState::NONE,
@@ -741,10 +826,94 @@ mod tests {
             .count()
     }
 
+    /// The launch in the outbox, if one was asked for.
+    fn launched(app: &App) -> Option<crate::core::entity::Launch> {
+        app.outbox.requests.iter().find_map(|r| match r {
+            Request::Agent(crate::core::usecase::agent::Request::Launch(l)) => Some(l.clone()),
+            _ => None,
+        })
+    }
+
+    /// `b` opens the Build dialog on the issue under the cursor, with the
+    /// repository's settings chosen, and builds nothing yet.
+    #[test]
+    fn b_opens_the_build_dialog() {
+        let mut app = app_with_command();
+        press(&mut app, "b");
+        assert_eq!(app.view.input_mode, InputMode::Build);
+        let form = app.view.build_form.as_ref().expect("the dialog");
+        assert_eq!(form.draft.identifier, "ENG-42");
+        assert_eq!(form.choice(), crate::core::entity::BuildChoice::default());
+        assert_eq!(launches(&app), 0);
+    }
+
+    /// Esc closes the Build dialog and builds nothing.
+    #[test]
+    fn esc_closes_the_build_dialog() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        let mut app = app_with_command();
+        press(&mut app, "b");
+        crate::interface::tui::keys::handle_key(
+            &mut app,
+            KeyEvent {
+                code: KeyCode::Esc,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            },
+        );
+        assert!(app.view.build_form.is_none());
+        assert_eq!(app.view.input_mode, InputMode::Normal);
+        assert_eq!(launches(&app), 0);
+    }
+
+    /// What the dialog chose builds: another agent, and the first message
+    /// as written in it.
+    #[test]
+    fn the_build_dialog_builds_what_it_chose() {
+        let mut app = app_with_command();
+        press(&mut app, "b");
+        // The first agent, Claude Code, from none chosen.
+        press(&mut app, "j");
+        let form = app.view.build_form.as_mut().unwrap();
+        form.description = crate::interface::tui::app::Input::with("Only the README");
+        press(&mut app, "\n");
+        assert!(app.view.build_form.is_none());
+        let launch = launched(&app).expect("a launch");
+        assert_eq!(launch.agent.unwrap().name, "Claude Code");
+        assert_eq!(launch.prompt, "Only the README");
+    }
+
+    /// While a build is under way, the dialog does not open, and says so.
+    #[test]
+    fn the_build_dialog_waits_for_a_build_under_way() {
+        let mut app = app_with_command();
+        app.building = Some(("other".into(), Hands::Keyboard));
+        press(&mut app, "b");
+        assert!(app.view.build_form.is_none());
+        assert!(
+            app.view
+                .status_message
+                .as_deref()
+                .is_some_and(|s| s.contains("is under way")),
+            "{:?}",
+            app.view.status_message
+        );
+    }
+
+    /// The palette's Build now builds straight away, with the settings.
+    #[test]
+    fn build_now_builds_without_the_dialog() {
+        let mut app = app_with_command();
+        app.build();
+        assert!(app.view.build_form.is_none());
+        assert_eq!(launches(&app), 1);
+    }
+
     #[test]
     fn b_hands_the_focused_issue_off() {
         let mut app = app_with_command();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert_eq!(launches(&app), 1);
         assert!(app.outbox.requests.iter().any(|r| matches!(
             r,
@@ -759,7 +928,7 @@ mod tests {
         let mut app = app_with_command();
         app.store.current_issue = app.store.issues[IssueSource::Team].items.first().cloned();
         app.nav.screen = Screen::IssueDetail;
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert_eq!(launches(&app), 1);
         assert_eq!(app.view.status_message.as_deref(), Some("Building ENG-42…"));
     }
@@ -768,7 +937,7 @@ mod tests {
     fn b_without_a_command_says_how_to_set_one() {
         let mut app = app_with_command();
         app.build_settings = Some(command_settings(None));
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert_eq!(launches(&app), 0);
         assert!(app.building.is_none());
         assert_eq!(
@@ -784,8 +953,8 @@ mod tests {
     #[test]
     fn a_second_b_waits_for_the_first() {
         let mut app = app_with_command();
-        press(&mut app, "b");
-        press(&mut app, "b");
+        press(&mut app, "b\n");
+        press(&mut app, "b\n");
         assert_eq!(launches(&app), 1);
         assert_eq!(
             app.view.status_message.as_deref(),
@@ -796,13 +965,13 @@ mod tests {
     #[test]
     fn a_finished_build_can_be_followed_by_another() {
         let mut app = app_with_command();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert!(app.building.is_some());
         app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert!(app.building.is_none());
 
         app.outbox.requests.clear();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert!(app.building.is_some());
         app.handle_message(Message::Failed {
             request: Box::new(crate::core::usecase::agent::Request::Launch(launch()).into()),
@@ -819,9 +988,9 @@ mod tests {
         assert!(
             commands(Ctx::IssueList, false)
                 .iter()
-                .any(|b| b.command.is_some_and(|c| c.title == "Build"))
+                .any(|b| b.command.is_some_and(|c| c.title == "Build…"))
         );
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert_eq!(launches(&app), 1);
     }
 
@@ -891,7 +1060,7 @@ mod tests {
     #[test]
     fn b_in_the_embedded_terminal_asks_to_look_first() {
         let mut app = app_embedded();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert_eq!(inspects(&app), 1);
         assert_eq!(launches(&app), 0);
         assert!(app.building.is_some());
@@ -905,7 +1074,7 @@ mod tests {
     #[test]
     fn what_was_found_hands_the_issue_off() {
         let mut app = app_embedded();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", true))));
         let launch = app.outbox.requests.iter().find_map(|r| match r {
@@ -934,7 +1103,7 @@ mod tests {
             terminal: crate::core::entity::Terminal::Cmux,
             ..embedded_settings()
         });
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         let inspect = app.outbox.requests.iter().find_map(|r| match r {
             Request::Agent(crate::core::usecase::agent::Request::Inspect(i)) => Some(i.clone()),
             _ => None,
@@ -967,7 +1136,7 @@ mod tests {
     #[test]
     fn a_refusal_after_the_look_ends_the_build() {
         let mut app = app_embedded();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", false))));
         assert_eq!(launches(&app), 0);
@@ -983,7 +1152,7 @@ mod tests {
     #[test]
     fn an_answer_for_another_issue_is_ignored() {
         let mut app = app_embedded();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("other", true))));
         assert!(app.outbox.requests.is_empty());
@@ -1005,7 +1174,7 @@ mod tests {
         app.apply_config(
             &Config::parse("[agent]\nterminal = \"command\"\nbuild_command = \"run\"\n").unwrap(),
         );
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         assert!(app.outbox.requests.iter().any(|r| matches!(
             r,
             Request::Agent(crate::core::usecase::agent::Request::Launch(l))
@@ -1017,7 +1186,7 @@ mod tests {
     /// with `hands` on lineup; the outbox is left empty.
     fn embedded_launch_with(app: &mut App, hands: Hands) -> crate::core::entity::Launch {
         app.hands = hands;
-        press(app, "b");
+        press(app, "b\n");
         app.hands = Hands::Keyboard;
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", true))));
@@ -1078,7 +1247,7 @@ mod tests {
     #[test]
     fn a_command_build_opens_no_pane() {
         let mut app = app_with_command();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         app.outbox.requests.clear();
         app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert!(!opens_a_pane(&app), "{:?}", app.outbox.requests);
@@ -1089,7 +1258,7 @@ mod tests {
     #[test]
     fn a_failed_look_ends_the_build_and_says_linear_was_not_changed() {
         let mut app = app_embedded();
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         let inspect = app
             .outbox
             .requests
@@ -1280,7 +1449,7 @@ mod tests {
             ..embedded_settings()
         });
         app.hands = hands;
-        press(&mut app, "b");
+        press(&mut app, "b\n");
         app.hands = Hands::Keyboard;
         app.outbox.requests.clear();
         let looked = crate::core::entity::Checkout {

@@ -46,7 +46,9 @@ Run `lineup` in a repository you work in. `?` lists every shortcut and
    (`a`), comment (`m`); check the change shows in Linear.
 3. **Notes for an agent:** `n` on an issue, then `Ctrl+S` sends them to the
    issue's agent (or copies them, with none open).
-4. **Building with a coding agent** (`b`): first choose the agent in
+4. **Building with a coding agent** (`b`): the Build dialog offers the
+   agent, where it starts, the repository, and the first message to send;
+   `Enter` builds. To set a default agent, choose it in
    Settings (`g` `s`, Agents), or with
    `lineup config set agent.harness claude`. With `agent.terminal` left as
    it is, the agent starts in Lineup's own terminal: `g` `w` shows it beside

@@ -136,6 +136,17 @@ pub struct BuildSettings {
     pub repositories: Vec<(PathBuf, RepoSettings)>,
 }
 
+/// What the Build dialog chose, each `None` left as the settings have it:
+/// the agent (a `harness` value), where it starts, the repository, and the
+/// first message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BuildChoice {
+    pub harness: Option<String>,
+    pub terminal: Option<Terminal>,
+    pub repository: Option<PathBuf>,
+    pub prompt: Option<String>,
+}
+
 /// Where a build's repository came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoFrom {
@@ -157,11 +168,6 @@ impl BuildSettings {
         }
     }
 
-    /// The settings of `repository`: each key from the repository's own
-    /// entry, else from `[agent]`, else its default. The repository's own
-    /// entry is, for the repository lineup runs in, the one that applies
-    /// to the folder it runs in (so a subfolder's or a worktree's own entry
-    /// counts, as in Settings); for any other, the entry of its root.
     /// Every `custom` agent's words that config.toml sets, under `[agent]`
     /// and for each directory, in that order, each once: the programs a
     /// listing of agents at work looks for besides the built-in ones.
@@ -177,6 +183,59 @@ impl BuildSettings {
             }
         }
         commands
+    }
+
+    /// The settings of `repository`: each key from the repository's own
+    /// entry, else from `[agent]`, else its default. The repository's own
+    /// entry is, for the repository lineup runs in, the one that applies
+    /// to the folder it runs in (so a subfolder's or a worktree's own entry
+    /// counts, as in Settings); for any other, the entry of its root.
+    /// These settings with `choice` made for an issue of the team
+    /// `team_key`. Where it starts is `choice.terminal`. The repository is
+    /// `choice.repository`, as if it were the team's only one. An agent
+    /// other than the one the repository's settings give starts without
+    /// their profile folder, which belongs to that other agent; the custom
+    /// command stays, for a `custom` agent. The same agent keeps its folder.
+    /// The prompt is not a setting: [`BuildChoice::prompt`] is the build's.
+    pub fn with_choice(&self, team_key: &str, choice: &BuildChoice) -> BuildSettings {
+        let mut settings = self.clone();
+        if let Some(terminal) = choice.terminal {
+            settings.terminal = terminal;
+        }
+        if let Some(repository) = &choice.repository {
+            settings
+                .teams
+                .insert(team_key.to_string(), vec![repository.clone()]);
+        }
+        let Some(harness) = choice.harness.as_deref() else {
+            return settings;
+        };
+        let (repository, _) = settings.repository_for(team_key);
+        if settings.resolve(&repository).harness.as_deref() != Some(harness) {
+            let own = if repository == settings.here {
+                &mut settings.here_entry
+            } else if let Some((_, own)) = settings
+                .repositories
+                .iter_mut()
+                .find(|(path, _)| *path == repository)
+            {
+                own
+            } else {
+                settings
+                    .repositories
+                    .push((repository.clone(), RepoSettings::default()));
+                &mut settings.repositories.last_mut().expect("just pushed").1
+            };
+            own.harness = Some(harness.to_string());
+            // Set here, so `[agent]`'s folder is not taken up either.
+            own.harness_profile = None;
+            settings.general.harness_profile = None;
+        }
+        if settings.here_harness.as_deref() != Some(harness) {
+            settings.here_harness = Some(harness.to_string());
+            settings.here_profile = None;
+        }
+        settings
     }
 
     pub fn resolve(&self, repository: &Path) -> Resolved {

@@ -110,7 +110,8 @@ anywhere else to the clipboard. See [agents.md](agents.md).
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent. With an agent's pane open and the board focused, the notes are pasted into that agent, not submitted, and the pane takes the keys: read them, then Enter. The status says so once the agent has taken them whole; if it could not (its connection went, or the pane closed before the paste began), they are on the clipboard and kept as notes. An agent that does not take a paste whole (bracketed paste) is not sent them, since each line would be submitted on its own; they are kept. While the pane opens they wait; once its agent has exited they go where they go with no pane. With the pane focused, `Ctrl+S` is the agent's |
 | `g` `w` | Go to the agent working on the issue. On an issue with an agent Lineup hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; with `terminal = "cmux"` a cmux agent is docked beside Lineup, or sent back ([configuration.md](configuration.md#in-cmux)); elsewhere the command set as `show` brings it beside Lineup, or sends it back ([agents.md](agents.md#12-agents-beside-lineup-outside-herdr)) |
-| `b` | Build, as in Linear: start a coding agent on the issue, where `agent.terminal` says: in Lineup's own terminal, in a cmux workspace, or with the command set as `build_command` ([agents.md](agents.md#8-building-an-issue)) |
+| `b` | Build, as in Linear: opens the Build dialog on the issue (the agent, where it starts, the repository, and what to build), then starts a coding agent on it ([agents.md](agents.md#8-building-an-issue)) |
+| `Ctrl+K` → *Build now* | Build straight away, with the repository's settings, as Linear's Build button does |
 
 Inside herdr, an issue row also shows the state of the agent working on it:
 `▲` waiting for you, `●` working, `○` idle, `✓` done. An agent Lineup hosts
@@ -256,6 +257,17 @@ agent's pane has the keys, a paste goes to the agent instead. A paste also
 ends a key sequence begun before it (such as `g`), so the key typed next starts
 afresh.
 
+
+### In the Build dialog
+
+| Key | |
+| --- | --- |
+| `Tab` / `Shift+Tab` | Next or previous part: Agent, Environment, Repository, What to build |
+| `←` / `→`, `j` / `k` | Change the choice on Agent, Environment or Repository |
+| `Enter` | Build, on a choice (in *What to build* it breaks the line) |
+| `Ctrl+Enter` | Build, anywhere in the dialog |
+| `Esc` | Close the dialog, building nothing |
+
 ## Differences from Linear
 
 A terminal cannot deliver every shortcut the web app uses, and a few of Linear's
@@ -273,4 +285,5 @@ actions have no meaning here. Where they differ:
 | — | `o`, `t`, `q`, `Tab`, `Ctrl+b`, `1`-`5` | Open in browser, switch team, quit, and sidebar focus have no web-app equivalent. |
 | `Ctrl+Shift+.` (copy branch name) | `Ctrl+Shift+.` only, or the palette | Its plain-key alias was `b`, which is Build in Linear; legacy terminals reach it from `Ctrl+K`. |
 | — | `n`, `Shift+N`, `Ctrl+S`, `g` `w` | Notes for a coding agent, and jumping to one; Linear has no agent beside it. |
-| `b` opens the Build prompt (environment, model, project, description) | `b` builds straight away, with the repository's settings | Lineup has no Build prompt yet; it starts the agent as Linear's Build button does. |
+| Build prompt: environment, **model**, project, description | Build dialog: agent, environment, repository, description | The agents Lineup starts each take a model their own way; the agent's own default is used. |
+| Build button (no key) | *Build now* in the palette (no key) | Same: straight away, with the settings. |
