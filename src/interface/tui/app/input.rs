@@ -142,3 +142,119 @@ pub struct NewIssueForm {
     pub priority: Priority,
     pub field: FormField,
 }
+
+/// Which part of the Build dialog has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BuildField {
+    #[default]
+    Agent,
+    Environment,
+    Repository,
+    Description,
+}
+
+impl BuildField {
+    const ORDER: [Self; 4] = [
+        Self::Agent,
+        Self::Environment,
+        Self::Repository,
+        Self::Description,
+    ];
+
+    /// The next part, or the previous one, wrapping round.
+    pub(super) fn step(self, forward: bool) -> Self {
+        let at = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0);
+        let n = Self::ORDER.len();
+        Self::ORDER[if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        }]
+    }
+}
+
+/// The Build dialog: what `usecase::agent::prepare_build` offered, what is
+/// chosen of it, and the first message as written.
+#[derive(Debug, Clone)]
+pub struct BuildForm {
+    pub draft: crate::core::usecase::agent::BuildDraft,
+    /// Into `draft.agents`; `None` while no agent is chosen.
+    pub agent: Option<usize>,
+    /// Into `draft.terminals`.
+    pub terminal: usize,
+    /// Into `draft.repositories`.
+    pub repository: usize,
+    pub description: Input,
+    pub field: BuildField,
+}
+
+impl BuildForm {
+    /// The dialog on `draft`, its defaults chosen.
+    pub fn new(draft: crate::core::usecase::agent::BuildDraft) -> Self {
+        let agent = draft
+            .agent
+            .as_ref()
+            .and_then(|agent| draft.agents.iter().position(|a| a == agent));
+        let terminal = draft
+            .terminals
+            .iter()
+            .position(|t| *t == draft.terminal)
+            .unwrap_or(0);
+        let repository = draft
+            .repositories
+            .iter()
+            .position(|r| *r == draft.repository)
+            .unwrap_or(0);
+        let mut description = Input::with(&draft.prompt);
+        description.home();
+        Self {
+            agent,
+            terminal,
+            repository,
+            description,
+            field: BuildField::Agent,
+            draft,
+        }
+    }
+
+    /// Move the choice of the focused part by `delta`, wrapping round. The
+    /// description has no choice to move.
+    pub fn cycle(&mut self, delta: isize) {
+        fn moved(at: usize, len: usize, delta: isize) -> usize {
+            let len = len.max(1) as isize;
+            (((at as isize + delta) % len + len) % len) as usize
+        }
+        match self.field {
+            BuildField::Agent => {
+                let len = self.draft.agents.len();
+                self.agent = Some(match self.agent {
+                    Some(at) => moved(at, len, delta),
+                    None if delta < 0 => len.saturating_sub(1),
+                    None => 0,
+                });
+            }
+            BuildField::Environment => {
+                self.terminal = moved(self.terminal, self.draft.terminals.len(), delta);
+            }
+            BuildField::Repository => {
+                self.repository = moved(self.repository, self.draft.repositories.len(), delta);
+            }
+            BuildField::Description => {}
+        }
+    }
+
+    /// What was chosen, each part left `None` where it is what the
+    /// settings give, so the build decides as it would without the dialog.
+    pub fn choice(&self) -> crate::core::entity::BuildChoice {
+        let harness = self.agent.map(|at| self.draft.agents[at].clone());
+        let terminal = self.draft.terminals[self.terminal];
+        let repository = self.draft.repositories[self.repository].clone();
+        crate::core::entity::BuildChoice {
+            harness: harness.filter(|h| Some(h) != self.draft.agent.as_ref()),
+            terminal: (terminal != self.draft.terminal).then_some(terminal),
+            repository: (repository != self.draft.repository).then_some(repository),
+            prompt: (self.description.value != self.draft.prompt)
+                .then(|| self.description.value.clone()),
+        }
+    }
+}

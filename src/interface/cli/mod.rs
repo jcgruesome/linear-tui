@@ -40,6 +40,9 @@
 //!   TUI; the command line is the agent's side of them
 //! - `agent::agent_for`, `agent::jump`: agents in terminals on the person's desktop, or in a pane of the TUI,
 //!   shown only at the person's own keyboard (`lineup tui` is refused)
+//! - `agent::prepare_build`: fills the TUI's Build dialog; `issue build`
+//!   takes the same choices as options (`--agent`, `--environment`,
+//!   `--repository`)
 //! - `agent::dock`: moves terminals on the person's desktop beside a running
 //!   TUI, at the person's own keyboard only
 //! - `agent::scroll`: reading back an agent's terminal in a pane of the TUI; the command line has no pane

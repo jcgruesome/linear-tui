@@ -948,3 +948,39 @@ fn a_tall_section_scrolls_to_keep_the_selected_row_in_view() {
     assert!(text.contains(&first), "{first:?} is out of view\n{text}");
     assert!(!text.contains(&last), "{last:?} still shows\n{text}");
 }
+
+/// The Build dialog shows the issue, each choice by name, and the message
+/// it starts from.
+#[test]
+fn the_build_dialog_shows_its_choices_and_message() {
+    use crate::core::entity::Terminal;
+    use crate::core::usecase::agent::BuildDraft;
+    use crate::interface::tui::app::{BuildForm, InputMode};
+    let mut app = app();
+    app.view.build_form = Some(BuildForm::new(BuildDraft {
+        issue_id: "i1".into(),
+        identifier: "ENG-1".into(),
+        agents: vec!["claude".into(), "custom".into()],
+        agent: Some("claude".into()),
+        terminals: vec![Terminal::Embedded, Terminal::Cmux],
+        terminal: Terminal::Cmux,
+        repositories: vec!["/r/acme-app".into()],
+        repository: "/r/acme-app".into(),
+        prompt: "Work on ENG-1: Fix the build".into(),
+    }));
+    app.view.input_mode = InputMode::Build;
+    let text = screen_text(&render(&mut app, 100, 30));
+    for want in [
+        "Build ENG-1",
+        "Agent",
+        "Claude Code",
+        "Environment",
+        "A cmux workspace",
+        "Repository",
+        "/r/acme-app",
+        "What to build",
+        "Work on ENG-1: Fix the build",
+    ] {
+        assert!(text.contains(want), "{want:?} missing:\n{text}");
+    }
+}

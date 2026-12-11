@@ -1,6 +1,6 @@
 # Build: aligning Lineup's hand-off with Linear's
 
-Status: approved by James, 2026-12-11.
+Status: approved by James, 2026-12-11. Built in #49 (rename) and the Build dialog PR.
 
 ## Why
 

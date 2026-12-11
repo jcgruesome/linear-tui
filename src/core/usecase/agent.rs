@@ -4,7 +4,8 @@
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
 //! opens a hosted agent's pane inside lineup, or [`dock`]s a cmux agent
-//! beside it, for a person only. [`build`] starts a new agent on an issue, and
+//! beside it, for a person only. [`prepare_build`] fills the Build dialog,
+//! [`build`] starts a new agent on an issue, and
 //! [`build_started`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by lineup itself.
 //! [`scroll`] says where a scroll in a hosted agent's pane goes.
@@ -17,11 +18,12 @@ use std::path::Path;
 use super::{Refusal, issue};
 use crate::core::entity::cmux::Place as TreePlace;
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, BuildSettings, CUSTOM, Checkout, Cmux,
-    CmuxLaunch, CmuxStep, CmuxTree, Dock, Docked, Embedded, GitCheck, HostStart, Hosted, Inspect,
-    Issue, IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom, Show, Starter, StateType,
-    Terminal, WorkflowState, WorktreeKind, WorktreePlan, commands, harness, is_branch_name,
-    is_identifier, is_issue_worktree, is_surface, plain_words, slug, worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, BuildChoice, BuildSettings, CUSTOM, Checkout,
+    Cmux, CmuxLaunch, CmuxStep, CmuxTree, Dock, Docked, Embedded, GitCheck, HARNESS_CHOICES,
+    HostStart, Hosted, Inspect, Issue, IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom,
+    Show, Starter, StateType, TERMINALS, Terminal, WorkflowState, WorktreeKind, WorktreePlan,
+    commands, harness, is_branch_name, is_identifier, is_issue_worktree, is_surface, plain_words,
+    slug, worktree_path,
 };
 use crate::core::store::Store;
 use crate::name::COMMAND;
@@ -602,10 +604,16 @@ pub fn build(
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
-    settings: &BuildSettings,
+    (settings, choice): (&BuildSettings, &BuildChoice),
     panes: bool,
     looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
+    let team = store
+        .issue(issue_id)
+        .map(|issue| team_of(&issue.identifier).to_string())
+        .unwrap_or_default();
+    let settings = &settings.with_choice(&team, choice);
+    let prompt = choice.prompt.as_deref();
     match settings.terminal {
         Terminal::Command => {
             let command = settings
@@ -618,7 +626,7 @@ pub fn build(
                 command: settings.here_command.as_deref(),
                 profile: settings.here_profile.as_ref(),
             })?;
-            let (prompt, notes) = prompt_for(issue, notes);
+            let (prompt, notes) = prompt_or(prompt, issue, notes);
             Ok(Request::Launch(Launch {
                 starter: Starter::Command(command.to_string()),
                 issue_id: issue_id.clone(),
@@ -635,7 +643,7 @@ pub fn build(
             Place::Embedded { panes },
             store,
             agents,
-            notes,
+            (notes, prompt),
             issue_id,
             settings,
             looked,
@@ -644,7 +652,7 @@ pub fn build(
             Place::Cmux,
             store,
             agents,
-            notes,
+            (notes, prompt),
             issue_id,
             settings,
             looked,
@@ -704,13 +712,102 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     (prompt, about.len())
 }
 
+/// The first message the Build dialog wrote, else [`prompt_for`]'s; the
+/// notes about the issue count as given either way, since the dialog
+/// starts from them.
+fn prompt_or(written: Option<&str>, issue: &Issue, notes: &Notes) -> (String, usize) {
+    let (drafted, count) = prompt_for(issue, notes);
+    (written.map_or(drafted, String::from), count)
+}
+
+/// The team key of an issue identifier: `ENG` for `ENG-42`.
+fn team_of(identifier: &str) -> &str {
+    identifier
+        .rsplit_once('-')
+        .map_or(identifier, |(key, _)| key)
+}
+
+/// What the Build dialog offers for an issue, and what it starts on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildDraft {
+    pub issue_id: IssueId,
+    pub identifier: String,
+    /// Every agent, as `harness` values, in the order the settings offer them.
+    pub agents: Vec<String>,
+    /// The repository's agent, when its settings give one.
+    pub agent: Option<String>,
+    /// Where an agent can start in this copy of Lineup.
+    pub terminals: Vec<Terminal>,
+    pub terminal: Terminal,
+    /// The team's repositories, or the one Lineup runs in.
+    pub repositories: Vec<std::path::PathBuf>,
+    pub repository: std::path::PathBuf,
+    /// The first message, as a build would send it.
+    pub prompt: String,
+}
+
+/// **Prepare a build** (`b`): what the Build dialog offers, and what it
+/// starts on.
+///
+/// Refused as a build is, before anything is offered: until Linear has
+/// said who the user is, for an issue lineup does not hold, and for one an
+/// agent already works on. Every agent is offered, the repository's own
+/// (from its settings) chosen; with none set, none is chosen. Every place
+/// an agent starts is offered, but Lineup's own terminal only in a copy of
+/// Lineup that has it; the one the settings give is chosen, else the
+/// first offered. The repositories offered are the team's, or the one
+/// Lineup runs in when the team has none, the one a build would use
+/// chosen. The first message is the one a build would send: the issue,
+/// its link, and the notes about it.
+pub fn prepare_build(
+    store: &Store,
+    agents: &[AgentLink],
+    notes: &Notes,
+    issue_id: &IssueId,
+    settings: &BuildSettings,
+    panes: bool,
+) -> Result<BuildDraft, Refusal> {
+    let issue = issue_to_build(store, agents, issue_id)?;
+    let team = team_of(&issue.identifier);
+    let (repository, _) = settings.repository_for(team);
+    let repositories = match settings.teams.get(team).filter(|list| !list.is_empty()) {
+        Some(list) => list.clone(),
+        None => vec![settings.here.clone()],
+    };
+    let terminals: Vec<Terminal> = TERMINALS
+        .iter()
+        .filter_map(|id| Terminal::from_id(id))
+        .filter(|terminal| panes || *terminal != Terminal::Embedded)
+        .collect();
+    let terminal = if terminals.contains(&settings.terminal) {
+        settings.terminal
+    } else {
+        terminals[0]
+    };
+    let agent = match settings.terminal {
+        Terminal::Command => settings.here_harness.clone(),
+        _ => settings.resolve(&repository).harness,
+    };
+    Ok(BuildDraft {
+        issue_id: issue_id.clone(),
+        identifier: issue.identifier.clone(),
+        agents: HARNESS_CHOICES.iter().map(|id| id.to_string()).collect(),
+        agent,
+        terminals,
+        terminal,
+        repositories,
+        repository,
+        prompt: prompt_for(issue, notes).0,
+    })
+}
+
 /// The half of [`build`] that runs lineup's own launcher, in its own
 /// terminal or in cmux.
 fn own_launcher(
     place: Place,
     store: &Store,
     agents: &[AgentLink],
-    notes: &Notes,
+    (notes, prompt): (&Notes, Option<&str>),
     issue_id: &IssueId,
     settings: &BuildSettings,
     looked: Option<&Checkout>,
@@ -724,9 +821,7 @@ fn own_launcher(
         return Err(Refusal::NotAnIdentifier(identifier.clone()));
     }
     let cmux = (place == Place::Cmux).then(|| settings.cmux.clone());
-    let team = identifier
-        .rsplit_once('-')
-        .map_or(identifier.as_str(), |(key, _)| key);
+    let team = team_of(identifier);
     let (repository, from) = settings.repository_for(team);
     let resolved = settings.resolve(&repository);
     let harness = resolved.harness.as_deref().ok_or(Refusal::NoHarness)?;
@@ -752,7 +847,7 @@ fn own_launcher(
         }
         _ => {}
     }
-    let (mut prompt, notes) = prompt_for(issue, notes);
+    let (mut prompt, notes) = prompt_or(prompt, issue, notes);
     // Counted with the worktree line, which most launches end with.
     if prompt.len() + 2 + WORKTREE_LINE.len() > PROMPT_LIMIT {
         return Err(Refusal::PromptTooLong(identifier.clone()));
@@ -1489,7 +1584,10 @@ mod tests {
             &[],
             notes,
             &eng_42(),
-            &command_mode(Some("run"), &Chosen::default()),
+            (
+                &command_mode(Some("run"), &Chosen::default()),
+                &BuildChoice::default(),
+            ),
             false,
             None,
         ) {
@@ -1521,7 +1619,10 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(None, &Chosen::default()),
+                (
+                    &command_mode(None, &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             ),
@@ -1536,7 +1637,7 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            &command_mode(Some("run"), chosen),
+            (&command_mode(Some("run"), chosen), &BuildChoice::default()),
             false,
             None,
         )
@@ -1716,7 +1817,7 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(None, &chosen),
+                (&command_mode(None, &chosen), &BuildChoice::default()),
                 false,
                 None,
             ),
@@ -1739,7 +1840,10 @@ mod tests {
                 &agents,
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(Some("run"), &Chosen::default()),
+                (
+                    &command_mode(Some("run"), &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             ),
@@ -1758,7 +1862,10 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(Some("run"), &Chosen::default()),
+                (
+                    &command_mode(Some("run"), &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             ),
@@ -2127,7 +2234,7 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            &command_mode(Some("run"), &chosen),
+            (&command_mode(Some("run"), &chosen), &BuildChoice::default()),
             false,
             None,
         ) {
@@ -2168,7 +2275,10 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &IssueId::from("elsewhere"),
-                &command_mode(Some("run"), &Chosen::default()),
+                (
+                    &command_mode(Some("run"), &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             ),
@@ -2286,7 +2396,7 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            settings,
+            (settings, &BuildChoice::default()),
             true,
             looked,
         )
@@ -2298,6 +2408,145 @@ mod tests {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
         }
+    }
+
+    /// A build of ENG-42 in lineup's own terminal with `choice`, found as
+    /// `looked`.
+    fn chosen_launch(settings: &BuildSettings, choice: &BuildChoice, looked: &Checkout) -> Launch {
+        match build(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            (settings, choice),
+            true,
+            Some(looked),
+        ) {
+            Ok(Request::Launch(launch)) => launch,
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    /// The Build dialog offers every agent and chooses the repository's
+    /// own, offers the team's repositories and the one a build would use,
+    /// and starts from the message a build would send.
+    #[test]
+    fn a_build_draft_offers_every_agent_and_the_teams_repositories() {
+        let settings = settings(WorktreeKind::Git);
+        let draft = prepare_build(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            &settings,
+            true,
+        )
+        .unwrap();
+        assert_eq!(draft.identifier, "ENG-42");
+        assert_eq!(draft.agents.len(), HARNESS_CHOICES.len());
+        assert_eq!(draft.agent.as_deref(), Some("goose"));
+        assert_eq!(draft.repositories, [PathBuf::from("/r/acme-app")]);
+        assert_eq!(draft.repository, PathBuf::from("/r/acme-app"));
+        assert_eq!(draft.terminal, Terminal::Embedded);
+        assert!(
+            draft.prompt.starts_with("Work on ENG-42"),
+            "{}",
+            draft.prompt
+        );
+    }
+
+    /// Lineup's own terminal is not offered in a copy of Lineup without it.
+    #[test]
+    fn a_build_draft_without_the_embedded_terminal_does_not_offer_it() {
+        let settings = settings(WorktreeKind::Git);
+        let draft = prepare_build(
+            &store_in_acme(),
+            &[],
+            &Notes::default(),
+            &eng_42(),
+            &settings,
+            false,
+        )
+        .unwrap();
+        assert!(!draft.terminals.contains(&Terminal::Embedded));
+        assert_eq!(draft.terminal, draft.terminals[0]);
+    }
+
+    /// The Build dialog is refused, as a build is, for an issue an agent
+    /// already works on.
+    #[test]
+    fn a_build_draft_is_refused_for_an_issue_with_an_agent() {
+        let agents = [found_on("ENG-42", "p1", AgentSource::Herdr)];
+        let settings = settings(WorktreeKind::Git);
+        assert_eq!(
+            prepare_build(
+                &store_in_acme(),
+                &agents,
+                &Notes::default(),
+                &eng_42(),
+                &settings,
+                true
+            ),
+            Err(Refusal::AgentAlreadyOn("ENG-42".into()))
+        );
+    }
+
+    /// An agent chosen in the dialog starts in place of the repository's,
+    /// without the profile folder that belongs to the repository's; the
+    /// written message replaces the drafted one.
+    #[test]
+    fn a_chosen_agent_starts_without_another_agents_profile_folder() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.repositories = vec![(
+            PathBuf::from("/r/acme-app"),
+            RepoSettings {
+                harness: Some("codex".into()),
+                harness_profile: Some(folder("/p/codex-acme")),
+                ..RepoSettings::default()
+            },
+        )];
+        let choice = BuildChoice {
+            harness: Some("claude".into()),
+            prompt: Some("Fix the flaky test".into()),
+            ..BuildChoice::default()
+        };
+        let found = Checkout {
+            program: "claude".into(),
+            ..checkout()
+        };
+        let launch = chosen_launch(&settings, &choice, &found);
+        let agent = launch.agent.unwrap();
+        assert_eq!(agent.command, words(&["claude"]));
+        assert_eq!(agent.profile, None);
+        assert!(
+            launch.prompt.starts_with("Fix the flaky test"),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    /// Choosing the agent the repository already has keeps its folder.
+    #[test]
+    fn choosing_the_repositorys_own_agent_keeps_its_folder() {
+        let mut settings = settings(WorktreeKind::Git);
+        settings.repositories = vec![(
+            PathBuf::from("/r/acme-app"),
+            RepoSettings {
+                harness: Some("codex".into()),
+                harness_profile: Some(folder("/p/codex-acme")),
+                ..RepoSettings::default()
+            },
+        )];
+        let choice = BuildChoice {
+            harness: Some("codex".into()),
+            ..BuildChoice::default()
+        };
+        let found = Checkout {
+            program: "codex".into(),
+            ..checkout()
+        };
+        let agent = chosen_launch(&settings, &choice, &found).agent.unwrap();
+        assert_eq!(agent.profile, Some(("CODEX_HOME", folder("/p/codex-acme"))));
     }
 
     /// What an embedded launch says of how it starts.
@@ -2320,7 +2569,7 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &settings(WorktreeKind::Git),
+                (&settings(WorktreeKind::Git), &BuildChoice::default()),
                 false,
                 None
             ),
@@ -2377,7 +2626,7 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &settings(WorktreeKind::Git),
+                (&settings(WorktreeKind::Git), &BuildChoice::default()),
                 true,
                 None
             ),
@@ -2398,7 +2647,7 @@ mod tests {
                     &[],
                     &Notes::default(),
                     &eng_42(),
-                    &settings(WorktreeKind::Git),
+                    (&settings(WorktreeKind::Git), &BuildChoice::default()),
                     true,
                     None
                 ),
@@ -2421,7 +2670,7 @@ mod tests {
                 &[],
                 notes,
                 &eng_42(),
-                &settings(WorktreeKind::Git),
+                (&settings(WorktreeKind::Git), &BuildChoice::default()),
                 true,
                 None,
             )
@@ -3426,7 +3675,7 @@ mod tests {
             &[],
             &Notes::default(),
             &eng_42(),
-            settings,
+            (settings, &BuildChoice::default()),
             false,
             looked,
         )
@@ -3516,7 +3765,7 @@ mod tests {
                 &[],
                 &Notes::default(),
                 &eng_42(),
-                &cmux_settings(WorktreeKind::Git),
+                (&cmux_settings(WorktreeKind::Git), &BuildChoice::default()),
                 false,
                 None,
             ),
@@ -3788,7 +4037,10 @@ mod tests {
                 &exited,
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(Some("run"), &Chosen::default()),
+                (
+                    &command_mode(Some("run"), &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             )
@@ -3838,7 +4090,10 @@ mod tests {
                 &rows.links,
                 &Notes::default(),
                 &eng_42(),
-                &command_mode(Some("run"), &Chosen::default()),
+                (
+                    &command_mode(Some("run"), &Chosen::default()),
+                    &BuildChoice::default()
+                ),
                 false,
                 None,
             )

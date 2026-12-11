@@ -148,6 +148,8 @@ pub enum InputMode {
     Search,
     Comment,
     NewIssue,
+    /// The Build dialog (`b`).
+    Build,
     /// Typing a note for the agent.
     Note,
     /// Renaming an issue.
@@ -259,6 +261,9 @@ pub struct App {
     /// at, or its agent has not started), and whose hands asked for it: a
     /// person at the keyboard, or the control channel.
     pub building: Option<(IssueId, Hands)>,
+    /// What the Build dialog chose for the build under way; the default
+    /// (the settings as they are) for one asked without it.
+    pub build_choice: crate::core::entity::BuildChoice,
     /// A snapshot being reopened, while it still has steps to take.
     restore: Option<restore::Restore>,
     /// The signed-in Linear workspaces, as the main loop read them.
@@ -383,6 +388,7 @@ impl App {
             agents_command: None,
             show: None,
             building: None,
+            build_choice: Default::default(),
             restore: None,
             workspaces: Vec::new(),
             switch_to: None,

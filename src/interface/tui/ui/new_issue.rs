@@ -96,7 +96,7 @@ fn field_block(label: &str, field: FormField, focused: FormField, th: &Theme) ->
         .title_style(Style::default().fg(if active { th.accent } else { th.text_dim }))
 }
 
-fn centered(width: u16, height: u16, area: Rect) -> Rect {
+pub(super) fn centered(width: u16, height: u16, area: Rect) -> Rect {
     let width = width.min(area.width.saturating_sub(2));
     let height = height.min(area.height.saturating_sub(2));
     let v = Layout::vertical([Constraint::Length(height)])

@@ -498,7 +498,13 @@ team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 ## `lineup issue build <ID> [--note <text>] [--json]`
 
 Starts a coding agent on the issue, where `agent.terminal` for the current
-directory says ([configuration.md](configuration.md#agent)):
+directory says ([configuration.md](configuration.md#agent)). Three options
+choose as the TUI's Build dialog does, in place of the settings, each
+refused by name before Linear is asked when it is not one of its values:
+`--agent <agent>` (a `harness` value: `claude`, `codex`, … or `custom`),
+`--environment <embedded|command|cmux>`, and `--repository <path>` (`~`
+and relative paths resolved). Another agent than the repository's starts
+without the repository's profile folder.
 
 - **`embedded`** (the default with no `build_command`): in Lineup's own
   terminal, with no script. It looks at the repository of the issue's team
