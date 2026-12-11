@@ -205,7 +205,7 @@ wins there:
 harness_profile = "~/.claude-acme"
 ```
 
-A build to `~/dev/acme-app` then starts Claude Code with
+A build in `~/dev/acme-app` then starts Claude Code with
 `CLAUDE_CONFIG_DIR` set to the full path of `~/.claude-acme`, and the status
 line names the folder (`ENG-42: building with Claude Code under
 ~/.claude-acme`). The folder must exist and be a full path or start with `~/`;

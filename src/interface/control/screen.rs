@@ -51,7 +51,7 @@ pub struct ScreenReport {
     /// The palette commands that apply here, by title (`lineup tui run`).
     pub commands: Vec<CommandEntry>,
     /// What lineup did not do because nobody is at the desktop: pages
-    /// it would have opened in a browser, builds to herdr.
+    /// it would have opened in a browser, requests to herdr.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
 }

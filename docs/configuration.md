@@ -463,7 +463,7 @@ account.
 
 Lineup never adds a flag that skips an agent's trust or permission prompts.
 Each agent runs with its own defaults. An agent that stops to ask (a trust or
-permission prompt) waits for you, so a build to a hosted agent (`host.sh`)
+permission prompt) waits for you, so a build with a hosted agent (`host.sh`)
 that has no pane open can wait unseen. Settle those prompts before a build:
 open the agent once in the repository to trust it, or set the agent's own
 option in its own configuration.
