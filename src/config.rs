@@ -1,9 +1,9 @@
+use crate::core::entity::{
+    BuildSettings, RepoSettings, TERMINALS, Terminal, WORKTREES, WorktreeKind,
+};
 use crate::core::entity::{DEFAULT_LEAVE_KEY, PaneKey};
 use crate::core::entity::{
     HARNESS_CHOICES, ProfileFolder, is_full_path, is_program, is_team_key, plain_words,
-};
-use crate::core::entity::{
-    HandoffSettings, RepoSettings, TERMINALS, Terminal, WORKTREES, WorktreeKind,
 };
 use crate::core::usecase::settings;
 use crate::name;
@@ -44,7 +44,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
         &[
             "control",
             "leave_key",
-            "handoff",
+            "build_command",
             "agents",
             "show",
             "harness",
@@ -82,7 +82,7 @@ pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u16> = 18..=48;
 /// The keys a `[workspaces."<path>"]` table understands.
 const WORKSPACE_KEYS: &[&str] = &[
     "team",
-    "handoff",
+    "build_command",
     "agents",
     "show",
     "harness",
@@ -113,16 +113,16 @@ pub struct TeamConfig {
 pub struct WorkspaceConfig {
     /// The team to open on, by name or key.
     pub team: Option<String>,
-    /// The hand-off command for this directory, in place of `[agent]`'s.
+    /// The build command for this directory, in place of `[agent]`'s.
     #[serde(default)]
-    pub handoff: Option<String>,
+    pub build_command: Option<String>,
     /// The command that lists the agents, in place of `[agent]`'s.
     #[serde(default)]
     pub agents: Option<String>,
     /// The command that shows an agent, in place of `[agent]`'s.
     #[serde(default)]
     pub show: Option<String>,
-    /// The coding agent a hand-off starts here, in place of `[agent]`'s.
+    /// The coding agent a build starts here, in place of `[agent]`'s.
     #[serde(default)]
     pub harness: Option<String>,
     /// The words of a `custom` agent here, in place of `[agent]`'s.
@@ -132,7 +132,7 @@ pub struct WorkspaceConfig {
     /// The agent's profile folder here, in place of `[agent]`'s.
     #[serde(default)]
     pub harness_profile: Option<String>,
-    /// Where a hand-off starts its agent here, in place of `[agent]`'s:
+    /// Where a build starts its agent here, in place of `[agent]`'s:
     /// one of `TERMINALS`. Checked when the file is loaded.
     #[serde(default)]
     pub terminal: Option<String>,
@@ -159,9 +159,9 @@ pub struct AgentConfig {
     #[serde(default = "default_true")]
     pub control: bool,
     /// The shell command that starts a coding agent on an issue
-    /// (`lineup issue handoff`). Unset, there is no hand-off.
+    /// (`lineup issue build`). Unset, there is no build.
     #[serde(default)]
-    pub handoff: Option<String>,
+    pub build_command: Option<String>,
     /// The shell command that prints the agents at work, as JSON in the
     /// shape of the herdr plugin's `agents.json`. Outside herdr it is how
     /// lineup knows which issues have an agent.
@@ -171,7 +171,7 @@ pub struct AgentConfig {
     /// it back (`g w` outside herdr).
     #[serde(default)]
     pub show: Option<String>,
-    /// The coding agent a hand-off starts: one of the ids in
+    /// The coding agent a build starts: one of the ids in
     /// `HARNESS_CHOICES`. Checked when the file is loaded.
     #[serde(default)]
     pub harness: Option<String>,
@@ -181,7 +181,7 @@ pub struct AgentConfig {
     /// The folder the agent keeps its account in.
     #[serde(default)]
     pub harness_profile: Option<String>,
-    /// Where a hand-off starts its agent: one of `TERMINALS`. Checked when
+    /// Where a build starts its agent: one of `TERMINALS`. Checked when
     /// the file is loaded.
     #[serde(default)]
     pub terminal: Option<String>,
@@ -227,7 +227,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             control: true,
-            handoff: None,
+            build_command: None,
             agents: None,
             show: None,
             harness: None,
@@ -290,7 +290,7 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 /// `path` with a leading `~/` taken as `home`. With no home directory found,
-/// the path is left as written: a hand-off refuses a profile folder still
+/// the path is left as written: a build refuses a profile folder still
 /// written from `~/` with a message that names the missing home.
 fn expand_home_with(path: &str, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~/"), home) {
@@ -714,17 +714,17 @@ impl Config {
             .map_or_else(|| home_relative(workspace), String::from)
     }
 
-    /// The hand-off command for `workspace` (or `cwd`): the directory's own,
+    /// The build command for `workspace` (or `cwd`): the directory's own,
     /// else the one under `[agent]`. A blank command counts as none.
-    pub fn handoff_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
+    pub fn build_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         self.workspace(workspace, cwd)
-            .and_then(|entry| set(&entry.handoff))
-            .or_else(|| set(&self.agent.handoff))
+            .and_then(|entry| set(&entry.build_command))
+            .or_else(|| set(&self.agent.build_command))
     }
 
-    /// Where a hand-off for `workspace` (or `cwd`) starts its agent: the
+    /// Where a build for `workspace` (or `cwd`) starts its agent: the
     /// directory's own `terminal`, else `[agent]`'s, else the rule: the
-    /// hand-off command when one is set for the directory, else lineup's
+    /// build command when one is set for the directory, else lineup's
     /// own terminal. A blank value counts as none.
     pub fn terminal(&self, workspace: &Path, cwd: &Path) -> Terminal {
         let set_here = self
@@ -734,21 +734,21 @@ impl Config {
         match set_here {
             Some(id) => Terminal::from_id(id)
                 .unwrap_or_else(|| panic!("terminal {id:?} passed the load's check")),
-            None if self.handoff_command(workspace, cwd).is_some() => Terminal::Command,
+            None if self.build_command(workspace, cwd).is_some() => Terminal::Command,
             None => Terminal::Embedded,
         }
     }
 
-    /// Everything a hand-off judges, for lineup run in `cwd` of the
+    /// Everything a build judges, for lineup run in `cwd` of the
     /// repository `workspace`. `here` is `workspace`; it, each team's
     /// repositories, and each directory's path are expanded from `~/` and
     /// resolved as [`Config::workspace_key`] resolves them, a path that does
     /// not exist kept as written so a refusal can name it. The values for
     /// `terminal = "command"` are those of the accessors above.
-    pub fn handoff_settings(&self, workspace: &Path, cwd: &Path) -> HandoffSettings {
-        HandoffSettings {
+    pub fn build_settings(&self, workspace: &Path, cwd: &Path) -> BuildSettings {
+        BuildSettings {
             terminal: self.terminal(workspace, cwd),
-            handoff: self.handoff_command(workspace, cwd).map(String::from),
+            build_command: self.build_command(workspace, cwd).map(String::from),
             here_harness: self.harness(workspace, cwd).map(String::from),
             here_profile: self.harness_profile(workspace, cwd),
             here_command: self.harness_command(workspace, cwd).map(String::from),
@@ -808,7 +808,7 @@ impl Config {
         }
     }
 
-    /// The coding agent a hand-off starts for `workspace` (or `cwd`): the
+    /// The coding agent a build starts for `workspace` (or `cwd`): the
     /// directory's own, else the one under `[agent]`. A blank one counts as
     /// none.
     pub fn harness(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
@@ -834,7 +834,7 @@ impl Config {
 
     /// [`Config::cmux_program`], with `home` as the home directory. A home
     /// that is not UTF-8 is not used: the program stays as written, and a
-    /// hand-off then refuses it naming `agent.cmux`.
+    /// build then refuses it naming `agent.cmux`.
     fn cmux_program_with(&self, home: Option<&Path>) -> String {
         let program = set(&self.agent.cmux).unwrap_or("cmux");
         match (program.strip_prefix("~/"), home.and_then(Path::to_str)) {
@@ -858,14 +858,14 @@ impl Config {
         })
     }
 
-    /// The command that lists the agents, chosen as the hand-off command is.
+    /// The command that lists the agents, chosen as the build command is.
     pub fn agents_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.agents))
             .or_else(|| set(&self.agent.agents))
     }
 
-    /// The command that shows an agent, chosen as the hand-off command is.
+    /// The command that shows an agent, chosen as the build command is.
     pub fn show_command(&self, workspace: &Path, cwd: &Path) -> Option<&str> {
         self.workspace(workspace, cwd)
             .and_then(|entry| set(&entry.show))
@@ -883,7 +883,7 @@ impl Config {
     }
 }
 
-/// The hand-off settings one entry sets, a blank value counting as none,
+/// The build settings one entry sets, a blank value counting as none,
 /// the home directory expanded in its folders. A worktree value has passed
 /// the load's check ([`Config::parse`]), so one off the list is a bug.
 fn repo_settings(
@@ -1491,29 +1491,30 @@ mod tests {
         assert!(config.workspace(Path::new("/a"), Path::new("/b")).is_none());
     }
 
-    /// A `handoff` under `[agent]` is the command for every directory.
+    /// A `build` under `[agent]` is the command for every directory.
     #[test]
-    fn the_agent_handoff_command_applies_everywhere() {
-        let config = Config::parse("[agent]\nhandoff = \"run-agent\"\n").unwrap();
+    fn the_agent_build_command_applies_everywhere() {
+        let config = Config::parse("[agent]\nbuild_command = \"run-agent\"\n").unwrap();
         assert_eq!(
-            config.handoff_command(Path::new("/r"), Path::new("/r")),
+            config.build_command(Path::new("/r"), Path::new("/r")),
             Some("run-agent")
         );
         assert!(config.warnings.is_empty());
     }
 
-    /// A workspace's own `handoff` wins over the one under `[agent]`.
+    /// A workspace's own `build` wins over the one under `[agent]`.
     #[test]
-    fn a_workspaces_handoff_command_wins() {
-        let config =
-            Config::parse("[agent]\nhandoff = \"a\"\n[workspaces.\"/r\"]\nhandoff = \"b\"\n")
-                .unwrap();
+    fn a_workspaces_build_command_wins() {
+        let config = Config::parse(
+            "[agent]\nbuild_command = \"a\"\n[workspaces.\"/r\"]\nbuild_command = \"b\"\n",
+        )
+        .unwrap();
         assert_eq!(
-            config.handoff_command(Path::new("/r"), Path::new("/r")),
+            config.build_command(Path::new("/r"), Path::new("/r")),
             Some("b")
         );
         assert_eq!(
-            config.handoff_command(Path::new("/x"), Path::new("/x")),
+            config.build_command(Path::new("/x"), Path::new("/x")),
             Some("a")
         );
         assert!(config.warnings.is_empty());
@@ -1521,16 +1522,13 @@ mod tests {
 
     /// With neither set there is no command, and an empty one counts as none.
     #[test]
-    fn no_handoff_command_unless_one_is_set() {
+    fn no_build_command_unless_one_is_set() {
         assert_eq!(
-            Config::default().handoff_command(Path::new("/r"), Path::new("/r")),
+            Config::default().build_command(Path::new("/r"), Path::new("/r")),
             None
         );
-        let blank = Config::parse("[agent]\nhandoff = \"  \"\n").unwrap();
-        assert_eq!(
-            blank.handoff_command(Path::new("/r"), Path::new("/r")),
-            None
-        );
+        let blank = Config::parse("[agent]\nbuild_command = \"  \"\n").unwrap();
+        assert_eq!(blank.build_command(Path::new("/r"), Path::new("/r")), None);
     }
 
     /// A directory's own agent wins over the one under `[agent]`.
@@ -1600,7 +1598,7 @@ mod tests {
     }
 
     /// A leading `~/` is the home directory found; with none found, the
-    /// path is left as written, `~/` and all, for the hand-off to refuse
+    /// path is left as written, `~/` and all, for the build to refuse
     /// with its own message.
     #[test]
     fn a_leading_tilde_is_left_as_written_without_a_home() {
@@ -1693,10 +1691,10 @@ mod tests {
         assert!(config.warnings.is_empty(), "{:?}", config.warnings);
     }
 
-    /// The commands that list and show agents are chosen as the hand-off
+    /// The commands that list and show agents are chosen as the build
     /// command is: the directory's own wins, and a blank one counts as none.
     #[test]
-    fn the_agents_and_show_commands_follow_the_hand_off_rules() {
+    fn the_agents_and_show_commands_follow_the_build_rules() {
         let config = Config::parse(
             "[agent]\nagents = \"list\"\nshow = \"show\"\n\
              [workspaces.\"/r\"]\nagents = \"list-here\"\nshow = \" \"\n",
@@ -1775,15 +1773,15 @@ mod tests {
         assert!(config.warnings.is_empty(), "{:?}", config.warnings);
     }
 
-    /// Unset, where agents start is the hand-off command when one is set
+    /// Unset, where agents start is the build command when one is set
     /// (under `[agent]` or for the directory), else lineup's own terminal.
     #[test]
     fn the_terminal_follows_the_rule_when_unset() {
         let (r, other) = (Path::new("/r"), Path::new("/other"));
         assert_eq!(Config::default().terminal(r, r), Terminal::Embedded);
-        let config = Config::parse("[agent]\nhandoff = \"run\"\n").unwrap();
+        let config = Config::parse("[agent]\nbuild_command = \"run\"\n").unwrap();
         assert_eq!(config.terminal(r, r), Terminal::Command);
-        let config = Config::parse("[workspaces.\"/r\"]\nhandoff = \"run\"\n").unwrap();
+        let config = Config::parse("[workspaces.\"/r\"]\nbuild_command = \"run\"\n").unwrap();
         assert_eq!(config.terminal(r, r), Terminal::Command);
         assert_eq!(config.terminal(other, other), Terminal::Embedded);
     }
@@ -1792,7 +1790,7 @@ mod tests {
     #[test]
     fn a_directorys_terminal_wins() {
         let config = Config::parse(
-            "[agent]\nterminal = \"command\"\nhandoff = \"run\"\n\
+            "[agent]\nterminal = \"command\"\nbuild_command = \"run\"\n\
              [workspaces.\"/r\"]\nterminal = \"embedded\"\n",
         )
         .unwrap();
@@ -1843,9 +1841,9 @@ mod tests {
         assert!(text.contains(".worktree") && text.contains("jj"), "{text}");
     }
 
-    /// The hand-off's new keys are known, under `[agent]` and a directory.
+    /// The build's new keys are known, under `[agent]` and a directory.
     #[test]
-    fn the_hand_off_keys_are_known() {
+    fn the_build_keys_are_known() {
         let config = Config::parse(
             "[agent]\nterminal = \"embedded\"\nworktree = \"git\"\nworktree_dir = \"../w\"\n\
              worktree_command = \"make-lane\"\nsetup = \"pnpm install\"\n\
@@ -1860,7 +1858,7 @@ mod tests {
     /// folders `names`, each made; the scratch folder resolved.
     fn scratch_folders(name: &str, names: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "lineup-handoff-settings-{}-{name}",
+            "lineup-build-settings-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -1879,7 +1877,7 @@ mod tests {
     /// The settings carry each team's repositories, `[agent]`'s settings
     /// and each directory's, resolved.
     #[test]
-    fn handoff_settings_carry_the_teams_and_entries() {
+    fn build_settings_carry_the_teams_and_entries() {
         let root = scratch_folders("carry", &["app", "infra"]);
         let (app, infra) = (root.join("app"), root.join("infra"));
         let text = format!(
@@ -1891,7 +1889,7 @@ mod tests {
             quoted(&app),
         );
         let config = Config::parse(&text).unwrap();
-        let settings = config.handoff_settings(&app, &app);
+        let settings = config.build_settings(&app, &app);
         assert_eq!(settings.here, app);
         assert_eq!(settings.teams["ENG"], [infra.clone(), app.clone()]);
         assert_eq!(settings.general.worktree, Some(WorktreeKind::None));
@@ -1908,7 +1906,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// When the hand-off chose the repository lineup runs in, the entry
+    /// When the build chose the repository lineup runs in, the entry
     /// that applies to the folder it runs in is that repository's, as the
     /// Settings screen's "This directory" shows it: a subfolder's own entry
     /// wins over the repository root's.
@@ -1923,7 +1921,7 @@ mod tests {
             quoted(&web),
         );
         let config = Config::parse(&text).unwrap();
-        let settings = config.handoff_settings(&app, &web);
+        let settings = config.build_settings(&app, &web);
         let resolved = settings.resolve(&settings.here.clone());
         assert_eq!(resolved.harness.as_deref(), Some("codex"));
         assert_eq!(
@@ -1934,7 +1932,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Any other repository the hand-off chose takes the entry of its root,
+    /// Any other repository the build chose takes the entry of its root,
     /// never one of a folder inside it.
     #[test]
     fn another_repository_takes_the_entry_of_its_root() {
@@ -1947,7 +1945,7 @@ mod tests {
             quoted(&infra.join("sub")),
         );
         let config = Config::parse(&text).unwrap();
-        let settings = config.handoff_settings(&here, &here);
+        let settings = config.build_settings(&here, &here);
         assert_eq!(settings.resolve(&infra).harness.as_deref(), Some("pi"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1968,7 +1966,7 @@ mod tests {
             quoted(&link)
         );
         let config = Config::parse(&text).unwrap();
-        let settings = config.handoff_settings(&app, &app);
+        let settings = config.build_settings(&app, &app);
         assert_eq!(
             settings.repository_for("ENG"),
             (app.clone(), RepoFrom::Team)
@@ -1989,7 +1987,7 @@ mod tests {
             quoted(&app)
         );
         let config = Config::parse(&text).unwrap();
-        let settings = config.handoff_settings(&app, &app);
+        let settings = config.build_settings(&app, &app);
         assert_eq!(
             settings.repository_for("ENG"),
             (app.clone(), RepoFrom::Team)
@@ -1997,20 +1995,20 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// The values a command hand-off reads are today's, for the same
+    /// The values a command build reads are today's, for the same
     /// directory.
     #[test]
     fn the_command_mode_values_are_todays() {
         let config = Config::parse(
-            "[agent]\nhandoff = \"run\"\nharness = \"claude\"\nharness_profile = \"/p\"\n\
+            "[agent]\nbuild_command = \"run\"\nharness = \"claude\"\nharness_profile = \"/p\"\n\
              [workspaces.\"/r\"]\nharness = \"pi\"\nharness_profile = \"/q\"\n",
         )
         .unwrap();
         for dir in [Path::new("/r"), Path::new("/other")] {
-            let settings = config.handoff_settings(dir, dir);
+            let settings = config.build_settings(dir, dir);
             assert_eq!(
-                settings.handoff.as_deref(),
-                config.handoff_command(dir, dir)
+                settings.build_command.as_deref(),
+                config.build_command(dir, dir)
             );
             assert_eq!(settings.here_harness.as_deref(), config.harness(dir, dir));
             assert_eq!(settings.here_profile, config.harness_profile(dir, dir));
@@ -2041,7 +2039,7 @@ mod tests {
             "~/dev/app".into(),
             WorkspaceConfig {
                 team: Some("ENG".into()),
-                handoff: Some("run-agent".into()),
+                build_command: Some("run-agent".into()),
                 agents: Some("list-agents".into()),
                 show: Some("show-agent".into()),
                 harness: Some("pi".into()),
@@ -2054,7 +2052,7 @@ mod tests {
                 setup: Some("pnpm install".into()),
             },
         );
-        config.agent.handoff = Some("run-agent".into());
+        config.agent.build_command = Some("run-agent".into());
         config.agent.agents = Some("list-agents".into());
         config.agent.show = Some("show-agent".into());
         config.agent.harness = Some("custom".into());
@@ -2097,7 +2095,7 @@ mod tests {
 
     #[test]
     fn an_edit_changes_one_key_and_nothing_else() {
-        let before = "# mine\n[ui]\ntheme = \"default\"   # dark\nsidebar_width = 30\n\n[agent]\nhandoff = \"run\"\nmystery = 1\n";
+        let before = "# mine\n[ui]\ntheme = \"default\"   # dark\nsidebar_width = 30\n\n[agent]\nbuild_command = \"run\"\nmystery = 1\n";
         let after = edit(before, &["ui".into(), "theme".into()], Some("light".into())).unwrap();
         assert_eq!(after, before.replace("\"default\"", "\"light\""));
     }
@@ -2106,7 +2104,7 @@ mod tests {
     /// inside one is changed in place.
     #[test]
     fn an_edit_keeps_an_inline_table_as_written() {
-        let before = "[ui]\ntheme = \"default\"\n\n[workspaces]\n\"~/dev/app\" = { team = \"WEB\",  handoff = \"run\" }  # mine\n";
+        let before = "[ui]\ntheme = \"default\"\n\n[workspaces]\n\"~/dev/app\" = { team = \"WEB\",  build_command = \"run\" }  # mine\n";
         let after = edit(before, &key("ui.theme"), Some("light".into())).unwrap();
         assert_eq!(after, before.replace("\"default\"", "\"light\""));
 
@@ -2347,13 +2345,13 @@ mod tests {
         );
         // Literal strings, so a Windows path's backslashes stay as written.
         let config = Config::parse(&format!(
-            "[workspaces.'{}']\nteam = \"WEB\"\n\n[workspaces.'{}']\nhandoff = \"run\"\n",
+            "[workspaces.'{}']\nteam = \"WEB\"\n\n[workspaces.'{}']\nbuild_command = \"run\"\n",
             app.display(),
             docs.display()
         ))
         .unwrap();
         let entry = config.workspace(&app, &here).unwrap();
-        assert_eq!(entry.handoff.as_deref(), Some("run"));
+        assert_eq!(entry.build_command.as_deref(), Some("run"));
         assert_eq!(entry.team, None, "the team is not inherited from app");
         assert_eq!(
             config.workspace_key(&app, &here),
@@ -2574,7 +2572,7 @@ mod tests {
     #[test]
     fn removing_an_absent_key_changes_nothing() {
         let before = "# mine\n[ui]\ntheme = \"light\"\n";
-        let after = edit(before, &["agent".into(), "handoff".into()], None).unwrap();
+        let after = edit(before, &["agent".into(), "build".into()], None).unwrap();
         assert_eq!(after, before);
     }
 
@@ -2635,13 +2633,13 @@ mod tests {
         );
     }
 
-    /// The hand-off settings carry the cmux program.
+    /// The build settings carry the cmux program.
     #[test]
-    fn handoff_settings_carry_the_cmux_program() {
+    fn build_settings_carry_the_cmux_program() {
         let config = Config::parse("[agent]\ncmux = \"/opt/cmux\"\n").unwrap();
         let r = Path::new("/r");
-        assert_eq!(config.handoff_settings(r, r).cmux, "/opt/cmux");
-        assert_eq!(Config::default().handoff_settings(r, r).cmux, "cmux");
+        assert_eq!(config.build_settings(r, r).cmux, "/opt/cmux");
+        assert_eq!(Config::default().build_settings(r, r).cmux, "cmux");
     }
 
     /// A leave key that does not read as a key stops the load. No default

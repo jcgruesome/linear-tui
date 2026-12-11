@@ -29,7 +29,7 @@ const SHOWN: usize = 200;
 /// command may delete its own sooner.
 const KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// Run the hand-off command for `launch`. Returns once it has exited.
+/// Run the build command for `launch`. Returns once it has exited.
 #[cfg(unix)]
 pub async fn launch(launch: &Launch) -> Result<()> {
     use crate::infra::disk::snapshot;
@@ -38,10 +38,10 @@ pub async fn launch(launch: &Launch) -> Result<()> {
     launch_in(launch, &state_dir, &workspace, LIMIT).await
 }
 
-/// Run the hand-off command for `launch`. Returns once it has exited.
+/// Run the build command for `launch`. Returns once it has exited.
 #[cfg(not(unix))]
 pub async fn launch(_launch: &Launch) -> Result<()> {
-    anyhow::bail!("hand-off needs a Unix shell")
+    anyhow::bail!("build needs a Unix shell")
 }
 
 /// The same, with the directories and limit named, for tests.
@@ -56,13 +56,13 @@ async fn launch_in(
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let Starter::Command(command) = &launch.starter else {
-        bail!("an embedded launch is not run by a hand-off command");
+        bail!("an embedded launch is not run by a build command");
     };
     // Checked before anything is written.
     if let Some(agent) = &launch.agent {
         check_profile(agent)?;
     }
-    let dir = crate::infra::launch::file::handoff_dir(state_dir)?;
+    let dir = crate::infra::launch::file::build_dir(state_dir)?;
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-{millis}", launch.identifier);
     let prompt = dir.join(format!("{name}.md"));
@@ -143,7 +143,7 @@ pub async fn show(show: &crate::core::entity::Show) -> Result<()> {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::infra::disk::snapshot;
-    let dir = crate::infra::launch::file::handoff_dir(&snapshot::state_dir()?)?;
+    let dir = crate::infra::launch::file::build_dir(&snapshot::state_dir()?)?;
     let workspace = snapshot::workspace_of(&std::env::current_dir()?);
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let name = format!("{}-show-{millis}", show.identifier);
@@ -279,8 +279,7 @@ mod tests {
     /// An empty directory for one test, standing in for both the state
     /// directory and the workspace.
     fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lineup-handoff-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lineup-build-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(&dir).unwrap()
@@ -340,7 +339,7 @@ mod tests {
         assert_eq!(env["LINEUP_BRANCH"], launch.branch);
         assert_eq!(env["LINEUP_WORKSPACE"], dir.display().to_string());
         let prompt = PathBuf::from(&env["LINEUP_PROMPT_FILE"]);
-        assert!(prompt.starts_with(dir.join("handoff")), "{prompt:?}");
+        assert!(prompt.starts_with(dir.join("build")), "{prompt:?}");
         assert_eq!(fs::read_to_string(&prompt).unwrap(), launch.prompt);
         let mode = fs::metadata(&prompt).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -432,7 +431,7 @@ mod tests {
     #[tokio::test]
     async fn old_prompt_files_are_cleared_away() {
         let dir = scratch("prune");
-        let prompts = dir.join("handoff");
+        let prompts = dir.join("build");
         fs::create_dir_all(&prompts).unwrap();
         let aged = |name: &str, hours: u64| {
             let path = prompts.join(name);
@@ -534,7 +533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_profile_folder_that_is_missing_stops_the_hand_off() {
+    async fn a_profile_folder_that_is_missing_stops_the_build() {
         let dir = scratch("profile-missing");
         let missing = dir.join("nowhere");
         let agent = start(&["claude"], Some(("CLAUDE_CONFIG_DIR", missing.clone())));
@@ -548,14 +547,14 @@ mod tests {
         assert!(text.contains("does not exist"), "{text}");
         assert!(!dir.join("ran").exists());
         assert!(
-            !dir.join("handoff").exists()
-                || fs::read_dir(dir.join("handoff")).unwrap().next().is_none()
+            !dir.join("build").exists()
+                || fs::read_dir(dir.join("build")).unwrap().next().is_none()
         );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn a_profile_that_is_a_file_stops_the_hand_off() {
+    async fn a_profile_that_is_a_file_stops_the_build() {
         let dir = scratch("profile-file");
         let file = dir.join("a-file");
         fs::write(&file, "x").unwrap();
@@ -592,8 +591,8 @@ mod tests {
     fn nothing_left(dir: &Path) {
         assert!(!dir.join("ran").exists());
         assert!(
-            !dir.join("handoff").exists()
-                || fs::read_dir(dir.join("handoff")).unwrap().next().is_none()
+            !dir.join("build").exists()
+                || fs::read_dir(dir.join("build")).unwrap().next().is_none()
         );
     }
 
@@ -623,7 +622,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A folder still written from `~/` reaches the hand-off only when no
+    /// A folder still written from `~/` reaches the build only when no
     /// home directory was found to expand it; that is the error, not the
     /// shape of the path. The launch is built here as the config would leave
     /// it, so no test changes the process's environment.

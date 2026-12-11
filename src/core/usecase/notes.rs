@@ -8,14 +8,14 @@
 //! [`salvage`] keeps a prompt herdr could not take.
 
 use super::Refusal;
-use crate::core::entity::{Handoff, Note, Notes, Subject};
+use crate::core::entity::{Note, Notes, PluginRequest, Subject};
 use crate::name::command;
 
 /// What the notes use cases ask of herdr.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Hand the notes' prompt to the agent beside lineup.
-    Deliver(Handoff),
+    Deliver(PluginRequest),
 }
 
 /// Every prompt ends with this, so an agent that has never heard of
@@ -91,7 +91,7 @@ pub fn add(notes: &mut Notes, about: Option<Subject>, body: &str) -> Option<usiz
 /// Issues`), lists the notes in the order they were written — each naming
 /// its issue by identifier and title, or "This view" — and ends with
 /// [`HINT`]. A note of several lines stays inside its list item.
-pub fn prompt(notes: &Notes, view: String) -> Handoff {
+pub fn prompt(notes: &Notes, view: String) -> PluginRequest {
     let lines: Vec<String> = notes
         .iter()
         .map(|note| {
@@ -106,7 +106,7 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
     let notes = lines.join("\n");
     let text =
         format!("My notes on what I am looking at in Lineup ({view}):\n\n{notes}\n\n({HINT})");
-    Handoff::Prompt {
+    PluginRequest::Prompt {
         text,
         notes,
         view,
@@ -150,8 +150,8 @@ pub fn prompt(notes: &Notes, view: String) -> Handoff {
 /// herdr with no pane open the prompt only goes to the clipboard, which
 /// reaches no agent until the person pastes it, so the control channel may
 /// do that. Writing and discarding notes are never refused. Handing an issue
-/// off (`hand_off`) carries its notes to the new agent it starts, from the
-/// control channel too: `lineup issue handoff --note` does as much from
+/// off (`build`) carries its notes to the new agent it starts, from the
+/// control channel too: `lineup issue build --note` does as much from
 /// the command line.
 pub fn send(
     notes: &mut Notes,
@@ -187,17 +187,17 @@ pub fn send(
         )) => true,
         Some((PaneState::Ended, _)) | None => false,
     };
-    let handoff = prompt(notes, view);
+    let request = prompt(notes, view);
     let sent = std::mem::take(notes);
     Ok(if into_pane {
         Delivery::Pane {
-            text: salvage(&handoff).unwrap_or_default(),
+            text: salvage(&request).unwrap_or_default(),
             sent,
         }
     } else if herdr {
-        Delivery::Herdr(Request::Deliver(handoff))
+        Delivery::Herdr(Request::Deliver(request))
     } else {
-        Delivery::Clipboard(salvage(&handoff).unwrap_or_default())
+        Delivery::Clipboard(salvage(&request).unwrap_or_default())
     })
 }
 
@@ -220,10 +220,10 @@ pub fn discard(notes: &mut Notes) -> usize {
 
 /// **Keep a prompt herdr could not take.** When handing notes to herdr
 /// fails, their prompt is what goes to the clipboard instead, so nothing
-/// written is lost. Other hand-offs carry no text worth keeping.
-pub fn salvage(handoff: &Handoff) -> Option<String> {
-    match handoff {
-        Handoff::Prompt { text, .. } => Some(text.clone()),
+/// written is lost. Other builds carry no text worth keeping.
+pub fn salvage(request: &PluginRequest) -> Option<String> {
+    match request {
+        PluginRequest::Prompt { text, .. } => Some(text.clone()),
         _ => None,
     }
 }
@@ -272,7 +272,7 @@ mod tests {
     /// each naming its issue or the view.
     #[test]
     fn the_prompt_names_the_view_and_each_notes_issue() {
-        let Handoff::Prompt {
+        let PluginRequest::Prompt {
             text, notes, view, ..
         } = prompt(&two_notes(), "Engineering › Issues".into())
         else {
@@ -292,7 +292,7 @@ mod tests {
     /// Every prompt ends with the hint on lineup's own commands.
     #[test]
     fn the_prompt_ends_with_the_hint() {
-        let Handoff::Prompt { text, hint, .. } = prompt(&two_notes(), "Views".into()) else {
+        let PluginRequest::Prompt { text, hint, .. } = prompt(&two_notes(), "Views".into()) else {
             panic!("notes make a prompt");
         };
         assert!(text.ends_with(&format!("({HINT})")));
@@ -320,7 +320,9 @@ mod tests {
         let delivery = send(&mut notes, "Views".into(), true, None, false);
         assert!(matches!(
             delivery,
-            Ok(Delivery::Herdr(Request::Deliver(Handoff::Prompt { .. })))
+            Ok(Delivery::Herdr(Request::Deliver(
+                PluginRequest::Prompt { .. }
+            )))
         ));
         assert!(notes.is_empty());
     }
@@ -608,8 +610,8 @@ mod tests {
     /// focus has nothing to keep.
     #[test]
     fn a_prompt_herdr_refused_is_kept_for_the_clipboard() {
-        let handoff = prompt(&two_notes(), "Views".into());
-        assert!(salvage(&handoff).is_some_and(|t| t.contains("ENG-42")));
-        assert_eq!(salvage(&Handoff::Focus { pane: "p".into() }), None);
+        let request = prompt(&two_notes(), "Views".into());
+        assert!(salvage(&request).is_some_and(|t| t.contains("ENG-42")));
+        assert_eq!(salvage(&PluginRequest::Focus { pane: "p".into() }), None);
     }
 }

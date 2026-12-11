@@ -7,8 +7,8 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::core::entity::Handoff;
 use crate::core::entity::Page;
+use crate::core::entity::PluginRequest;
 use crate::core::entity::Starter;
 use crate::core::message::Message;
 use crate::core::usecase::{
@@ -87,24 +87,24 @@ async fn run_request(
                 organization: viewer.organization,
             })
         }
-        Request::Notes(notes::Request::Deliver(handoff)) => {
-            crate::infra::herdr::deliver(handoff).await?;
-            Ok(Message::Mutated(handoff.done()))
+        Request::Notes(notes::Request::Deliver(request)) => {
+            crate::infra::herdr::deliver(request).await?;
+            Ok(Message::Mutated(request.done()))
         }
         Request::Agent(agent::Request::Focus { pane }) => {
-            let handoff = Handoff::Focus { pane: pane.clone() };
-            crate::infra::herdr::deliver(&handoff).await?;
-            Ok(Message::Mutated(handoff.done()))
+            let request = PluginRequest::Focus { pane: pane.clone() };
+            crate::infra::herdr::deliver(&request).await?;
+            Ok(Message::Mutated(request.done()))
         }
         Request::Agent(agent::Request::Launch(launch)) => {
             let mut launched = launch.clone();
             match &mut launched.starter {
-                Starter::Command(_) => crate::infra::handoff::launch(launch).await?,
+                Starter::Command(_) => crate::infra::build::launch(launch).await?,
                 Starter::Embedded(_) => crate::infra::launch::start(launch).await?,
-                // The new workspace's terminal, for a dock once handed off.
+                // The new workspace's terminal, for a dock once building started.
                 Starter::Cmux(cmux) => cmux.opened = Some(crate::infra::cmux::start(launch).await?),
             }
-            Ok(Message::HandedOff(Box::new(launched)))
+            Ok(Message::BuildStarted(Box::new(launched)))
         }
         Request::Agent(agent::Request::Inspect(inspect)) => {
             let checkout = crate::infra::launch::inspect::inspect(inspect).await?;
@@ -114,7 +114,7 @@ async fn run_request(
             crate::infra::cmux::dock::dock(dock).await?,
         )),
         Request::Agent(agent::Request::Show(show)) => {
-            crate::infra::handoff::show(show).await?;
+            crate::infra::build::show(show).await?;
             Ok(Message::AgentShown)
         }
         Request::Agent(agent::Request::StartHost(start)) => {

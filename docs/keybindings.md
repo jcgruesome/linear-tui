@@ -83,7 +83,7 @@ opens a field of its own there (`Ctrl+Enter` to save).
 | --- | --- |
 | `Ctrl+.` or `y` | Copy the issue ID |
 | `Ctrl+Shift+,` or `Y` | Copy the issue URL |
-| `Ctrl+Shift+.` or `b` | Copy the suggested git branch name |
+| `Ctrl+Shift+.` | Copy the suggested git branch name (in other terminals, from `Ctrl+K`) |
 | `o` | Open the issue (or project) on linear.app |
 
 Copying uses the OSC 52 terminal escape, so it works over SSH. If nothing lands
@@ -110,7 +110,7 @@ anywhere else to the clipboard. See [agents.md](agents.md).
 | `Shift+N` | Note on the whole view |
 | `Ctrl+S` | Send the notes to your agent. With an agent's pane open and the board focused, the notes are pasted into that agent, not submitted, and the pane takes the keys: read them, then Enter. The status says so once the agent has taken them whole; if it could not (its connection went, or the pane closed before the paste began), they are on the clipboard and kept as notes. An agent that does not take a paste whole (bracketed paste) is not sent them, since each line would be submitted on its own; they are kept. While the pane opens they wait; once its agent has exited they go where they go with no pane. With the pane focused, `Ctrl+S` is the agent's |
 | `g` `w` | Go to the agent working on the issue. On an issue with an agent Lineup hosts, its terminal opens in a pane beside the board ([below](#in-an-agents-pane)); `g` `w` again closes the pane, and the agent keeps running. Otherwise, inside herdr its pane comes to the front; with `terminal = "cmux"` a cmux agent is docked beside Lineup, or sent back ([configuration.md](configuration.md#in-cmux)); elsewhere the command set as `show` brings it beside Lineup, or sends it back ([agents.md](agents.md#12-agents-beside-lineup-outside-herdr)) |
-| `g` `h` | Hand the issue off to a coding agent, where `agent.terminal` says: in Lineup's own terminal, in a cmux workspace, or with the command set as `handoff` ([agents.md](agents.md#8-handing-an-issue-off)) |
+| `b` | Build, as in Linear: start a coding agent on the issue, where `agent.terminal` says: in Lineup's own terminal, in a cmux workspace, or with the command set as `build_command` ([agents.md](agents.md#8-building-an-issue)) |
 
 Inside herdr, an issue row also shows the state of the agent working on it:
 `▲` waiting for you, `●` working, `○` idle, `✓` done. An agent Lineup hosts
@@ -165,7 +165,7 @@ every key goes to the agent.
 - An agent Lineup hosts marks its issue's row with its state, as herdr's
   agents do, and once it has exited with `✓` for as long as its host keeps its
   last screen (10 minutes). An exited agent does not count as working on the
-  issue: it can be handed off again.
+  issue: it can be built again.
 - `g` `w` on another issue with a hosted agent swaps the pane to that agent. If
   the terminal is too small to show it, the pane open stays as it was, and the
   status says why.
@@ -263,7 +263,7 @@ actions have no meaning here. Where they differ:
 
 | Linear | Lineup | Why |
 | --- | --- | --- |
-| `Ctrl+.`, `Ctrl+Shift+.`, `Ctrl+Shift+,`, `Ctrl+M` | also `y`, `b`, `Y`, `m` | Legacy terminals cannot distinguish `Ctrl`+punctuation, and `Ctrl+M` *is* `Enter`. The originals work in terminals supporting the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) (kitty, Ghostty, WezTerm, foot, Alacritty), which is enabled automatically when available. |
+| `Ctrl+.`, `Ctrl+Shift+,`, `Ctrl+M` | also `y`, `Y`, `m` | Legacy terminals cannot distinguish `Ctrl`+punctuation, and `Ctrl+M` *is* `Enter`. The originals work in terminals supporting the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) (kitty, Ghostty, WezTerm, foot, Alacritty), which is enabled automatically when available. |
 | `Cmd+K` (command menu) | `Ctrl+K` | A terminal never receives `Cmd`. `Ctrl+K` is what Linear uses outside macOS; inside a text field it keeps its readline meaning (delete to the end). |
 | — | `e` | Linear edits a description in place, with no key to reach it; a terminal hands it to your editor. |
 | `j` / `k` (next / previous issue in the issue view) | `J` / `K` | In the detail view `j`/`k` scroll the text, which a terminal cannot do with a trackpad. |
@@ -271,4 +271,6 @@ actions have no meaning here. Where they differ:
 | Double-click to open | click the selected row again | Terminals do not report double-clicks. |
 | `Ctrl+d` (set due date) | half page down | The scrolling convention wins in a terminal. |
 | — | `o`, `t`, `q`, `Tab`, `Ctrl+b`, `1`-`5` | Open in browser, switch team, quit, and sidebar focus have no web-app equivalent. |
-| — | `n`, `Shift+N`, `Ctrl+S`, `g` `w`, `g` `h` | Notes for a coding agent, jumping to one, and handing an issue off to one; Linear has no agent beside it. |
+| `Ctrl+Shift+.` (copy branch name) | `Ctrl+Shift+.` only, or the palette | Its plain-key alias was `b`, which is Build in Linear; legacy terminals reach it from `Ctrl+K`. |
+| — | `n`, `Shift+N`, `Ctrl+S`, `g` `w` | Notes for a coding agent, and jumping to one; Linear has no agent beside it. |
+| `b` opens the Build prompt (environment, model, project, description) | `b` builds straight away, with the repository's settings | Lineup has no Build prompt yet; it starts the agent as Linear's Build button does. |

@@ -1,4 +1,4 @@
-//! The coding agents a hand-off can start.
+//! The coding agents a build can start.
 //!
 //! One table, in the order the settings screen offers them. The words are
 //! what goes between the command and the prompt. None of them skips a trust

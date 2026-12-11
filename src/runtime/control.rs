@@ -1,5 +1,5 @@
 //! The control channel: an agent's commands carried out on the app with the
-//! keyboard's hands taken off it, answered once Linear has caught up, with
+//! keyboard's builds taken it, answered once Linear has caught up, with
 //! the frame as text and the agent's pane blanked in it.
 
 use std::time::Instant;

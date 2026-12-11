@@ -4,8 +4,8 @@
 //! [`hosted_rows`] says which hosted agents mark rows. [`agent_for`] says
 //! which agent works on an issue; [`jump`] brings its pane to the front, or
 //! opens a hosted agent's pane inside lineup, or [`dock`]s a cmux agent
-//! beside it, for a person only. [`hand_off`] starts a new agent on an issue, and
-//! [`handed_off`] marks the issue picked up once it has started. [`start`],
+//! beside it, for a person only. [`build`] starts a new agent on an issue, and
+//! [`build_started`] marks the issue picked up once it has started. [`start`],
 //! [`stop`] and [`list`] run the agents hosted by lineup itself.
 //! [`scroll`] says where a scroll in a hosted agent's pane goes.
 //! [`covering_pane_takes_the_keys`] says when a pane over the whole board
@@ -17,11 +17,11 @@ use std::path::Path;
 use super::{Refusal, issue};
 use crate::core::entity::cmux::Place as TreePlace;
 use crate::core::entity::{
-    AgentLink, AgentSource, AgentStart, AgentStatus, CUSTOM, Checkout, Cmux, CmuxLaunch, CmuxStep,
-    CmuxTree, Dock, Docked, Embedded, GitCheck, HandoffSettings, HostStart, Hosted, Inspect, Issue,
-    IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom, Show, Starter, StateType, Terminal,
-    WorkflowState, WorktreeKind, WorktreePlan, commands, harness, is_branch_name, is_identifier,
-    is_issue_worktree, is_surface, plain_words, slug, worktree_path,
+    AgentLink, AgentSource, AgentStart, AgentStatus, BuildSettings, CUSTOM, Checkout, Cmux,
+    CmuxLaunch, CmuxStep, CmuxTree, Dock, Docked, Embedded, GitCheck, HostStart, Hosted, Inspect,
+    Issue, IssueId, Launch, Notes, PaneModes, ProfileFolder, RepoFrom, Show, Starter, StateType,
+    Terminal, WorkflowState, WorktreeKind, WorktreePlan, commands, harness, is_branch_name,
+    is_identifier, is_issue_worktree, is_surface, plain_words, slug, worktree_path,
 };
 use crate::core::store::Store;
 use crate::name::COMMAND;
@@ -31,10 +31,10 @@ use crate::name::COMMAND;
 pub enum Request {
     /// Bring an agent's pane to the front.
     Focus { pane: String },
-    /// Start a coding agent on an issue: run the user's hand-off command,
+    /// Start a coding agent on an issue: run the user's build command,
     /// or lineup's launcher in its own terminal.
     Launch(Launch),
-    /// Look at a repository before a hand-off in lineup's own terminal.
+    /// Look at a repository before a build in lineup's own terminal.
     Inspect(Inspect),
     /// Run the user's show command, which brings an agent beside lineup
     /// or sends it back.
@@ -70,7 +70,7 @@ pub struct HostedRows {
 /// ones still running mark their issue's row and count as working on it. One
 /// that has exited marks its row as done for as long as its host keeps its
 /// last screen, which `g w` shows; it does not count as working, so its issue
-/// can be handed off again. One whose launch failed before the agent started
+/// can be built again. One whose launch failed before the agent started
 /// (the worktree, `setup`, or the agent itself, in lineup's own
 /// terminal) marks its row as a failed launch, not as done, so it is not
 /// taken for an agent that finished; it counts as exited too.
@@ -213,7 +213,7 @@ pub fn jump(
 }
 
 /// **Dock an agent beside lineup in cmux** (`g w`, and a person's
-/// hand-off).
+/// build).
 ///
 /// `tree` is cmux's tree as just read, `tty` lineup's own terminal, and
 /// `docked` the agent lineup itself docked last in this run, if any.
@@ -488,7 +488,7 @@ struct Chosen<'a> {
     profile: Option<&'a ProfileFolder>,
 }
 
-/// The longest first message an embedded hand-off gives its agent, in
+/// The longest first message an embedded build gives its agent, in
 /// bytes: it is the agent's last argument, and a system refuses to start a
 /// program whose arguments are too long (about 128 KiB on Linux), which
 /// would only show after the issue moved.
@@ -498,22 +498,22 @@ pub const PROMPT_LIMIT: usize = 96 * 1024;
 pub const WORKTREE_LINE: &str =
     "This worktree is the checkout for this issue. Do not create another.";
 
-/// **Hand an issue off to a coding agent** (`g h`, or `lineup issue
-/// handoff`).
+/// **Build an issue to a coding agent** (`g h`, or `lineup issue
+/// build`).
 ///
-/// Until Linear has said who the user is, nothing is handed off, since the
+/// Until Linear has said who the user is, nothing is built, since the
 /// issue is to be assigned to them. An issue lineup does not hold cannot
-/// be handed off: there is nothing to tell the agent about it. An issue an
-/// agent already works on is not handed off a second time: the user is
+/// be built: there is nothing to tell the agent about it. An issue an
+/// agent already works on is not built a second time: the user is
 /// pointed to that agent instead. A hosted agent that has exited does not
-/// count as working on the issue, so the issue can be handed off again.
+/// count as working on the issue, so the issue can be built again.
 ///
 /// The agent's first message names the issue and its URL, carries every note
 /// the user wrote about the issue in the order written, and says in one
 /// sentence where lineup has the description and the comments. Notes
 /// about other issues or about the view stay behind. Nothing changes yet,
 /// neither the issue nor the notes: that waits until the agent has started
-/// ([`handed_off`]), so a hand-off that fails to start leaves everything as
+/// ([`build_started`]), so a build that fails to start leaves everything as
 /// it was.
 ///
 /// An agent in the table starts with its program and its words, and is
@@ -530,7 +530,7 @@ pub const WORKTREE_LINE: &str =
 /// Where the agent starts is the setting `terminal` of the directory
 /// lineup runs in.
 ///
-/// With `terminal = "command"`, the user's own hand-off command starts the
+/// With `terminal = "command"`, the user's own build command starts the
 /// agent, in a new terminal pane and its own checkout; lineup only runs
 /// it, with the issue's identifier, title, URL, and branch. Without a
 /// configured command the user is told which setting to add, before
@@ -558,10 +558,10 @@ pub const WORKTREE_LINE: &str =
 /// (`./bin/agent`) is refused: it would be looked for from lineup's
 /// folder but run from the worktree.
 ///
-/// Then the repository is looked at first: the hand-off asks for that, and
+/// Then the repository is looked at first: the build asks for that, and
 /// is asked again with what was found. What was found about another issue,
 /// another repository, another branch or another agent (the settings
-/// changed in between) is not trusted: the hand-off asks to look again.
+/// changed in between) is not trusted: the build asks to look again.
 /// With what was found, it is refused when the folder is not a git
 /// repository (naming the team's setting when no list of the team's chose
 /// it), or is a folder inside another git repository rather than one of its
@@ -591,28 +591,28 @@ pub const WORKTREE_LINE: &str =
 /// is refused, after the refusal of an agent already on the issue and
 /// before any look. The look asks for the cmux program (`agent.cmux`) too,
 /// and what was found for another cmux program is not trusted: the
-/// hand-off asks to look again. With what was found, after the agent's
+/// build asks to look again. With what was found, after the agent's
 /// program, a cmux program that was not found is refused, naming
 /// `agent.cmux`. The launch names the cmux program and the agent commands
 /// its agents are listed by (every known agent's, and a custom agent's
 /// first word); the checkout is listed under no organisation, as no host
 /// of lineup's runs it.
-pub fn hand_off(
+pub fn build(
     store: &Store,
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
-    settings: &HandoffSettings,
+    settings: &BuildSettings,
     panes: bool,
     looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
     match settings.terminal {
         Terminal::Command => {
             let command = settings
-                .handoff
+                .build_command
                 .as_deref()
-                .ok_or(Refusal::NoHandoffCommand)?;
-            let issue = issue_to_hand_off(store, agents, issue_id)?;
+                .ok_or(Refusal::NoBuildCommand)?;
+            let issue = issue_to_build(store, agents, issue_id)?;
             let agent = start_of(&Chosen {
                 harness: settings.here_harness.as_deref(),
                 command: settings.here_command.as_deref(),
@@ -652,7 +652,7 @@ pub fn hand_off(
     }
 }
 
-/// Where a hand-off that runs lineup's own launcher starts it.
+/// Where a build that runs lineup's own launcher starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// lineup's own terminal; `panes` is whether this copy of Lineup has it.
@@ -661,9 +661,9 @@ enum Place {
     Cmux,
 }
 
-/// The issue to hand off, once the user is known, the issue held, and no
+/// The issue to build, once the user is known, the issue held, and no
 /// agent at work on it.
-fn issue_to_hand_off<'a>(
+fn issue_to_build<'a>(
     store: &'a Store,
     agents: &[AgentLink],
     issue_id: &IssueId,
@@ -704,7 +704,7 @@ fn prompt_for(issue: &Issue, notes: &Notes) -> (String, usize) {
     (prompt, about.len())
 }
 
-/// The half of [`hand_off`] that runs lineup's own launcher, in its own
+/// The half of [`build`] that runs lineup's own launcher, in its own
 /// terminal or in cmux.
 fn own_launcher(
     place: Place,
@@ -712,13 +712,13 @@ fn own_launcher(
     agents: &[AgentLink],
     notes: &Notes,
     issue_id: &IssueId,
-    settings: &HandoffSettings,
+    settings: &BuildSettings,
     looked: Option<&Checkout>,
 ) -> Result<Request, Refusal> {
     if place == (Place::Embedded { panes: false }) {
         return Err(Refusal::NoEmbeddedTerminal);
     }
-    let issue = issue_to_hand_off(store, agents, issue_id)?;
+    let issue = issue_to_build(store, agents, issue_id)?;
     let identifier = &issue.identifier;
     if place == Place::Cmux && !is_identifier(identifier) {
         return Err(Refusal::NotAnIdentifier(identifier.clone()));
@@ -998,7 +998,7 @@ pub fn list(hosted: &[Hosted]) -> Vec<&Hosted> {
     all
 }
 
-/// What [`handed_off`] did to the issue, and what it asks of Linear.
+/// What [`build_started`] did to the issue, and what it asks of Linear.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickedUp {
     /// `ENG-42`.
@@ -1021,24 +1021,24 @@ pub struct PickedUp {
     /// one is set.
     pub profile: Option<String>,
     /// The identifier of the agent's pane, for an agent started in
-    /// lineup's own terminal; `None` for the user's hand-off command.
+    /// lineup's own terminal; `None` for the user's build command.
     pub pane: Option<String>,
     /// The dock that would bring a cmux agent's new workspace beside
     /// lineup, when its terminal was found; `None` for any other.
     pub dock: Option<Dock>,
-    /// Why a cmux hand-off's new workspace cannot be docked, when it
+    /// Why a cmux build's new workspace cannot be docked, when it
     /// cannot; `None` for any other.
     pub undocked: Option<String>,
 }
 
 impl PickedUp {
-    /// The line that says what the hand-off did, the same in the TUI and on
-    /// the command line: `ENG-42: handed off to Claude Code under
+    /// The line that says what the build did, the same in the TUI and on
+    /// the command line: `ENG-42: building with Claude Code under
     /// ~/.claude-acme (assigned to me, Todo → In Progress)`.
     pub fn summary(&self) -> String {
-        let mut handed = format!("{}: handed off", self.identifier);
+        let mut handed = format!("{}: building", self.identifier);
         if let Some(agent) = &self.agent {
-            handed.push_str(&format!(" to {agent}"));
+            handed.push_str(&format!(" with {agent}"));
         }
         if let Some(profile) = &self.profile {
             handed.push_str(&format!(" under {profile}"));
@@ -1063,7 +1063,7 @@ impl PickedUp {
     }
 }
 
-/// **A hand-off started.** The command ran, or the agent's host started,
+/// **A build started.** The command ran, or the agent's host started,
 /// so the issue is picked up.
 ///
 /// An issue with no assignee is assigned to the user; one assigned to
@@ -1079,8 +1079,8 @@ impl PickedUp {
 /// and the words that say what happened, so every caller reports it alike.
 /// The words name the agent lineup started and, when one is set, the
 /// profile folder it ran under, the home directory written as `~`, so a
-/// hand-off under the wrong account shows at once. With no agent chosen in
-/// the settings, the recipe chose it, so the words name none. A hand-off
+/// build under the wrong account shows at once. With no agent chosen in
+/// the settings, the recipe chose it, so the words name none. A build
 /// that changed nothing in Linear still names its agent.
 ///
 /// An agent started in lineup's own terminal has a pane, named by the
@@ -1090,14 +1090,14 @@ impl PickedUp {
 /// docked beside lineup: the caller is given that dock, for the cmux
 /// program, the issue and that terminal. One that cannot be docked says why
 /// (lineup is not in a cmux terminal, cmux did not show the workspace,
-/// and so on), for the caller to say. Any other hand-off has neither.
+/// and so on), for the caller to say. Any other build has neither.
 ///
 /// These rules are judged against the issue as lineup holds it when the
 /// command has run; it is not read again from Linear first. When lineup
 /// no longer holds the issue (the user moved to another list while the
 /// command ran), nothing in Linear is changed and the caller is told so;
 /// the notes that went along are still cleared, since the agent has them.
-pub fn handed_off(
+pub fn build_started(
     store: &mut Store,
     notes: &mut Notes,
     launch: &Launch,
@@ -1401,14 +1401,14 @@ mod tests {
         );
     }
 
-    // --------------------------------------------------------- hand off
+    // --------------------------------------------------------- build
 
-    /// Settings for `terminal = "command"`: the hand-off command `command`,
+    /// Settings for `terminal = "command"`: the build command `command`,
     /// and the agent `chosen` names for the directory lineup runs in.
-    fn command_mode(command: Option<&str>, chosen: &Chosen) -> HandoffSettings {
-        HandoffSettings {
+    fn command_mode(command: Option<&str>, chosen: &Chosen) -> BuildSettings {
+        BuildSettings {
             terminal: Terminal::Command,
-            handoff: command.map(String::from),
+            build_command: command.map(String::from),
             here_harness: chosen.harness.map(String::from),
             here_profile: chosen.profile.cloned(),
             here_command: chosen.command.map(String::from),
@@ -1484,7 +1484,7 @@ mod tests {
 
     /// The `Launch` handing ENG-42 off with the command `run` asks for.
     fn launch(store: &Store, notes: &Notes) -> Launch {
-        match hand_off(
+        match build(
             store,
             &[],
             notes,
@@ -1498,7 +1498,7 @@ mod tests {
         }
     }
 
-    /// Handing off asks for the configured command to be run, with the
+    /// Building asks for the configured command to be run, with the
     /// issue's identifier, title, URL, and branch.
     #[test]
     fn handing_off_asks_for_the_configured_command() {
@@ -1516,7 +1516,7 @@ mod tests {
     fn handing_off_without_a_command_says_which_setting_to_add() {
         let store = store_with_eng_42();
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -1525,13 +1525,13 @@ mod tests {
                 false,
                 None,
             ),
-            Err(Refusal::NoHandoffCommand)
+            Err(Refusal::NoBuildCommand)
         );
     }
 
-    /// A hand-off with `chosen`, of ENG-42 with the command `run`.
-    fn hand_off_with(chosen: &Chosen) -> Result<Request, Refusal> {
-        hand_off(
+    /// A build with `chosen`, of ENG-42 with the command `run`.
+    fn build_with(chosen: &Chosen) -> Result<Request, Refusal> {
+        build(
             &store_with_eng_42(),
             &[],
             &Notes::default(),
@@ -1542,9 +1542,9 @@ mod tests {
         )
     }
 
-    /// The agent a hand-off with `chosen` starts.
+    /// The agent a build with `chosen` starts.
     fn started_by(chosen: &Chosen) -> Option<AgentStart> {
-        match hand_off_with(chosen) {
+        match build_with(chosen) {
             Ok(Request::Launch(launch)) => launch.agent,
             other => panic!("expected a launch, got {other:?}"),
         }
@@ -1614,7 +1614,7 @@ mod tests {
                 ..Chosen::default()
             };
             assert_eq!(
-                hand_off_with(&chosen),
+                build_with(&chosen),
                 Err(Refusal::NoHarnessCommand),
                 "{command:?}"
             );
@@ -1631,7 +1631,7 @@ mod tests {
             command: None,
             profile: Some(&p),
         };
-        assert_eq!(hand_off_with(&chosen), Err(Refusal::NoHarnessCommand));
+        assert_eq!(build_with(&chosen), Err(Refusal::NoHarnessCommand));
     }
 
     /// The custom command is for `custom` alone.
@@ -1675,7 +1675,7 @@ mod tests {
             profile: Some(&p),
             ..Chosen::default()
         };
-        assert_eq!(hand_off_with(&chosen), Err(Refusal::ProfileNeedsHarness));
+        assert_eq!(build_with(&chosen), Err(Refusal::ProfileNeedsHarness));
     }
 
     /// An agent with no profile variable cannot be given a profile folder.
@@ -1688,7 +1688,7 @@ mod tests {
             ..Chosen::default()
         };
         assert_eq!(
-            hand_off_with(&droid),
+            build_with(&droid),
             Err(Refusal::NoProfileFor("Droid".into()))
         );
         let custom = Chosen {
@@ -1697,21 +1697,21 @@ mod tests {
             profile: Some(&p),
         };
         assert_eq!(
-            hand_off_with(&custom),
+            build_with(&custom),
             Err(Refusal::NoProfileFor("A custom agent".into()))
         );
     }
 
-    /// The refusals about the agent come after the others: with no hand-off
+    /// The refusals about the agent come after the others: with no build
     /// command, that is what the user is told.
     #[test]
-    fn the_agent_is_judged_after_the_hand_off_command() {
+    fn the_agent_is_judged_after_the_build_command() {
         let chosen = Chosen {
             harness: Some("custom"),
             ..Chosen::default()
         };
         assert_eq!(
-            hand_off(
+            build(
                 &store_with_eng_42(),
                 &[],
                 &Notes::default(),
@@ -1720,11 +1720,11 @@ mod tests {
                 false,
                 None,
             ),
-            Err(Refusal::NoHandoffCommand)
+            Err(Refusal::NoBuildCommand)
         );
     }
 
-    /// An issue an agent already works on is not handed off again; the user
+    /// An issue an agent already works on is not built again; the user
     /// is pointed to that agent.
     #[test]
     fn handing_off_an_issue_an_agent_works_on_points_to_that_agent() {
@@ -1734,7 +1734,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &agents,
                 &Notes::default(),
@@ -1747,13 +1747,13 @@ mod tests {
         );
     }
 
-    /// Until Linear has said who the user is, nothing is handed off.
+    /// Until Linear has said who the user is, nothing is built.
     #[test]
     fn handing_off_waits_until_the_user_is_known() {
         let mut store = store_with_eng_42();
         store.viewer_id = None;
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -1810,7 +1810,7 @@ mod tests {
         assert_eq!(launch.notes, 0);
     }
 
-    /// An issue Linear gave no branch or URL for is still handed off, with
+    /// An issue Linear gave no branch or URL for is still built, with
     /// both empty and no URL line in the prompt.
     #[test]
     fn an_issue_without_a_branch_or_url_still_hands_off() {
@@ -1839,14 +1839,14 @@ mod tests {
         assert_eq!(notes.len(), 1);
     }
 
-    /// What `handed_off` did, after handing ENG-42 off in `store`.
+    /// What `build_started` did, after handing ENG-42 off in `store`.
     fn picked_up(store: &mut Store, notes: &mut Notes) -> PickedUp {
         let launch = launch(store, notes);
-        handed_off(store, notes, &launch).unwrap()
+        build_started(store, notes, &launch).unwrap()
     }
 
-    /// The requests `handed_off` returns, after handing ENG-42 off in `store`.
-    fn hand_off_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
+    /// The requests `build_started` returns, after handing ENG-42 off in `store`.
+    fn build_and_start(store: &mut Store, notes: &mut Notes) -> Vec<usecase::Request> {
         picked_up(store, notes).requests
     }
 
@@ -1855,7 +1855,7 @@ mod tests {
     #[test]
     fn a_handed_off_issue_is_assigned_to_me_and_started() {
         let mut store = store_with_eng_42();
-        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        let requests = build_and_start(&mut store, &mut Notes::default());
         assert_eq!(
             requests,
             vec![
@@ -1891,7 +1891,7 @@ mod tests {
             .find(|s| s.name == "In Review")
             .unwrap()
             .position = Some(1.5);
-        hand_off_and_start(&mut store, &mut Notes::default());
+        build_and_start(&mut store, &mut Notes::default());
         let issue = store.issue(&eng_42()).unwrap();
         assert_eq!(issue.state.as_ref().unwrap().name, "In Review");
     }
@@ -1902,7 +1902,7 @@ mod tests {
         let mut store = store_with_eng_42();
         let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
         store.patch_issue(&eng_42(), |i| i.assignee = Some(them.clone()));
-        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        let requests = build_and_start(&mut store, &mut Notes::default());
         assert!(!requests.iter().any(|r| matches!(
             r,
             usecase::Request::Issue(issue::Request::SetAssignee { .. })
@@ -1923,7 +1923,7 @@ mod tests {
             store.patch_issue(&eng_42(), |i| {
                 i.state.as_mut().unwrap().state_type = Some(state_type)
             });
-            let requests = hand_off_and_start(&mut store, &mut Notes::default());
+            let requests = build_and_start(&mut store, &mut Notes::default());
             assert!(
                 !requests.iter().any(|r| matches!(
                     r,
@@ -1939,7 +1939,7 @@ mod tests {
     /// What was done comes back as one value: assigned, the state moved
     /// from and to, and the words that say so.
     #[test]
-    fn what_a_hand_off_did_comes_back_as_one_value() {
+    fn what_a_build_did_comes_back_as_one_value() {
         let mut store = store_with_eng_42();
         let done = picked_up(&mut store, &mut Notes::default());
         assert!(done.assigned);
@@ -1950,14 +1950,14 @@ mod tests {
         assert!(!done.states_unknown);
         assert_eq!(
             done.summary(),
-            "ENG-42: handed off (assigned to me, Todo → In Progress)"
+            "ENG-42: building (assigned to me, Todo → In Progress)"
         );
     }
 
-    /// An issue already assigned and under way is handed off with nothing
+    /// An issue already assigned and under way is built with nothing
     /// changed, and the words say only that.
     #[test]
-    fn a_hand_off_that_changed_nothing_says_only_handed_off() {
+    fn a_build_that_changed_nothing_says_only_handed_off() {
         let mut store = store_with_eng_42();
         let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
         store.patch_issue(&eng_42(), |i| {
@@ -1967,7 +1967,7 @@ mod tests {
         let done = picked_up(&mut store, &mut Notes::default());
         assert!(done.requests.is_empty());
         assert_eq!(done.from, done.to);
-        assert_eq!(done.summary(), "ENG-42: handed off");
+        assert_eq!(done.summary(), "ENG-42: building");
     }
 
     /// When the issue's team's states are not known, the issue keeps its
@@ -1987,7 +1987,7 @@ mod tests {
                 members,
             },
         );
-        let requests = hand_off_and_start(&mut store, &mut Notes::default());
+        let requests = build_and_start(&mut store, &mut Notes::default());
         assert_eq!(
             requests,
             vec![
@@ -2012,7 +2012,7 @@ mod tests {
         assert_eq!(done.to, "Todo");
         assert_eq!(
             done.summary(),
-            "ENG-42: handed off (assigned to me, still Todo, as its team's states were \
+            "ENG-42: building (assigned to me, still Todo, as its team's states were \
              not loaded yet)"
         );
     }
@@ -2029,14 +2029,14 @@ mod tests {
         assert!(!picked_up(&mut store, &mut Notes::default()).states_unknown);
     }
 
-    /// What `handed_off` did, after handing ENG-42 off with `chosen`.
+    /// What `build_started` did, after handing ENG-42 off with `chosen`.
     fn picked_up_with(chosen: &Chosen) -> PickedUp {
         let mut store = store_with_eng_42();
-        let launch = match hand_off_with(chosen) {
+        let launch = match build_with(chosen) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
         };
-        handed_off(&mut store, &mut Notes::default(), &launch).unwrap()
+        build_started(&mut store, &mut Notes::default(), &launch).unwrap()
     }
 
     /// An agent in the table is named as the table names it.
@@ -2077,7 +2077,7 @@ mod tests {
         assert_eq!(done.profile.as_deref(), Some("~/.claude-acme"));
         assert_eq!(
             done.summary(),
-            "ENG-42: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+            "ENG-42: building with Claude Code under ~/.claude-acme (assigned to me, \
              Todo → In Progress)"
         );
     }
@@ -2093,7 +2093,7 @@ mod tests {
         assert_eq!(done.profile, None);
         assert_eq!(
             done.summary(),
-            "ENG-42: handed off to mytool (assigned to me, Todo → In Progress)"
+            "ENG-42: building with mytool (assigned to me, Todo → In Progress)"
         );
     }
 
@@ -2104,14 +2104,14 @@ mod tests {
         let done = picked_up_with(&Chosen::default());
         assert_eq!(
             done.summary(),
-            "ENG-42: handed off (assigned to me, Todo → In Progress)"
+            "ENG-42: building (assigned to me, Todo → In Progress)"
         );
         assert_eq!((done.agent, done.profile), (None, None));
     }
 
-    /// A hand-off that changed nothing in Linear still names its agent.
+    /// A build that changed nothing in Linear still names its agent.
     #[test]
-    fn a_hand_off_that_changed_nothing_still_names_its_agent() {
+    fn a_build_that_changed_nothing_still_names_its_agent() {
         let mut store = store_with_eng_42();
         let them: User = serde_json::from_str(r#"{"id":"them","name":"Them"}"#).unwrap();
         store.patch_issue(&eng_42(), |i| {
@@ -2122,7 +2122,7 @@ mod tests {
             harness: Some("codex"),
             ..Chosen::default()
         };
-        let launch = match hand_off(
+        let launch = match build(
             &store,
             &[],
             &Notes::default(),
@@ -2134,8 +2134,8 @@ mod tests {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
         };
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
-        assert_eq!(done.summary(), "ENG-42: handed off to Codex");
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
+        assert_eq!(done.summary(), "ENG-42: building with Codex");
     }
 
     /// Only the notes that went into the prompt are cleared; notes about
@@ -2153,17 +2153,17 @@ mod tests {
             notes: 1,
             ..launch(&store, &notes)
         };
-        handed_off(&mut store, &mut notes, &launch).unwrap();
+        build_started(&mut store, &mut notes, &launch).unwrap();
         let left: Vec<&str> = notes.iter().map(|n| n.body.as_str()).collect();
         assert_eq!(left, ["b", "c", "d"]);
     }
 
-    /// An issue lineup does not hold is not handed off.
+    /// An issue lineup does not hold is not built.
     #[test]
     fn handing_off_an_issue_not_loaded_is_refused() {
         let store = store_with_eng_42();
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -2186,7 +2186,7 @@ mod tests {
         let launch = launch(&store, &notes);
         store.issues[IssueSource::Team].items.clear();
         assert_eq!(
-            handed_off(&mut store, &mut notes, &launch),
+            build_started(&mut store, &mut notes, &launch),
             Err(Refusal::IssueNotLoaded)
         );
         assert!(notes.is_empty());
@@ -2216,17 +2216,17 @@ mod tests {
         assert_eq!(launch.notes, 2);
     }
 
-    // ------------------------------------------- hand off, own terminal
+    // ------------------------------------------- build, own terminal
 
     use crate::core::entity::{Checkout, Inspect, Remote, RepoSettings};
 
     /// Settings for lineup's own terminal: lineup runs in
     /// `/r/here`, the team ENG works in `/r/acme-app`, the agent is Goose,
     /// and the worktree is `worktree` (made in the default folder).
-    fn settings(worktree: WorktreeKind) -> HandoffSettings {
-        HandoffSettings {
+    fn settings(worktree: WorktreeKind) -> BuildSettings {
+        BuildSettings {
             terminal: Terminal::Embedded,
-            handoff: None,
+            build_command: None,
             here_harness: None,
             here_profile: None,
             here_command: None,
@@ -2275,13 +2275,13 @@ mod tests {
         store
     }
 
-    /// A hand-off of ENG-42 in lineup's own terminal, with `settings`
+    /// A build of ENG-42 in lineup's own terminal, with `settings`
     /// and what was found, if anything.
     fn embedded_with(
-        settings: &HandoffSettings,
+        settings: &BuildSettings,
         looked: Option<&Checkout>,
     ) -> Result<Request, Refusal> {
-        hand_off(
+        build(
             &store_in_acme(),
             &[],
             &Notes::default(),
@@ -2292,8 +2292,8 @@ mod tests {
         )
     }
 
-    /// The launch a hand-off of ENG-42 with `settings` and `looked` makes.
-    fn embedded_launch(settings: &HandoffSettings, looked: &Checkout) -> Launch {
+    /// The launch a build of ENG-42 with `settings` and `looked` makes.
+    fn embedded_launch(settings: &BuildSettings, looked: &Checkout) -> Launch {
         match embedded_with(settings, Some(looked)) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("expected a launch, got {other:?}"),
@@ -2308,14 +2308,14 @@ mod tests {
         }
     }
 
-    /// Without the embedded terminal, the hand-off is refused first, before
+    /// Without the embedded terminal, the build is refused first, before
     /// the user is known.
     #[test]
-    fn an_embedded_hand_off_without_the_embedded_terminal_is_refused() {
+    fn an_embedded_build_without_the_embedded_terminal_is_refused() {
         let mut store = store_with_eng_42();
         store.viewer_id = None;
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -2328,10 +2328,10 @@ mod tests {
         );
     }
 
-    /// The hand-off first asks to look at the team's repository, for the
+    /// The build first asks to look at the team's repository, for the
     /// issue's branch and the agent's program.
     #[test]
-    fn an_embedded_hand_off_first_asks_to_look_at_the_repository() {
+    fn an_embedded_build_first_asks_to_look_at_the_repository() {
         assert_eq!(
             embedded_with(&settings(WorktreeKind::Git), None),
             Ok(Request::Inspect(Inspect {
@@ -2346,7 +2346,7 @@ mod tests {
 
     /// With no coding agent set, the user is told where to choose one.
     #[test]
-    fn an_embedded_hand_off_without_an_agent_is_refused() {
+    fn an_embedded_build_without_an_agent_is_refused() {
         let mut settings = settings(WorktreeKind::Git);
         settings.general.harness = None;
         let refusal = embedded_with(&settings, None).unwrap_err();
@@ -2372,7 +2372,7 @@ mod tests {
         let mut store = store_in_acme();
         store.patch_issue(&eng_42(), |i| i.branch_name = None);
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -2393,7 +2393,7 @@ mod tests {
             let mut store = store_in_acme();
             store.patch_issue(&eng_42(), |i| i.branch_name = Some(branch.into()));
             assert_eq!(
-                hand_off(
+                build(
                     &store,
                     &[],
                     &Notes::default(),
@@ -2416,7 +2416,7 @@ mod tests {
     #[test]
     fn notes_too_long_for_the_embedded_terminal_are_refused() {
         let hand = |notes: &Notes| {
-            hand_off(
+            build(
                 &store_in_acme(),
                 &[],
                 notes,
@@ -2471,7 +2471,7 @@ mod tests {
     }
 
     /// What was found about another repository than the one chosen now is
-    /// not trusted: the hand-off asks to look again, at the new one.
+    /// not trusted: the build asks to look again, at the new one.
     #[test]
     fn a_look_at_another_repository_asks_to_look_again() {
         let mut settings = settings(WorktreeKind::Git);
@@ -2867,16 +2867,16 @@ mod tests {
     /// Once an agent in lineup's own terminal has started, its pane is
     /// the issue's.
     #[test]
-    fn an_embedded_hand_off_opens_the_agents_pane_once_started() {
+    fn an_embedded_build_opens_the_agents_pane_once_started() {
         let mut store = store_in_acme();
         let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.pane.as_deref(), Some("ENG-42"));
     }
 
-    /// The user's hand-off command has no pane of lineup's.
+    /// The user's build command has no pane of lineup's.
     #[test]
-    fn a_command_hand_off_opens_no_pane() {
+    fn a_command_build_opens_no_pane() {
         let mut store = store_with_eng_42();
         assert_eq!(picked_up(&mut store, &mut Notes::default()).pane, None);
     }
@@ -3398,18 +3398,18 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------- hand off, in cmux
+    // ------------------------------------------------- build, in cmux
 
-    /// Settings for a cmux hand-off: as [`settings`] (Goose, the team ENG in
+    /// Settings for a cmux build: as [`settings`] (Goose, the team ENG in
     /// `/r/acme-app`), with `terminal = "cmux"` and the cmux program `cmux`.
-    fn cmux_settings(worktree: WorktreeKind) -> HandoffSettings {
-        HandoffSettings {
+    fn cmux_settings(worktree: WorktreeKind) -> BuildSettings {
+        BuildSettings {
             terminal: Terminal::Cmux,
             ..settings(worktree)
         }
     }
 
-    /// What looking for a cmux hand-off found: [`checkout`], with the cmux
+    /// What looking for a cmux build found: [`checkout`], with the cmux
     /// program `cmux` found.
     fn cmux_checkout() -> Checkout {
         Checkout {
@@ -3419,12 +3419,9 @@ mod tests {
         }
     }
 
-    /// A cmux hand-off of ENG-42, from a build with no embedded terminal.
-    fn cmux_with(
-        settings: &HandoffSettings,
-        looked: Option<&Checkout>,
-    ) -> Result<Request, Refusal> {
-        hand_off(
+    /// A cmux build of ENG-42, from a build with no embedded terminal.
+    fn cmux_with(settings: &BuildSettings, looked: Option<&Checkout>) -> Result<Request, Refusal> {
+        build(
             &store_in_acme(),
             &[],
             &Notes::default(),
@@ -3435,10 +3432,10 @@ mod tests {
         )
     }
 
-    /// A cmux hand-off first asks to look at the repository, and for the
+    /// A cmux build first asks to look at the repository, and for the
     /// cmux program too.
     #[test]
-    fn a_cmux_hand_off_first_asks_to_look_for_cmux_too() {
+    fn a_cmux_build_first_asks_to_look_for_cmux_too() {
         assert_eq!(
             cmux_with(&cmux_settings(WorktreeKind::Git), None),
             Ok(Request::Inspect(Inspect {
@@ -3451,19 +3448,19 @@ mod tests {
         );
     }
 
-    /// A cmux hand-off needs no embedded terminal: without one it still
+    /// A cmux build needs no embedded terminal: without one it still
     /// asks to look.
     #[test]
-    fn a_cmux_hand_off_needs_no_embedded_terminal() {
+    fn a_cmux_build_needs_no_embedded_terminal() {
         assert!(matches!(
             cmux_with(&cmux_settings(WorktreeKind::Git), None),
             Ok(Request::Inspect(_))
         ));
     }
 
-    /// An embedded hand-off looks for no cmux program.
+    /// An embedded build looks for no cmux program.
     #[test]
-    fn an_embedded_hand_off_looks_for_no_cmux() {
+    fn an_embedded_build_looks_for_no_cmux() {
         match embedded_with(&settings(WorktreeKind::Git), None) {
             Ok(Request::Inspect(inspect)) => assert_eq!(inspect.cmux, None),
             other => panic!("{other:?}"),
@@ -3471,7 +3468,7 @@ mod tests {
     }
 
     /// What was found for another cmux program (the setting changed in
-    /// between) is not trusted: the hand-off asks to look again.
+    /// between) is not trusted: the build asks to look again.
     #[test]
     fn a_look_for_another_cmux_program_asks_again() {
         let mut settings = cmux_settings(WorktreeKind::Git);
@@ -3514,7 +3511,7 @@ mod tests {
         let mut store = store_in_acme();
         store.issues[IssueSource::Team].items[0].identifier = "ENG-42; x".into();
         assert_eq!(
-            hand_off(
+            build(
                 &store,
                 &[],
                 &Notes::default(),
@@ -3562,15 +3559,15 @@ mod tests {
         assert!(launch.prompt.ends_with(WORKTREE_LINE), "{}", launch.prompt);
     }
 
-    /// A cmux hand-off has no pane of lineup's once started.
+    /// A cmux build has no pane of lineup's once started.
     #[test]
-    fn a_cmux_hand_off_has_no_pane_once_started() {
+    fn a_cmux_build_has_no_pane_once_started() {
         let launch = match cmux_with(&cmux_settings(WorktreeKind::Git), Some(&cmux_checkout())) {
             Ok(Request::Launch(launch)) => launch,
             other => panic!("{other:?}"),
         };
         let mut store = store_in_acme();
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.pane, None);
     }
 
@@ -3593,10 +3590,10 @@ mod tests {
         launch
     }
 
-    /// A cmux hand-off whose new terminal was found can be docked: the
+    /// A cmux build whose new terminal was found can be docked: the
     /// dock names the cmux program, the issue and that terminal.
     #[test]
-    fn a_cmux_hand_off_whose_terminal_was_found_can_be_docked() {
+    fn a_cmux_build_whose_terminal_was_found_can_be_docked() {
         let mut store = store_in_acme();
         let launch = cmux_launch_opened(Some("surface:9"));
         let Starter::Cmux(cmux) = &launch.starter else {
@@ -3609,7 +3606,7 @@ mod tests {
             window: Some("window:1".into()),
             docked: None,
         };
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.dock, Some(wanted));
     }
 
@@ -3619,7 +3616,7 @@ mod tests {
     fn one_whose_terminal_was_not_found_has_nothing_to_dock() {
         let mut store = store_in_acme();
         let launch = cmux_launch_opened(None);
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.dock, None);
         assert_eq!(
             done.undocked.as_deref(),
@@ -3627,12 +3624,12 @@ mod tests {
         );
     }
 
-    /// An embedded or a command hand-off has nothing to dock.
+    /// An embedded or a command build has nothing to dock.
     #[test]
-    fn an_embedded_or_command_hand_off_has_nothing_to_dock() {
+    fn an_embedded_or_command_build_has_nothing_to_dock() {
         let mut store = store_in_acme();
         let launch = embedded_launch(&settings(WorktreeKind::Git), &checkout());
-        let done = handed_off(&mut store, &mut Notes::default(), &launch).unwrap();
+        let done = build_started(&mut store, &mut Notes::default(), &launch).unwrap();
         assert_eq!(done.dock, None);
         let mut store = store_with_eng_42();
         assert_eq!(picked_up(&mut store, &mut Notes::default()).dock, None);
@@ -3781,12 +3778,12 @@ mod tests {
         );
     }
 
-    /// A hosted agent that has exited does not stop a hand-off.
+    /// A hosted agent that has exited does not stop a build.
     #[test]
-    fn an_exited_hosted_agent_does_not_stop_a_hand_off() {
+    fn an_exited_hosted_agent_does_not_stop_a_build() {
         let exited = vec![hosted("ENG-42", AgentStatus::Done).link()];
         assert!(
-            hand_off(
+            build(
                 &store_with_eng_42(),
                 &exited,
                 &Notes::default(),
@@ -3825,7 +3822,7 @@ mod tests {
     }
 
     /// A hosted agent whose launch failed marks its row as a failed launch,
-    /// not as done, and counts as exited: its issue can be handed off again.
+    /// not as done, and counts as exited: its issue can be built again.
     #[test]
     fn a_hosted_agent_whose_launch_failed_marks_its_row_so() {
         let mut failed = hosted("ENG-42", AgentStatus::Done);
@@ -3836,7 +3833,7 @@ mod tests {
         let rows = hosted_rows(&[failed], Some("acme"));
         assert_eq!(rows.links[0].status, AgentStatus::Failed);
         assert!(
-            hand_off(
+            build(
                 &store_with_eng_42(),
                 &rows.links,
                 &Notes::default(),

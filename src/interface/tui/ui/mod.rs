@@ -486,9 +486,9 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let mut spans: Vec<Span> = Vec::new();
-    // A hand-off under way stays in view until its command has answered.
+    // A build under way stays in view until its command has answered.
     if let Some(issue) = app
-        .handing_off
+        .building
         .as_ref()
         .and_then(|(id, _)| app.store.issue(id))
     {

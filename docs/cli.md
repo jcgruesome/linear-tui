@@ -82,7 +82,7 @@ Keys here: `Enter` open · `^K` commands · `s/p/a` status/priority/assignee · 
 - `- Status:`, `- Error:`, `- Loading:`, and `- Notes:` appear when there is
   something to say. `- Held:` lists what a headless instance did not do at
   the desktop: a page it would have opened in a browser, text it would have
-  copied, a hand-off command it would have run.
+  copied, a build command it would have run.
 - `## Commands here` lists the palette entries that apply, with the keys
   that run them too.
 
@@ -101,8 +101,8 @@ agent` inside herdr, or while a pane is open) fails with
 reach an agent's terminal`, exits non-zero, and leaves the pane and the notes
 as they were. Outside herdr with no pane open, `Ctrl+S` only copies the
 notes to the clipboard, which reaches no agent, and is carried out. Writing
-and discarding notes are never refused, and neither is a hand-off (`g` `h`):
-it starts a new agent with its notes, as `lineup issue handoff --note`
+and discarding notes are never refused, and neither is a build (`b`):
+it starts a new agent with its notes, as `lineup issue build --note`
 does.
 `g` `w` and its palette entry (`Go to the agent working on this issue`) fail
 the same way whatever they would do: they ask herdr to focus no agent's pane,
@@ -204,8 +204,8 @@ settings of that directory (`workspaces."<path>".team` and the like).
 | --- | --- | --- |
 | ui.theme | light | config.toml |
 | ui.items_per_page | 50 | default |
-| agent.handoff | - | default |
-| agent.terminal | embedded | default (no hand-off command is set) |
+| agent.build_command | - | default |
+| agent.terminal | embedded | default (no build command is set) |
 | agent.cmux | cmux | default |
 | agent.worktree | git | default |
 | agent.worktree_dir | ../{repo}-worktrees | default |
@@ -214,7 +214,7 @@ settings of that directory (`workspaces."<path>".team` and the like).
 ```
 
 `agent.terminal` with no value in the file says which rule gave it: `default
-(a hand-off command is set)` or `default (no hand-off command is set)`. Each
+(a build command is set)` or `default (no build command is set)`. Each
 team in the file has its `teams.<KEY>.repositories` row.
 
 With `--json`, `value` is `null` when there is none, a string, a number, a
@@ -495,20 +495,20 @@ and only the issue's is valid for it. An unknown name fails and lists the
 team's states. Prints `ENG-42: Todo → Done`; `--json` prints
 `{ "issue": "ENG-42", "from": "Todo", "to": "Done" }`.
 
-## `lineup issue handoff <ID> [--note <text>] [--json]`
+## `lineup issue build <ID> [--note <text>] [--json]`
 
 Starts a coding agent on the issue, where `agent.terminal` for the current
 directory says ([configuration.md](configuration.md#agent)):
 
-- **`embedded`** (the default with no `handoff` command): in Lineup's own
+- **`embedded`** (the default with no `build_command`): in Lineup's own
   terminal, with no script. It looks at the repository of the issue's team
   first, then starts a hosted agent that makes the worktree, runs `setup`, and
   becomes the agent chosen in the settings (`agent.harness`), as
-  [configuration.md](configuration.md#the-built-in-hand-off) describes. Nothing
+  [configuration.md](configuration.md#building-in-lineups-own-terminal) describes. Nothing
   opens on screen, and the worktree and `setup` run after the command
   returns: `lineup agent list` shows whether the agent started or which
   step failed, and `g w` in Lineup opens its terminal.
-- **`command`**: with the command set as `handoff`, as before. The command
+- **`command`**: with the command set as `build_command`, as before. The command
   starts the agent chosen in the settings (`agent.harness`, with its custom
   command and profile folder).
 - **`cmux`**: as `embedded`, but in a new cmux workspace named after the
@@ -524,10 +524,10 @@ that goes into the agent's first message, as a note written in the TUI would;
 `-` reads it from stdin. The
 rules are judged against the issue as read just before the agent starts, and
 the command line always holds that issue, so they apply every time. Prints
-`ENG-42: handed off (assigned to me, Todo → In Progress)`, naming only what
-changed, or `ENG-42: handed off` when nothing did. When the settings choose
+`ENG-42: building (assigned to me, Todo → In Progress)`, naming only what
+changed, or `ENG-42: building` when nothing did. When the settings choose
 the agent, the line names it and, when one is set, the profile folder it ran
-under, the home directory written as `~`: `ENG-42: handed off to Claude Code
+under, the home directory written as `~`: `ENG-42: building with Claude Code
 under ~/.claude-acme (assigned to me, Todo → In Progress)`. A built-in agent
 is named as its makers write it, a custom one by the first word of
 `harness_command`. With no agent chosen the recipe decides, and none is
@@ -541,7 +541,7 @@ line is `The agent runs in the cmux workspace ENG-42.` `--json` prints `{ "issue
 same name when the state was kept, `agent` and `profile` are `null` when not
 set, and `terminal` is `embedded`, `command` or `cmux`.
 
-It fails, with nothing changed in Linear, when the hand-off is refused (no
+It fails, with nothing changed in Linear, when the build is refused (no
 command set with `terminal = "command"`; a build without the embedded
 terminal with `terminal = "embedded"`; the cmux program not found with
 `terminal = "cmux"`; no coding agent set; or anything the
@@ -554,9 +554,9 @@ within 30 seconds; the
 message is the first line the command wrote to stderr, or its exit status.
 Once the agent has started, it is running whatever Linear says next: if
 Linear refuses to assign or move the issue, every change is still tried, and
-the command fails with a message that begins `ENG-42 was handed off and the
+the command fails with a message that begins `ENG-42's build started and the
 agent is running, but ` and names each change that did not land, with its
-error. Do not hand the issue off again then; make the change yourself. A
+error. Do not build the issue again then; make the change yourself. A
 step of the launcher that fails later (the worktree, `setup`) shows in the
 agent's terminal, not here.
 
@@ -572,7 +572,7 @@ Linear is not asked, so it works signed out and offline. Prints
 `ENG-42: agent started (claude --verbose)`. The command is shown on one
 line: whitespace in each argument (newlines included) becomes one space,
 and the whole is cut to 60 columns, ending in `…` when cut, since a
-hand-off passes the whole prompt as an argument. The host runs it as
+build passes the whole prompt as an argument. The host runs it as
 given.
 
 `<ISSUE>` is an identifier in any case (`ENG-42`, `eng-42`); a URL is not
@@ -596,13 +596,13 @@ Every hosted agent, running or exited, by identifier:
 ```
 
 The state is `working`, `waiting for you`, `idle`, `done`, `launch failed
-(<step>)` for a hand-off whose launcher stopped before the agent started
+(<step>)` for a build whose launcher stopped before the agent started
 (`making the worktree`, `running setup`, `starting the agent`), or `unknown` for
 a running host that did not answer within 2 seconds or could not be asked
 (`agent stop` still reaches it). The command is shown on one line, cut to 60
 columns, as `agent start` prints it. A host started by a Lineup
 of another version runs on, but this one cannot show its terminal: stop it
-and start it again. An agent a hand-off started in Lineup's own terminal runs
+and start it again. An agent a build started in Lineup's own terminal runs
 under Lineup's launcher (`lineup agent launch <file> -- claude …`);
 the table shows the agent's own words after `--`. With none it prints `No
 hosted agents.` `--json` prints an array of `{ "identifier", "organization",
@@ -624,7 +624,7 @@ works on the issue (`No hosted agent is working on ENG-7`).
 
 `lineup agent host` and `lineup agent launch` are hidden commands for
 Lineup's own use: a hosted agent's host, and the launcher a built-in
-hand-off runs inside it. Neither is meant to be typed.
+build runs inside it. Neither is meant to be typed.
 
 The `agent` commands need a build with the embedded terminal. Without it
 each fails with: ``this copy of Lineup has no embedded terminal, which needs Linux or

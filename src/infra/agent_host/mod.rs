@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 #[cfg(not(all(unix, feature = "agent-terminal")))]
 use crate::core::entity::{HostStart, Hosted};
 
-/// What every agent command, and an embedded hand-off, says in a copy of Lineup
+/// What every agent command, and an embedded build, says in a copy of Lineup
 /// without the feature.
 pub const NO_TERMINAL: &str = "this copy of Lineup has no embedded terminal, which needs Linux or macOS: \
      install a Lineup release binary for Linux or macOS, or build with \

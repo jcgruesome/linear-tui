@@ -1,4 +1,4 @@
-//! The hand-off to herdr, for the few actions that exist only inside it.
+//! Requests to herdr, for the few actions that exist only inside it.
 //!
 //! lineup does not drive herdr. It leaves a request in its own state
 //! directory and asks the plugin to pick it up with
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::core::entity::{AgentLink, Handoff};
+use crate::core::entity::{AgentLink, PluginRequest};
 use crate::infra::disk::snapshot;
 
 /// The plugin action that delivers what is in the outbox.
@@ -107,7 +107,7 @@ struct Envelope<'a> {
     /// pick the agent next to it.
     from: From,
     #[serde(flatten)]
-    handoff: &'a Handoff,
+    request: &'a PluginRequest,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,8 +117,8 @@ struct From {
     cwd: Option<PathBuf>,
 }
 
-/// Leave `handoff` for the plugin and ask it to deliver.
-pub async fn deliver(handoff: &Handoff) -> Result<()> {
+/// Leave `request` for the plugin and ask it to deliver.
+pub async fn deliver(request: &PluginRequest) -> Result<()> {
     let bin = bin().context("not running inside herdr")?;
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let envelope = Envelope {
@@ -128,7 +128,7 @@ pub async fn deliver(handoff: &Handoff) -> Result<()> {
             workspace: env("HERDR_WORKSPACE_ID"),
             cwd: std::env::current_dir().ok(),
         },
-        handoff,
+        request,
     };
     let name = format!(
         "{}-{}.json",

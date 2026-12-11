@@ -326,11 +326,11 @@ mod tests {
         fn now(&self) -> u64 {
             unreachable!()
         }
-        fn handoff_settings(&self, _: &Path) -> Result<crate::core::entity::HandoffSettings> {
-            unreachable!("no hand-off is run here")
+        fn build_settings(&self, _: &Path) -> Result<crate::core::entity::BuildSettings> {
+            unreachable!("no build is run here")
         }
         fn panes(&self) -> bool {
-            unreachable!("no hand-off is run here")
+            unreachable!("no build is run here")
         }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!()
@@ -476,7 +476,10 @@ mod tests {
             out.contains("| ui.items_per_page | 50 | default |\n"),
             "{out}"
         );
-        assert!(out.contains("| agent.handoff | - | default |\n"), "{out}");
+        assert!(
+            out.contains("| agent.build_command | - | default |\n"),
+            "{out}"
+        );
         assert!(!out.contains("auth"), "{out}");
         assert!(!out.contains("workspaces"), "{out}");
     }
@@ -503,7 +506,10 @@ mod tests {
     #[test]
     fn get_of_an_unset_setting_prints_nothing() {
         let host = FakeHost::with(&[]);
-        assert_eq!(run(&args(&["get", "agent.handoff"]), &host).unwrap(), "");
+        assert_eq!(
+            run(&args(&["get", "agent.build_command"]), &host).unwrap(),
+            ""
+        );
     }
 
     #[test]
@@ -582,7 +588,7 @@ mod tests {
         assert_eq!(theme["kind"], "choice");
         assert_eq!(theme["choices"], json!(["default", "light", "ocean"]));
         assert!(theme["help"].as_str().unwrap().contains("colors"));
-        assert_eq!(find("agent.handoff")["value"], Json::Null);
+        assert_eq!(find("agent.build_command")["value"], Json::Null);
         assert_eq!(find("ui.sidebar")["value"], true);
         assert_eq!(find("ui.items_per_page")["value"], 50);
         assert_eq!(find("ui.items_per_page")["choices"], Json::Null);
@@ -594,17 +600,14 @@ mod tests {
         let host = FakeHost::with(&[]);
         let out = run(&args(&["list"]), &host).unwrap();
         assert!(
-            out.contains("| agent.terminal | embedded | default (no hand-off command is set) |\n"),
+            out.contains("| agent.terminal | embedded | default (no build command is set) |\n"),
             "{out}"
         );
         let out = run(&args(&["list", "--json"]), &host).unwrap();
         let json: Json = serde_json::from_str(&out).unwrap();
         let rows = json["settings"].as_array().unwrap();
         let find = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap();
-        assert_eq!(
-            find("agent.terminal")["because"],
-            "no hand-off command is set"
-        );
+        assert_eq!(find("agent.terminal")["because"], "no build command is set");
         assert_eq!(find("agent.terminal")["origin"], "default");
         assert_eq!(find("ui.theme")["because"], Json::Null);
     }

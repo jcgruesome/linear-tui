@@ -40,7 +40,7 @@ lineup migrate
 
 It copies `config.toml` byte for byte, your sign-ins (`tokens.json`, still
 readable by you alone), and your remembered views, so Lineup opens where
-linear-tui was left. It copies no log, lock, socket, hand-off file or herdr
+linear-tui was left. It copies no log, lock, socket, build file or herdr
 file. It refuses when Lineup already has settings; to do it again, move
 Lineup's config folder away first. `lineup migrate --fresh` copies nothing,
 and you sign in anew.
@@ -54,7 +54,7 @@ happy.
 
 Every variable Lineup sets is now `LINEUP_…` (`LINEUP_ISSUE`, `LINEUP_BRANCH`,
 `LINEUP_PROMPT_FILE`, and the rest). For 0.14 it sets each one under its old
-`LINEAR_TUI_…` name too, with the same value, so a `handoff`, `agents`, `show`,
+`LINEAR_TUI_…` name too, with the same value, so a `build_command`, `agents`, `show`,
 `setup` or `worktree_command` written for linear-tui keeps working. The next
 minor release stops setting the old names. `lineup migrate` lists the settings
 whose commands still run `linear-tui` or read a `LINEAR_TUI_` variable.

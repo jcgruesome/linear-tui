@@ -1,10 +1,10 @@
-# Hand an issue to a coding agent
+# Build an issue with a coding agent
 
-**A recipe here runs only with `terminal = "command"`, or with `handoff` set
-and `terminal` left unset.** Otherwise `g` `h` uses Lineup's built-in
-hand-off, which makes the worktree, runs `setup`, and starts the agent in
+**A recipe here runs only with `terminal = "command"`, or with `build_command` set
+and `terminal` left unset.** Otherwise `b` uses Lineup's built-in
+build, which makes the worktree, runs `setup`, and starts the agent in
 Lineup's own terminal with no script
-([configuration.md](../../docs/configuration.md#the-built-in-hand-off)), or,
+([configuration.md](../../docs/configuration.md#building-in-lineups-own-terminal)), or,
 with `terminal = "cmux"`, in a cmux workspace per agent
 ([In cmux](../../docs/configuration.md#in-cmux)). A recipe is the way to do
 what those settings cannot.
@@ -15,8 +15,8 @@ here is a worked example.
 
 ```toml
 [agent]
-terminal = "command"                    # optional while handoff is set
-handoff = "/path/to/cmux.sh"
+terminal = "command"                    # optional while build is set
+build_command = "/path/to/cmux.sh"
 ```
 
 ## What the command receives
@@ -42,7 +42,7 @@ When the `harness` setting is set, Lineup adds these.
 | `LINEUP_AGENT_PROFILE_VAR` | `CLAUDE_CONFIG_DIR`: set with a `harness_profile`; the name of the agent's own profile variable, which holds the folder's path |
 
 Which agent, and which profile folder, are settings: see
-[Which coding agent a hand-off starts](../../docs/configuration.md#which-coding-agent-a-hand-off-starts).
+[Which coding agent a build starts](../../docs/configuration.md#which-coding-agent-a-build-starts).
 A recipe uses `LINEUP_AGENT_COMMAND` when it is there and ignores
 `LINEUP_AGENT` then.
 
@@ -71,8 +71,8 @@ with `terminal = "command"`.
 For a cmux user: makes a git worktree on `LINEUP_BRANCH` at
 `<repo>-worktrees/<issue>`, opens a cmux workspace named after the issue in it,
 and starts the agent there with the prompt as its first message. It refuses
-when that worktree exists, with `already handed off: <path> (remove that
-worktree and its branch to hand it off again)`, and removes what it made when
+when that worktree exists, with `already building: <path> (remove that
+worktree and its branch to build it again)`, and removes what it made when
 git or cmux fails.
 
 - The `harness` setting chooses the agent; the script runs
@@ -100,7 +100,7 @@ Codex, pi and Droid and starts the others the wrong way, and Lineup cannot
 tell. An older `cmux.sh` carries only Claude Code's profile, so a profile for
 any other agent is dropped without a message.
 
-Check it with `shellcheck -x examples/handoff/cmux.sh`.
+Check it with `shellcheck -x examples/build/cmux.sh`.
 
 ## Seeing and reaching the agents: `cmux-agents.sh`, `cmux-show.sh`
 
@@ -142,8 +142,8 @@ Both need `jq`, and `cmux-show.sh` must be run from a terminal cmux owns,
 which is the case when Lineup runs in one. They use `cmux tree`,
 `move-surface`, `split-off`, `break-pane`, and `rename-workspace`.
 
-Check them with `shellcheck examples/handoff/cmux-agents.sh
-examples/handoff/cmux-show.sh`.
+Check them with `shellcheck examples/build/cmux-agents.sh
+examples/build/cmux-show.sh`.
 
 ## host.sh
 
@@ -161,11 +161,11 @@ built with the embedded terminal (`--features agent-terminal`, see
   `lineup agent stop <issue>` ends it. No pane opens by itself, so an
   agent that stops to ask (a trust or permission prompt) waits unseen until
   you open it, with the issue already picked up. Lineup adds no flag to skip those prompts, so
-  settle them before a hand-off: open the agent once in the repository to
+  settle them before a build: open the agent once in the repository to
   trust it, or set the agent's own option in its own configuration.
 - The agent is chosen as with `cmux.sh`: `LINEUP_AGENT_COMMAND` when the
   `harness` setting is set, else `LINEUP_AGENT` (default `claude`). A
   profile folder, or `CLAUDE_CONFIG_DIR` when set, reaches the agent, because
   the host and the agent inherit the script's environment.
 
-Check it with `shellcheck examples/handoff/host.sh`.
+Check it with `shellcheck examples/build/host.sh`.

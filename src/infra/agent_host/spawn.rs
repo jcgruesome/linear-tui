@@ -76,13 +76,13 @@ pub(super) async fn list_in(state_dir: &Path, limit: Duration) -> Result<Vec<Hos
     found.sort_by_key(|(index, _)| *index);
     // A host whose agent has exited may be a launcher that stopped before
     // the agent started: it recorded why beside the launch files.
-    let handoff = state_dir.join("handoff");
+    let build = state_dir.join("build");
     Ok(found
         .into_iter()
         .map(|(_, mut hosted)| {
             if hosted.status == AgentStatus::Done {
                 hosted.launch_failed =
-                    crate::infra::launch::file::recorded_failure(&handoff, &hosted.identifier);
+                    crate::infra::launch::file::recorded_failure(&build, &hosted.identifier);
             }
             hosted
         })
@@ -121,7 +121,7 @@ pub async fn start(start: &HostStart) -> Result<()> {
     let identifier = &start.identifier;
     let socket = agents.socket(identifier)?;
     // A failure an earlier launcher recorded is not this host's.
-    crate::infra::launch::file::clear_failure(&state.join("handoff"), identifier)?;
+    crate::infra::launch::file::clear_failure(&state.join("build"), identifier)?;
     if exited_host_answers(&socket).await {
         client::stop(&socket, STOP_LIMIT)
             .await

@@ -26,17 +26,17 @@
 #   CLAUDE_CONFIG_DIR       passed on to the agent when set, and no profile
 #                           variable is named
 #
-# Point `handoff` at it in lineup's config.toml:
+# Point `build_command` at it in lineup's config.toml:
 #
 #   [agent]
-#   handoff = "/path/to/cmux.sh"
+#   build_command = "/path/to/cmux.sh"
 #
 #   # a different agent and profile for one repository:
 #   [workspaces."/path/to/repo"]
 #   harness = "codex"
 #   harness_profile = "~/.codex-acme"
 #
-# A variable written into the handoff line wins over `harness_profile`, so
+# A variable written into the build line wins over `harness_profile`, so
 # remove it when you set the setting.
 set -eu
 # Byte-wise character ranges and sed, whatever the user's locale.
@@ -85,7 +85,7 @@ esac
 repo="$LINEUP_WORKSPACE"
 slug="$(printf '%s' "$LINEUP_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
-[ ! -e "$path" ] || fail "already handed off: $path (remove that worktree and its branch to hand it off again)"
+[ ! -e "$path" ] || fail "already building: $path (remove that worktree and its branch to build it again)"
 
 git -C "$repo" rev-parse --verify -q "refs/heads/$LINEUP_BRANCH" >/dev/null &&
   fail "branch already exists: $LINEUP_BRANCH"

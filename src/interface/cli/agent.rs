@@ -75,7 +75,7 @@ async fn start(args: &[String], host: &impl Host) -> Result<String> {
 }
 
 /// `agent list`: every hosted agent, running or exited, shown by the
-/// agent's own words (not the launcher a hand-off ran); `--json` keeps the
+/// agent's own words (not the launcher a build ran); `--json` keeps the
 /// host's command whole and names the agent in `agent`.
 ///
 /// Covers: agent::list
@@ -149,7 +149,7 @@ const COMMAND_WIDTH: usize = 60;
 
 /// A command as a person reads it on one line: each argument's runs of
 /// whitespace, newlines included, become one space, and the whole is cut to
-/// `COMMAND_WIDTH` columns, ending in `…` when cut. A hand-off passes the
+/// `COMMAND_WIDTH` columns, ending in `…` when cut. A build passes the
 /// whole prompt as an argument; `--json` keeps it whole.
 fn one_line(command: &[String]) -> String {
     let joined = command
@@ -261,11 +261,11 @@ mod tests {
         fn now(&self) -> u64 {
             0
         }
-        fn handoff_settings(&self, _: &Path) -> Result<crate::core::entity::HandoffSettings> {
-            unreachable!("no hand-off is run here")
+        fn build_settings(&self, _: &Path) -> Result<crate::core::entity::BuildSettings> {
+            unreachable!("no build is run here")
         }
         fn panes(&self) -> bool {
-            unreachable!("no hand-off is run here")
+            unreachable!("no build is run here")
         }
         async fn agents(&self) -> Result<Vec<AgentLink>> {
             unreachable!("the agent commands read hosted agents alone")
@@ -504,7 +504,7 @@ mod tests {
         assert_eq!(json[0]["status"], "done");
     }
 
-    /// A prompt of 500 characters on many lines, as a hand-off passes.
+    /// A prompt of 500 characters on many lines, as a build passes.
     fn long_prompt() -> String {
         (0..10)
             .map(|i| format!("line {i}: {}", "word ".repeat(9)))
@@ -529,7 +529,7 @@ mod tests {
         assert!(wide.width() <= COMMAND_WIDTH, "{wide}");
     }
 
-    /// A hand-off's long prompt makes one table row and a one-line start
+    /// A build's long prompt makes one table row and a one-line start
     /// message, and `--json` keeps it whole.
     #[tokio::test]
     async fn a_long_prompt_is_one_line_but_whole_in_json() {

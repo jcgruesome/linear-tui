@@ -28,7 +28,7 @@
 - **It shares terminal context with your coding agent.** `lineup context`
   tells an agent which issue you have open and which row your cursor is on;
   notes you jot while reading go to it as one prompt.
-- **It hands issues to coding agents.** `g` `h` starts an agent on an issue
+- **It builds issues with coding agents.** `b` starts an agent on an issue
   in a git worktree of its own, rows show how each agent is doing, and `g` `w`
   shows its terminal in a pane beside the board. Each repository can have its
   own agent and its own account.
@@ -72,7 +72,7 @@ these commands on their own, without a prompt being sent. While you read, `n`
 notes an issue and `Ctrl+S` sends your notes to the agent as one prompt.
 [More on agents](docs/agents.md)
 
-### Hand issues to coding agents
+### Build with coding agents
 
 ```toml
 # config.toml: `lineup paths` prints where it is
@@ -87,20 +87,20 @@ harness = "custom"
 harness_command = "/Users/you/bin/pi-client"   # a launcher that sets the client's profile
 ```
 
-`g` `h` on an issue picks the team's repository, makes a git worktree on the
+`b` on an issue picks the team's repository, makes a git worktree on the
 issue's branch, runs your `setup` command, and starts the agent there with the
 issue and your notes as its first message. The issue is then picked up:
 assigned to you if it has no assignee, and started if it was not. Where the
 agent runs is `agent.terminal`:
 
-- `embedded` (the default, unless a `handoff` command is set): in
+- `embedded` (the default, unless a `build_command` is set): in
   Lineup's own terminal. The agent keeps
   running after Lineup quits; `g` `w` opens its terminal in a pane beside
   the board, with its scrollback, and `Ctrl+S` pastes your notes into it.
   This needs a build with the embedded terminal ([below](#install)).
 - `cmux`: in a new cmux workspace per agent, docked beside Lineup
-  when you press `g` `h` in a cmux terminal.
-- `command`: your own `handoff` script, for any other terminal.
+  when you press `b` in a cmux terminal.
+- `command`: your own `build_command` script, for any other terminal.
 
 Issue rows mark each agent: `▲` waiting for you, `●` working, `✓` done, `✗`
 its launch failed. `lineup agent list` and `agent stop ENG-42` manage
@@ -149,7 +149,7 @@ compiling, a macOS build downloads a prebuilt copy of the terminal emulator
 library it links (ghostty-vt), and a Linux build downloads that library's
 source and builds it with [Zig](https://ziglang.org/) 0.17, which must be on
 `PATH`. On Windows the feature has no effect. Without it, everything else
-works, including hand-offs to cmux or your own command; see
+works, including builds to cmux or your own command; see
 [agents.md](docs/agents.md#install-with-the-embedded-terminal).
 
 Once 0.14.0 is out, `cargo install lineup-tui` installs the `lineup` command
@@ -185,7 +185,7 @@ A few keys to begin with:
 | --- | --- |
 | [Keybindings](docs/keybindings.md) | Shortcuts, the palette, the mouse, differences from Linear |
 | [Configuration](docs/configuration.md) | `config.toml`, per-directory settings, themes, files |
-| [Working with coding agents](docs/agents.md) | `context`, notes, hand-offs, the agent's pane, hosted agents, the agent plugin, herdr |
+| [Working with coding agents](docs/agents.md) | `context`, notes, builds, the agent's pane, hosted agents, the agent plugin, herdr |
 | [Headless commands](docs/cli.md) | The CLI contract for agents and scripts, `lineup tui …`, `--headless` |
 | [Troubleshooting](docs/troubleshooting.md) | Sign-in, clipboard, shortcuts, restores, agents |
 | [Upgrading from linear-tui](docs/upgrading.md) | `lineup migrate`, the renamed variables and plugins |
@@ -203,7 +203,7 @@ Lineup.
 
 Since the fork, Lineup has added:
 
-- **Hand-offs to coding agents** (`g` `h`): a git worktree on the issue's
+- **Builds with coding agents** (`b`): a git worktree on the issue's
   branch, in the team's repository, with your `setup` command, and the issue
   picked up in Linear.
 - **A choice of agent**: Claude Code, Codex, Gemini CLI, pi, OpenCode, GitHub
@@ -217,7 +217,7 @@ Since the fork, Lineup has added:
 - **Agents outside herdr**, on issue rows and one key away.
 - **A settings screen** (`g` `s`) and `lineup config` commands.
 - Sub-teams under their parent, clickable links in issues, and terminal
-  notifications when a hand-off starts and ends.
+  notifications when a build starts and ends.
 - The rename to Lineup, with `lineup migrate` for linear-tui's settings.
 
 Lineup is an independent project. It is not affiliated with or endorsed by

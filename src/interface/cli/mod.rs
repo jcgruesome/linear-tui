@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, BuildSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase;
 use crate::core::usecase::settings::{Change, Plan, Survey};
@@ -104,12 +104,12 @@ pub trait Host {
     /// Seconds since the Unix epoch, now.
     fn now(&self) -> u64;
 
-    /// Everything a hand-off judges, for lineup run in `cwd`. A config
+    /// Everything a build judges, for lineup run in `cwd`. A config
     /// file that cannot be read is an error, not "nothing set".
-    fn handoff_settings(&self, cwd: &Path) -> Result<HandoffSettings>;
+    fn build_settings(&self, cwd: &Path) -> Result<BuildSettings>;
 
     /// Whether this copy of Lineup has lineup's own terminal, which an embedded
-    /// hand-off starts its agent in.
+    /// build starts its agent in.
     fn panes(&self) -> bool;
 
     /// The coding agents known to work on issues: herdr's, inside herdr,
@@ -202,7 +202,7 @@ For agents and scripts (Markdown by default, --json for JSON):
   ", command!(), " issue comment edit <ID> <comment-id> <body> [--json]
   ", command!(), " issue comment delete <ID> <comment-id> [--json]
   ", command!(), " issue status <ID> <state> [--json]
-  ", command!(), " issue handoff <ID> [--note <text>] [--json]
+  ", command!(), " issue build <ID> [--note <text>] [--json]
                                  Start a coding agent on an issue, then pick it up
   ", command!(), " agent start <ISSUE> [--cwd <dir>] -- <command…>
                                  Run a coding agent that outlives Lineup

@@ -1,4 +1,4 @@
-//! Looking at a repository before an embedded or cmux hand-off: whether it
+//! Looking at a repository before an embedded or cmux build: whether it
 //! is git, its worktrees and remotes, whether the issue's branch is there,
 //! and whether the agent's program (and, for cmux, the cmux program) can be
 //! found. Nothing is changed, and nothing is fetched.

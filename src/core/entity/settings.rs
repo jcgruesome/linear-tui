@@ -200,12 +200,12 @@ pub const DEFINITIONS: &[Definition] = &[
         ),
     },
     Definition {
-        path: &["agent", "handoff"],
+        path: &["agent", "build_command"],
         kind: Kind::Text,
         default: None,
         section: Section::Agents,
-        label: "Hand-off command",
-        help: "The shell command that starts a coding agent on an issue. Unset, there is no hand-off.",
+        label: "Build command",
+        help: "The shell command that starts a coding agent on an issue. Unset, there is no build.",
     },
     Definition {
         path: &["agent", "agents"],
@@ -230,9 +230,9 @@ pub const DEFINITIONS: &[Definition] = &[
         section: Section::Agents,
         label: "Coding agent",
         help: concat!(
-            "The coding agent a hand-off starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over ",
+            "The coding agent a build starts. Unset leaves the choice to the recipe, which is Claude Code unless changed. Once set it wins over ",
             env_prefix!(),
-            "AGENT. In Lineup's own terminal a hand-off needs it."
+            "AGENT. In Lineup's own terminal a build needs it."
         ),
     },
     Definition {
@@ -257,7 +257,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Agents,
         label: "Where agents start",
-        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded.",
+        help: "Embedded is Lineup's own terminal; command runs the build command; cmux opens a cmux workspace per agent. Unset, it is command when a build command is set, else embedded.",
     },
     Definition {
         path: &["agent", "cmux"],
@@ -326,12 +326,12 @@ pub const DEFINITIONS: &[Definition] = &[
         help: "The team to open on in this directory, by name or key. It wins over the view Lineup remembers here.",
     },
     Definition {
-        path: &["workspaces", "*", "handoff"],
+        path: &["workspaces", "*", "build_command"],
         kind: Kind::Text,
         default: None,
         section: Section::Directory,
-        label: "Hand-off command",
-        help: "The hand-off command for this directory, used in place of the one under Agents.",
+        label: "Build command",
+        help: "The build command for this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "agents"],
@@ -355,7 +355,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Coding agent",
-        help: "The coding agent a hand-off starts in this directory, used in place of the one under Agents.",
+        help: "The coding agent a build starts in this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "harness_command"],
@@ -379,7 +379,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: None,
         section: Section::Directory,
         label: "Where agents start",
-        help: "Embedded is Lineup's own terminal; command runs the hand-off command; cmux opens a cmux workspace per agent. Unset, it is command when a hand-off command is set, else embedded. For this directory, used in place of the one under Agents.",
+        help: "Embedded is Lineup's own terminal; command runs the build command; cmux opens a cmux workspace per agent. Unset, it is command when a build command is set, else embedded. For this directory, used in place of the one under Agents.",
     },
     Definition {
         path: &["workspaces", "*", "worktree"],

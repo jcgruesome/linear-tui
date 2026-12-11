@@ -173,8 +173,8 @@ pub mod titles {
     pub const FOR_ASSIGNEE: &str = "E2E assignee change";
     pub const FOR_COMMENT: &str = "E2E comment target";
     pub const FOR_AGENT: &str = "E2E agent target";
-    pub const FOR_HANDOFF: &str = "E2E hand-off target";
-    pub const FOR_FAILED_HANDOFF: &str = "E2E failed hand-off target";
+    pub const FOR_HANDOFF: &str = "E2E build target";
+    pub const FOR_FAILED_HANDOFF: &str = "E2E failed build target";
     pub const FOR_UPDATE: &str = "E2E update target";
     pub const FOR_THREAD: &str = "E2E thread target";
     pub const SEEDED_COMMENT: &str = "Reproduced on Android too.";
@@ -390,7 +390,7 @@ pub fn seed_a(linear: &Linear, account: &Account) -> Result<Seeded, String> {
         Ok(issue["id"].as_str().unwrap_or_default().to_string())
     };
     // The oldest first, so the list (newest activity first) reads as below.
-    // The hand-off targets come first, at the bottom of every list.
+    // The build targets come first, at the bottom of every list.
     create(FOR_HANDOFF, json!({ "stateId": state("Todo")? }))?;
     create(FOR_FAILED_HANDOFF, json!({ "stateId": state("Todo")? }))?;
     create(

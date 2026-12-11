@@ -21,7 +21,7 @@ impl App {
     /// cmux: the cmux program, and the agent commands its agents are
     /// listed by (every known agent's, and a custom agent's first word).
     pub fn cmux_place(&self) -> Option<Cmux> {
-        let settings = self.handoff_settings.as_ref()?;
+        let settings = self.build_settings.as_ref()?;
         (settings.terminal == Terminal::Cmux).then(|| Cmux {
             program: settings.cmux.clone(),
             names: commands(settings.custom_commands())
@@ -143,39 +143,39 @@ impl App {
 
     /// `g h`: hand the focused issue off to a coding agent. One at a time:
     /// a second waits for the first. In lineup's own terminal the
-    /// repository is looked at first, and the hand-off goes on when what was
+    /// repository is looked at first, and the build goes on when what was
     /// found comes back ([`App::inspected`]).
     ///
     /// Once an agent has started in lineup's own terminal, its pane
-    /// opens when a person asked for the hand-off with a key. When the
+    /// opens when a person asked for the build with a key. When the
     /// control channel asked, it does not, since the control channel never
     /// moves the keys into a pane: the status line adds that `g w` opens
-    /// its terminal. A look at the repository that failed ends the hand-off
+    /// its terminal. A look at the repository that failed ends the build
     /// with an error saying what could not be looked at and that Linear was
     /// not changed, as a launch that failed does. A `--headless` instance
     /// holds an embedded launch, as it holds a command's.
     ///
-    /// Once a cmux hand-off has started, its workspace is docked beside
-    /// lineup when a person asked for the hand-off with a key and its
+    /// Once a cmux build has started, its workspace is docked beside
+    /// lineup when a person asked for the build with a key and its
     /// terminal was found. When the control channel asked, or the terminal
     /// was not found (lineup not in a cmux terminal), nothing is docked,
     /// and the status line adds that `g w` docks it. A dock that then fails
-    /// says so as any failed request does; the hand-off stands.
-    pub fn hand_off(&mut self) {
+    /// says so as any failed request does; the build stands.
+    pub fn build(&mut self) {
         let Some(issue) = self.focused_issue() else {
             return;
         };
         let (id, identifier) = (issue.id.clone(), issue.identifier.clone());
         let team_id = self.issue_team_id(issue).cloned();
-        if let Some((under_way, _)) = &self.handing_off {
+        if let Some((under_way, _)) = &self.building {
             let under_way = self
                 .store
                 .issue(under_way)
                 .map_or(identifier, |issue| issue.identifier.clone());
-            self.set_status(format!("A hand-off of {under_way} is under way"));
+            self.set_status(format!("A build of {under_way} is under way"));
             return;
         }
-        let Some(asked) = self.judge_hand_off(&id, self.hands, None) else {
+        let Some(asked) = self.judge_build(&id, self.hands, None) else {
             return;
         };
         // The team's states are wanted when the agent has started. Asked
@@ -186,37 +186,37 @@ impl App {
         self.request(asked);
     }
 
-    /// What was found when the repository of the hand-off under way was
-    /// looked at: the hand-off goes on with it. An answer about any other
+    /// What was found when the repository of the build under way was
+    /// looked at: the build goes on with it. An answer about any other
     /// issue is ignored.
     pub fn inspected(&mut self, checkout: &crate::core::entity::Checkout) {
-        let Some((id, hands)) = self.handing_off.clone() else {
+        let Some((id, hands)) = self.building.clone() else {
             return;
         };
         if id != checkout.issue_id {
             return;
         }
-        if let Some(asked) = self.judge_hand_off(&id, hands, Some(checkout)) {
+        if let Some(asked) = self.judge_build(&id, hands, Some(checkout)) {
             self.request(asked);
         }
     }
 
-    /// What the hand-off of `id`, asked for by `hands`, asks for, with what
-    /// was found of its repository if anything: the hand-off is then under
+    /// What the build of `id`, asked for by `hands`, asks for, with what
+    /// was found of its repository if anything: the build is then under
     /// way, and the status says what it does. A refusal ends it, and says
     /// why.
-    fn judge_hand_off(
+    fn judge_build(
         &mut self,
         id: &IssueId,
         hands: Hands,
         looked: Option<&crate::core::entity::Checkout>,
     ) -> Option<usecase::agent::Request> {
-        let Some(settings) = self.handoff_settings.as_ref() else {
-            self.handing_off = None;
+        let Some(settings) = self.build_settings.as_ref() else {
+            self.building = None;
             self.set_status("Where Lineup runs is not known yet");
             return None;
         };
-        let outcome = usecase::agent::hand_off(
+        let outcome = usecase::agent::build(
             &self.store,
             &self.agents,
             &self.notes,
@@ -230,16 +230,16 @@ impl App {
                 format!("Looking at {}…", inspect.repository.display())
             }
             Ok(usecase::agent::Request::Launch(launch)) => {
-                format!("Handing {} off…", launch.identifier)
+                format!("Building {}…", launch.identifier)
             }
-            Ok(other) => unreachable!("a hand-off asks for nothing else: {other:?}"),
+            Ok(other) => unreachable!("a build asks for nothing else: {other:?}"),
             Err(refusal) => {
-                self.handing_off = None;
+                self.building = None;
                 self.set_status(refusal.to_string());
                 return None;
             }
         };
-        self.handing_off = Some((id.clone(), hands));
+        self.building = Some((id.clone(), hands));
         self.set_status(status);
         outcome.ok()
     }
@@ -249,12 +249,12 @@ impl App {
 mod tests {
     use super::*;
 
-    /// Settings for `terminal = "command"` with the hand-off command
+    /// Settings for `terminal = "command"` with the build command
     /// `command`, and nothing else set.
-    fn command_settings(command: Option<&str>) -> crate::core::entity::HandoffSettings {
-        crate::core::entity::HandoffSettings {
+    fn command_settings(command: Option<&str>) -> crate::core::entity::BuildSettings {
+        crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Command,
-            handoff: command.map(String::from),
+            build_command: command.map(String::from),
             here_harness: None,
             here_profile: None,
             here_command: None,
@@ -390,10 +390,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_off_that_started_assigns_the_issue_and_says_so() {
+    fn a_build_that_started_assigns_the_issue_and_says_so() {
         let mut app = app();
         app.store.viewer_id = Some("me".into());
-        app.handle_message(Message::HandedOff(Box::new(launch())));
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert_eq!(
             app.outbox.requests.front(),
             Some(&Request::Issue(
@@ -405,7 +405,7 @@ mod tests {
         );
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("ENG-42: handed off (assigned to me)")
+            Some("ENG-42: building (assigned to me)")
         );
     }
 
@@ -439,19 +439,19 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_off_says_what_it_did_in_the_words_the_cli_uses() {
+    fn a_build_says_what_it_did_in_the_words_the_cli_uses() {
         let mut app = app_with_todo_issue(true);
-        app.handle_message(Message::HandedOff(Box::new(launch())));
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("ENG-42: handed off (assigned to me, Todo → In Progress)")
+            Some("ENG-42: building (assigned to me, Todo → In Progress)")
         );
     }
 
     /// The status line names the agent lineup started and the profile
     /// folder it ran under.
     #[test]
-    fn a_hand_off_names_its_agent_and_profile_folder_in_the_status_line() {
+    fn a_build_names_its_agent_and_profile_folder_in_the_status_line() {
         let mut app = app_with_todo_issue(true);
         let launch = crate::core::entity::Launch {
             agent: Some(crate::core::entity::AgentStart {
@@ -467,34 +467,34 @@ mod tests {
             }),
             ..launch()
         };
-        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app.handle_message(Message::BuildStarted(Box::new(launch)));
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "ENG-42: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+                "ENG-42: building with Claude Code under ~/.claude-acme (assigned to me, \
                  Todo → In Progress)"
             )
         );
     }
 
     #[test]
-    fn a_hand_off_before_the_teams_states_arrived_says_how_to_finish() {
+    fn a_build_before_the_teams_states_arrived_says_how_to_finish() {
         let mut app = app_with_todo_issue(false);
-        app.handle_message(Message::HandedOff(Box::new(launch())));
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "ENG-42: handed off (assigned to me, still Todo, as its team's states were not \
+                "ENG-42: building (assigned to me, still Todo, as its team's states were not \
                  loaded yet); press s to set its state"
             )
         );
     }
 
     #[test]
-    fn g_h_asks_for_the_teams_states_before_running_the_command() {
+    fn b_asks_for_the_teams_states_before_running_the_command() {
         let mut app = app_with_todo_issue(false);
-        app.handoff_settings = Some(command_settings(Some("run")));
-        press(&mut app, "gh");
+        app.build_settings = Some(command_settings(Some("run")));
+        press(&mut app, "b");
         let kinds: Vec<&str> = app
             .outbox
             .requests
@@ -509,23 +509,23 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_off_of_an_issue_no_longer_on_screen_says_it_was_not_picked_up() {
+    fn a_build_of_an_issue_no_longer_on_screen_says_it_was_not_picked_up() {
         let mut app = app();
         app.store.viewer_id = Some("me".into());
         app.store.issues[IssueSource::Team].items.clear();
-        app.handle_message(Message::HandedOff(Box::new(launch())));
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert!(app.outbox.requests.is_empty());
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                "ENG-42 handed off, but it is no longer on screen, so it was not assigned or \
+                "ENG-42 is building, but it is no longer on screen, so it was not assigned or \
                  started"
             )
         );
     }
 
     #[test]
-    fn a_hand_off_that_failed_says_linear_was_not_changed() {
+    fn a_build_that_failed_says_linear_was_not_changed() {
         let mut app = app();
         app.handle_message(Message::Failed {
             request: Box::new(crate::core::usecase::agent::Request::Launch(launch()).into()),
@@ -534,7 +534,7 @@ mod tests {
         assert!(app.outbox.requests.is_empty());
         assert_eq!(
             app.view.error_popup.as_deref(),
-            Some("Could not hand off ENG-42: no pane\n\nLinear was not changed.")
+            Some("Could not build ENG-42: no pane\n\nLinear was not changed.")
         );
     }
 
@@ -719,11 +719,11 @@ mod tests {
         assert!(app.outbox.agents_changed);
     }
 
-    /// An app that can hand ENG-42 off: a command, and Linear's answer about
+    /// An app that can build ENG-42: a command, and Linear's answer about
     /// who the user is.
     fn app_with_command() -> App {
         let mut app = app();
-        app.handoff_settings = Some(command_settings(Some("run")));
+        app.build_settings = Some(command_settings(Some("run")));
         app.store.viewer_id = Some("me".into());
         app
     }
@@ -742,45 +742,39 @@ mod tests {
     }
 
     #[test]
-    fn g_h_hands_the_focused_issue_off() {
+    fn b_hands_the_focused_issue_off() {
         let mut app = app_with_command();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         assert_eq!(launches(&app), 1);
         assert!(app.outbox.requests.iter().any(|r| matches!(
             r,
             Request::Agent(crate::core::usecase::agent::Request::Launch(l))
                 if l.identifier == "ENG-42"
         )));
-        assert_eq!(
-            app.view.status_message.as_deref(),
-            Some("Handing ENG-42 off…")
-        );
+        assert_eq!(app.view.status_message.as_deref(), Some("Building ENG-42…"));
     }
 
     #[test]
-    fn g_h_works_in_the_issue_detail_too() {
+    fn b_works_in_the_issue_detail_too() {
         let mut app = app_with_command();
         app.store.current_issue = app.store.issues[IssueSource::Team].items.first().cloned();
         app.nav.screen = Screen::IssueDetail;
-        press(&mut app, "gh");
+        press(&mut app, "b");
         assert_eq!(launches(&app), 1);
-        assert_eq!(
-            app.view.status_message.as_deref(),
-            Some("Handing ENG-42 off…")
-        );
+        assert_eq!(app.view.status_message.as_deref(), Some("Building ENG-42…"));
     }
 
     #[test]
-    fn g_h_without_a_command_says_how_to_set_one() {
+    fn b_without_a_command_says_how_to_set_one() {
         let mut app = app_with_command();
-        app.handoff_settings = Some(command_settings(None));
-        press(&mut app, "gh");
+        app.build_settings = Some(command_settings(None));
+        press(&mut app, "b");
         assert_eq!(launches(&app), 0);
-        assert!(app.handing_off.is_none());
+        assert!(app.building.is_none());
         assert_eq!(
             app.view.status_message.as_deref(),
             Some(
-                crate::core::usecase::Refusal::NoHandoffCommand
+                crate::core::usecase::Refusal::NoBuildCommand
                     .to_string()
                     .as_str()
             )
@@ -788,53 +782,53 @@ mod tests {
     }
 
     #[test]
-    fn a_second_g_h_waits_for_the_first() {
+    fn a_second_b_waits_for_the_first() {
         let mut app = app_with_command();
-        press(&mut app, "gh");
-        press(&mut app, "gh");
+        press(&mut app, "b");
+        press(&mut app, "b");
         assert_eq!(launches(&app), 1);
         assert_eq!(
             app.view.status_message.as_deref(),
-            Some("A hand-off of ENG-42 is under way")
+            Some("A build of ENG-42 is under way")
         );
     }
 
     #[test]
-    fn a_finished_hand_off_can_be_followed_by_another() {
+    fn a_finished_build_can_be_followed_by_another() {
         let mut app = app_with_command();
-        press(&mut app, "gh");
-        assert!(app.handing_off.is_some());
-        app.handle_message(Message::HandedOff(Box::new(launch())));
-        assert!(app.handing_off.is_none());
+        press(&mut app, "b");
+        assert!(app.building.is_some());
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
+        assert!(app.building.is_none());
 
         app.outbox.requests.clear();
-        press(&mut app, "gh");
-        assert!(app.handing_off.is_some());
+        press(&mut app, "b");
+        assert!(app.building.is_some());
         app.handle_message(Message::Failed {
             request: Box::new(crate::core::usecase::agent::Request::Launch(launch()).into()),
             error: "no pane".into(),
         });
-        assert!(app.handing_off.is_none());
+        assert!(app.building.is_none());
     }
 
     #[test]
-    fn hand_off_is_offered_outside_herdr() {
+    fn build_is_offered_outside_herdr() {
         use crate::interface::tui::keys::{Ctx, commands};
         let mut app = app_with_command();
         app.herdr = false;
         assert!(
             commands(Ctx::IssueList, false)
                 .iter()
-                .any(|b| b.command.is_some_and(|c| c.title == "Hand off to agent"))
+                .any(|b| b.command.is_some_and(|c| c.title == "Build"))
         );
-        press(&mut app, "gh");
+        press(&mut app, "b");
         assert_eq!(launches(&app), 1);
     }
 
     /// Settings for lineup's own terminal: Claude Code, in `/r/acme-app`
     /// for ENG, with no worktree.
-    fn embedded_settings() -> crate::core::entity::HandoffSettings {
-        crate::core::entity::HandoffSettings {
+    fn embedded_settings() -> crate::core::entity::BuildSettings {
+        crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Embedded,
             teams: [("ENG".to_string(), vec!["/r/acme-app".into()])]
                 .into_iter()
@@ -853,7 +847,7 @@ mod tests {
         let mut app = app();
         app.panes = true;
         app.store.viewer_id = Some("me".into());
-        app.handoff_settings = Some(embedded_settings());
+        app.build_settings = Some(embedded_settings());
         app
     }
 
@@ -893,14 +887,14 @@ mod tests {
     }
 
     /// In lineup's own terminal, `g h` first asks to look at the
-    /// repository, and says so; the hand-off is under way.
+    /// repository, and says so; the build is under way.
     #[test]
-    fn g_h_in_the_embedded_terminal_asks_to_look_first() {
+    fn b_in_the_embedded_terminal_asks_to_look_first() {
         let mut app = app_embedded();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         assert_eq!(inspects(&app), 1);
         assert_eq!(launches(&app), 0);
-        assert!(app.handing_off.is_some());
+        assert!(app.building.is_some());
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("Looking at /r/acme-app…")
@@ -911,7 +905,7 @@ mod tests {
     #[test]
     fn what_was_found_hands_the_issue_off() {
         let mut app = app_embedded();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", true))));
         let launch = app.outbox.requests.iter().find_map(|r| match r {
@@ -926,24 +920,21 @@ mod tests {
             "{:?}",
             app.outbox.requests
         );
-        assert_eq!(
-            app.view.status_message.as_deref(),
-            Some("Handing ENG-42 off…")
-        );
+        assert_eq!(app.view.status_message.as_deref(), Some("Building ENG-42…"));
     }
 
     /// With `terminal = "cmux"`, `g h` looks at the repository and for cmux,
     /// then hands the issue off in a cmux workspace, in a build with no
     /// embedded terminal too.
     #[test]
-    fn g_h_in_cmux_looks_then_hands_off() {
+    fn b_in_cmux_looks_then_hands_off() {
         let mut app = app_embedded();
         app.panes = false;
-        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+        app.build_settings = Some(crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Cmux,
             ..embedded_settings()
         });
-        press(&mut app, "gh");
+        press(&mut app, "b");
         let inspect = app.outbox.requests.iter().find_map(|r| match r {
             Request::Agent(crate::core::usecase::agent::Request::Inspect(i)) => Some(i.clone()),
             _ => None,
@@ -971,32 +962,32 @@ mod tests {
         );
     }
 
-    /// A refusal once the repository was looked at ends the hand-off, in
+    /// A refusal once the repository was looked at ends the build, in
     /// the refusal's words.
     #[test]
-    fn a_refusal_after_the_look_ends_the_hand_off() {
+    fn a_refusal_after_the_look_ends_the_build() {
         let mut app = app_embedded();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", false))));
         assert_eq!(launches(&app), 0);
-        assert!(app.handing_off.is_none());
+        assert!(app.building.is_none());
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("/r/acme-app is not a git repository")
         );
     }
 
-    /// What was found for another issue than the one being handed off is
+    /// What was found for another issue than the one being built is
     /// ignored.
     #[test]
     fn an_answer_for_another_issue_is_ignored() {
         let mut app = app_embedded();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("other", true))));
         assert!(app.outbox.requests.is_empty());
-        assert!(app.handing_off.is_some());
+        assert!(app.building.is_some());
         assert_eq!(
             app.view.status_message.as_deref(),
             Some("Looking at /r/acme-app…")
@@ -1012,9 +1003,9 @@ mod tests {
             cwd: "/nowhere/repo".into(),
         });
         app.apply_config(
-            &Config::parse("[agent]\nterminal = \"command\"\nhandoff = \"run\"\n").unwrap(),
+            &Config::parse("[agent]\nterminal = \"command\"\nbuild_command = \"run\"\n").unwrap(),
         );
-        press(&mut app, "gh");
+        press(&mut app, "b");
         assert!(app.outbox.requests.iter().any(|r| matches!(
             r,
             Request::Agent(crate::core::usecase::agent::Request::Launch(l))
@@ -1026,7 +1017,7 @@ mod tests {
     /// with `hands` on lineup; the outbox is left empty.
     fn embedded_launch_with(app: &mut App, hands: Hands) -> crate::core::entity::Launch {
         app.hands = hands;
-        press(app, "gh");
+        press(app, "b");
         app.hands = Hands::Keyboard;
         app.outbox.requests.clear();
         app.handle_message(Message::Inspected(Box::new(found("i1", true))));
@@ -1052,13 +1043,13 @@ mod tests {
         })
     }
 
-    /// Once an agent a person handed off has started in lineup's own
+    /// Once an agent a person built with has started in lineup's own
     /// terminal, its pane opens.
     #[test]
-    fn an_embedded_hand_off_opens_the_pane_for_a_person() {
+    fn an_embedded_build_opens_the_pane_for_a_person() {
         let mut app = app_embedded();
         let launch = embedded_launch_with(&mut app, Hands::Keyboard);
-        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app.handle_message(Message::BuildStarted(Box::new(launch)));
         assert!(app.outbox.requests.contains(&Request::Agent(
             crate::core::usecase::agent::Request::OpenPane {
                 identifier: "ENG-42".into()
@@ -1066,39 +1057,39 @@ mod tests {
         )));
     }
 
-    /// A hand-off the control channel asked for starts the agent but opens
+    /// A build the control channel asked for starts the agent but opens
     /// no pane, and says how a person opens it.
     #[test]
-    fn a_hand_off_asked_through_the_control_channel_opens_no_pane() {
+    fn a_build_asked_through_the_control_channel_opens_no_pane() {
         let mut app = app_embedded();
         let launch = embedded_launch_with(&mut app, Hands::Control);
-        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app.handle_message(Message::BuildStarted(Box::new(launch)));
         assert!(!opens_a_pane(&app), "{:?}", app.outbox.requests);
         assert!(app.pane.is_none());
         let status = app.view.status_message.clone().unwrap_or_default();
         assert!(status.ends_with("; g w opens its terminal"), "{status}");
         assert!(
-            status.starts_with("ENG-42: handed off to Claude Code"),
+            status.starts_with("ENG-42: building with Claude Code"),
             "{status}"
         );
     }
 
-    /// The user's own hand-off command has no pane of lineup's to open.
+    /// The user's own build command has no pane of lineup's to open.
     #[test]
-    fn a_command_hand_off_opens_no_pane() {
+    fn a_command_build_opens_no_pane() {
         let mut app = app_with_command();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         app.outbox.requests.clear();
-        app.handle_message(Message::HandedOff(Box::new(launch())));
+        app.handle_message(Message::BuildStarted(Box::new(launch())));
         assert!(!opens_a_pane(&app), "{:?}", app.outbox.requests);
     }
 
-    /// A look at the repository that failed ends the hand-off, saying what
+    /// A look at the repository that failed ends the build, saying what
     /// could not be looked at and that Linear was not changed.
     #[test]
-    fn a_failed_look_ends_the_hand_off_and_says_linear_was_not_changed() {
+    fn a_failed_look_ends_the_build_and_says_linear_was_not_changed() {
         let mut app = app_embedded();
-        press(&mut app, "gh");
+        press(&mut app, "b");
         let inspect = app
             .outbox
             .requests
@@ -1116,7 +1107,7 @@ mod tests {
             request: Box::new(inspect),
             error: "git could not be run".into(),
         });
-        assert!(app.handing_off.is_none());
+        assert!(app.building.is_none());
         assert!(app.outbox.requests.is_empty());
         assert_eq!(
             app.view.error_popup.as_deref(),
@@ -1202,9 +1193,9 @@ mod tests {
     fn cmux_place_is_set_only_for_terminal_cmux() {
         let mut app = app();
         assert_eq!(app.cmux_place(), None);
-        app.handoff_settings = Some(command_settings(Some("run")));
+        app.build_settings = Some(command_settings(Some("run")));
         assert_eq!(app.cmux_place(), None);
-        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+        app.build_settings = Some(crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Cmux,
             general: crate::core::entity::RepoSettings {
                 harness_command: Some("mytool --chat".into()),
@@ -1221,7 +1212,7 @@ mod tests {
     /// An app with `terminal = "cmux"` and a cmux agent on ENG-42.
     fn app_in_cmux() -> App {
         let mut app = app();
-        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+        app.build_settings = Some(crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Cmux,
             ..command_settings(None)
         });
@@ -1273,23 +1264,23 @@ mod tests {
     fn g_w_reaches_agents_with_terminal_cmux() {
         let mut app = app();
         assert!(!app.reaches_agents());
-        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+        app.build_settings = Some(crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Cmux,
             ..command_settings(None)
         });
         assert!(app.reaches_agents());
     }
 
-    /// A cmux hand-off of ENG-42 asked for by `hands`, carried out with the
+    /// A cmux build of ENG-42 asked for by `hands`, carried out with the
     /// new workspace's terminal `opened`: the app once it has started.
     fn cmux_handed_off(hands: Hands, opened: Option<&str>) -> App {
         let mut app = app_embedded();
-        app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+        app.build_settings = Some(crate::core::entity::BuildSettings {
             terminal: crate::core::entity::Terminal::Cmux,
             ..embedded_settings()
         });
         app.hands = hands;
-        press(&mut app, "gh");
+        press(&mut app, "b");
         app.hands = Hands::Keyboard;
         app.outbox.requests.clear();
         let looked = crate::core::entity::Checkout {
@@ -1317,7 +1308,7 @@ mod tests {
                 None => Err("Lineup is not running in a cmux terminal".into()),
             });
         }
-        app.handle_message(Message::HandedOff(Box::new(launch)));
+        app.handle_message(Message::BuildStarted(Box::new(launch)));
         app
     }
 
@@ -1330,28 +1321,28 @@ mod tests {
         })
     }
 
-    /// A person's cmux hand-off docks its workspace beside lineup at
+    /// A person's cmux build docks its workspace beside lineup at
     /// once.
     #[test]
-    fn a_persons_cmux_hand_off_docks_at_once() {
+    fn a_persons_cmux_build_docks_at_once() {
         let app = cmux_handed_off(Hands::Keyboard, Some("surface:9"));
         assert!(docks(&app), "{:?}", app.outbox.requests);
     }
 
-    /// A cmux hand-off asked through the control channel docks nothing, and
+    /// A cmux build asked through the control channel docks nothing, and
     /// says `g w` docks it.
     #[test]
-    fn a_control_channel_cmux_hand_off_docks_nothing() {
+    fn a_control_channel_cmux_build_docks_nothing() {
         let app = cmux_handed_off(Hands::Control, Some("surface:9"));
         assert!(!docks(&app), "{:?}", app.outbox.requests);
         let status = app.view.status_message.clone().unwrap_or_default();
         assert!(status.ends_with("; g w docks it"), "{status}");
     }
 
-    /// A cmux hand-off whose terminal was not found docks nothing, and says
+    /// A cmux build whose terminal was not found docks nothing, and says
     /// `g w` docks it.
     #[test]
-    fn a_cmux_hand_off_with_nothing_to_dock_says_g_w_docks_it() {
+    fn a_cmux_build_with_nothing_to_dock_says_g_w_docks_it() {
         let app = cmux_handed_off(Hands::Keyboard, None);
         assert!(!docks(&app));
         let status = app.view.status_message.clone().unwrap_or_default();

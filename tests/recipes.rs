@@ -1,5 +1,5 @@
-//! The two hand-off recipes that start a coding agent, `examples/handoff/cmux.sh`
-//! and `examples/handoff/host.sh`, run for real under `sh` in a scratch
+//! The two build recipes that start a coding agent, `examples/build/cmux.sh`
+//! and `examples/build/host.sh`, run for real under `sh` in a scratch
 //! directory of each test's own.
 //!
 //! Nothing real runs: `claude`, `gemini`, `goose`, `pi`, `mytool`, `cmux` and
@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::RwLock;
 
-const CMUX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/cmux.sh");
-const HOST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/handoff/host.sh");
+const CMUX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/build/cmux.sh");
+const HOST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/build/host.sh");
 const AGENTS: [&str; 5] = ["claude", "gemini", "goose", "pi", "mytool"];
 /// Programs a recipe could run that must never be the real ones.
 const NEVER_REAL: [&str; 3] = ["claude", "cmux", "lineup"];
@@ -407,10 +407,7 @@ fn cmux_a_profile_variable_with_a_bad_name_is_refused() {
     assert!(!lab.worktree().exists(), "a worktree was left");
 }
 
-const AGENTS_SH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/handoff/cmux-agents.sh"
-);
+const AGENTS_SH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/build/cmux-agents.sh");
 /// What lineup always gives `cmux-agents.sh`.
 const ALL_COMMANDS: &str = "claude codex gemini pi opencode copilot goose qwen droid mytool";
 

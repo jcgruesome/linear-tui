@@ -7,8 +7,8 @@
 //! - [`settings`]: the settings in `config.toml`, read and written one key at a time.
 //! - [`migrate`]: linear-tui's folders, surveyed and copied once into Lineup's.
 //! - [`editor`]: the user's `$EDITOR`, for writing a description.
-//! - [`handoff`]: the user's hand-off command, which starts a coding agent.
-//! - [`launch`]: lineup's own hand-off: looking at the repository first.
+//! - [`build`]: the user's build command, which starts a coding agent.
+//! - [`launch`]: lineup's own build: looking at the repository first.
 //! - [`cmux`]: cmux, for `terminal = "cmux"`: a workspace per agent.
 //! - [`dispatch`]: carrying out a use case's `Request` through them.
 //!
@@ -16,11 +16,11 @@
 
 pub mod agent_host;
 pub mod agents;
+pub mod build;
 pub mod cmux;
 pub mod disk;
 pub mod dispatch;
 pub mod editor;
-pub mod handoff;
 pub mod herdr;
 pub mod launch;
 pub mod linear;

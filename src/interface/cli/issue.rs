@@ -1,5 +1,5 @@
 //! `lineup issue list / search / show / create / update / comment /
-//! status / handoff`.
+//! status / build`.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use crate::core::entity::{
     AgentLink, IssueId, ProjectId, User, UserId, WorkflowState, is_identifier,
 };
 use crate::core::entity::{
-    Checkout, HandoffSettings, Notes, Organization, Starter, Subject, Terminal,
+    BuildSettings, Checkout, Notes, Organization, Starter, Subject, Terminal,
 };
 use crate::core::entity::{Comment, Issue, IssueFilter, Milestone, Page, Preset, Priority};
 use crate::core::message::Message;
@@ -23,7 +23,7 @@ use crate::name::{COMMAND, command};
 
 pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
-        bail!("Usage: {COMMAND} issue <list|search|show|create|update|comment|status|handoff> …");
+        bail!("Usage: {COMMAND} issue <list|search|show|create|update|comment|status|build> …");
     };
     let linear = host.linear().await?;
     let out = match command.as_str() {
@@ -34,14 +34,14 @@ pub async fn run(args: &[String], host: &impl Host) -> Result<()> {
         "update" => update(&linear, rest, host.now()).await?,
         "comment" => comment(&linear, rest).await?,
         "status" => status(&linear, rest).await?,
-        "handoff" => {
+        "build" => {
             let cwd = std::env::current_dir()?;
-            let way = HandoffWay {
-                settings: host.handoff_settings(&cwd)?,
+            let way = BuildWay {
+                settings: host.build_settings(&cwd)?,
                 panes: host.panes(),
                 organization: host.acting_organization(),
             };
-            handoff(&linear, rest, way, host.agents().await?).await?
+            build(&linear, rest, way, host.agents().await?).await?
         }
         other => bail!("unknown command: issue {other}"),
     };
@@ -741,18 +741,18 @@ async fn status(linear: &impl Linear, args: &[String]) -> Result<String> {
     ))
 }
 
-const HANDOFF_USAGE: &str = concat!(command!(), " issue handoff <ID> [--note <text>]");
+const BUILD_USAGE: &str = concat!(command!(), " issue build <ID> [--note <text>]");
 
-/// What `issue handoff` starts its agent with: the settings for the
+/// What `issue build` starts its agent with: the settings for the
 /// directory it runs in, whether this copy of Lineup has lineup's own terminal,
 /// and the workspace it acts in.
-struct HandoffWay {
-    settings: HandoffSettings,
+struct BuildWay {
+    settings: BuildSettings,
     panes: bool,
     organization: Option<Organization>,
 }
 
-/// What `issue handoff` adds when the agent runs in lineup's own
+/// What `issue build` adds when the agent runs in lineup's own
 /// terminal, where nothing is on the person's screen yet.
 const EMBEDDED_LINE: &str = concat!(
     "The agent starts in Lineup's own terminal. Its worktree and setup run after this command returns: `",
@@ -760,30 +760,30 @@ const EMBEDDED_LINE: &str = concat!(
     " agent list` shows whether the agent started or which step failed, and g w in Lineup opens its terminal."
 );
 
-/// `issue handoff`: start a coding agent on an issue, with the hand-off
+/// `issue build`: start a coding agent on an issue, with the build
 /// command configured for this directory or in lineup's own terminal
 /// (after looking at the repository), then assign the issue to me and start
 /// it. A `--note` stands in for the notes a person writes in the TUI.
 ///
-/// Covers: agent::hand_off, agent::handed_off
-async fn handoff(
+/// Covers: agent::build, agent::build_started
+async fn build(
     linear: &impl Linear,
     args: &[String],
-    way: HandoffWay,
+    way: BuildWay,
     agents: Vec<AgentLink>,
 ) -> Result<String> {
     let args = Args::parse(args, &["json"], &["note"])?;
-    let [key] = args.positionals::<1>(HANDOFF_USAGE)?;
+    let [key] = args.positionals::<1>(BUILD_USAGE)?;
     let note = args.value("note").map(text_or_stdin).transpose()?;
-    let HandoffWay {
+    let BuildWay {
         settings,
         panes,
         organization,
     } = way;
     // Asked before Linear is, so a missing setting costs no round trip.
     match settings.terminal {
-        Terminal::Command if settings.handoff.is_none() => {
-            return Err(usecase::Refusal::NoHandoffCommand.into());
+        Terminal::Command if settings.build_command.is_none() => {
+            return Err(usecase::Refusal::NoBuildCommand.into());
         }
         Terminal::Embedded if !panes => return Err(usecase::Refusal::NoEmbeddedTerminal.into()),
         _ => {}
@@ -823,7 +823,7 @@ async fn handoff(
     // Looked at once at most: nothing changes the settings in between.
     let mut looked: Option<Checkout> = None;
     let request = loop {
-        let request = usecase::agent::hand_off(
+        let request = usecase::agent::build(
             &store,
             &agents,
             &notes,
@@ -844,7 +844,7 @@ async fn handoff(
                 looked = Some(*checkout);
             }
             usecase::agent::Request::Inspect(_) => {
-                bail!("the hand-off asked to look at the repository twice")
+                bail!("the build asked to look at the repository twice")
             }
             launch => break launch,
         }
@@ -861,10 +861,10 @@ async fn handoff(
         .run(request)
         .await
         .map_err(|error| anyhow::anyhow!("{error}. Linear was not changed."))?;
-    let Message::HandedOff(launch) = answer else {
-        bail!("unexpected answer to a hand-off");
+    let Message::BuildStarted(launch) = answer else {
+        bail!("unexpected answer to a build");
     };
-    let done = usecase::agent::handed_off(&mut store, &mut notes, &launch)?;
+    let done = usecase::agent::build_started(&mut store, &mut notes, &launch)?;
     // The agent is running whatever Linear says now, so every change is
     // tried, and a failure says so: a caller that retried would start a
     // second agent.
@@ -885,7 +885,7 @@ async fn handoff(
     }
     if !missed.is_empty() {
         bail!(
-            "{} was handed off and the agent is running, but {}. Do not hand it off again.",
+            "{}'s build started and the agent is running, but {}. Do not build it again.",
             issue.identifier,
             missed.join(", and ")
         );
@@ -1207,7 +1207,7 @@ mod tests {
     #[derive(Default)]
     struct FakeLinear {
         sent: RefCell<Vec<Request>>,
-        /// Whether the hand-off command fails, as one with no pane to open would.
+        /// Whether the build command fails, as one with no pane to open would.
         launch_fails: bool,
         /// Whether Linear refuses to assign an issue.
         assign_fails: bool,
@@ -1215,7 +1215,7 @@ mod tests {
         not_git: bool,
         /// Whether the cmux program looked for is found missing.
         no_cmux: bool,
-        /// Whether a cmux hand-off answers that it found the new terminal.
+        /// Whether a cmux build answers that it found the new terminal.
         opened: bool,
     }
 
@@ -1316,7 +1316,7 @@ mod tests {
                             window: "window:1".into(),
                         }));
                     }
-                    Message::HandedOff(Box::new(launch))
+                    Message::BuildStarted(Box::new(launch))
                 }
                 Request::Agent(usecase::agent::Request::Launch(launch)) => Message::Failed {
                     request: Box::new(usecase::agent::Request::Launch(launch).into()),
@@ -1544,9 +1544,9 @@ mod tests {
         assert_eq!(error.to_string(), "Failed to load teams: not in this test");
     }
 
-    // --------------------------------------------------------- handoff
+    // --------------------------------------------------------- build
 
-    /// How a hand-off with `terminal = "command"` starts: the hand-off
+    /// How a build with `terminal = "command"` starts: the build
     /// command `command`, and the agent, its words and its profile folder
     /// for the directory, in a build with lineup's own terminal.
     fn way(
@@ -1556,11 +1556,11 @@ mod tests {
             Option<String>,
             Option<crate::core::entity::ProfileFolder>,
         ),
-    ) -> HandoffWay {
-        HandoffWay {
-            settings: HandoffSettings {
+    ) -> BuildWay {
+        BuildWay {
+            settings: BuildSettings {
                 terminal: Terminal::Command,
-                handoff: command.map(String::from),
+                build_command: command.map(String::from),
                 here_harness: harness,
                 here_profile: profile,
                 here_command: harness_command,
@@ -1576,10 +1576,10 @@ mod tests {
         }
     }
 
-    /// How a hand-off in lineup's own terminal starts: Claude Code in
+    /// How a build in lineup's own terminal starts: Claude Code in
     /// `/r/here`, with no worktree, when this copy of Lineup has that terminal
     /// (`panes`).
-    fn embedded_way(panes: bool) -> HandoffWay {
+    fn embedded_way(panes: bool) -> BuildWay {
         let mut way = way(None, Default::default());
         way.settings.terminal = Terminal::Embedded;
         way.settings.general = crate::core::entity::RepoSettings {
@@ -1591,13 +1591,13 @@ mod tests {
         way
     }
 
-    /// In lineup's own terminal, the hand-off looks at the repository,
+    /// In lineup's own terminal, the build looks at the repository,
     /// then starts the agent there, picks the issue up, and says where the
     /// agent runs.
     #[tokio::test]
-    async fn handoff_looks_then_starts_the_agent_in_lineups_terminal() {
+    async fn build_looks_then_starts_the_agent_in_lineups_terminal() {
         let linear = FakeLinear::default();
-        let out = handoff(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
+        let out = build(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
             .await
             .unwrap();
         assert!(
@@ -1608,7 +1608,7 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.starts_with("WEB-7: handed off to Claude Code"), "{out}");
+        assert!(out.starts_with("WEB-7: building with Claude Code"), "{out}");
         let acts = acts(&linear);
         assert!(
             matches!(&acts[0], Request::Agent(usecase::agent::Request::Inspect(i)) if i.program == "claude"),
@@ -1617,7 +1617,7 @@ mod tests {
         let launch = launched(&linear).unwrap();
         assert!(matches!(launch.starter, Starter::Embedded(_)), "{launch:?}");
         let json: Value = serde_json::from_str(
-            &handoff(
+            &build(
                 &FakeLinear::default(),
                 &args(&["web-7", "--json"]),
                 embedded_way(true),
@@ -1630,15 +1630,15 @@ mod tests {
         assert_eq!(json["terminal"], "embedded");
     }
 
-    /// A hand-off refused once the repository was looked at starts nothing
+    /// A build refused once the repository was looked at starts nothing
     /// and changes nothing in Linear.
     #[tokio::test]
-    async fn handoff_refused_after_the_look_sends_nothing_to_linear() {
+    async fn build_refused_after_the_look_sends_nothing_to_linear() {
         let linear = FakeLinear {
             not_git: true,
             ..FakeLinear::default()
         };
-        let err = handoff(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
+        let err = build(&linear, &args(&["web-7"]), embedded_way(true), Vec::new())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("is not a git repository"), "{err}");
@@ -1652,12 +1652,12 @@ mod tests {
         );
     }
 
-    /// Without lineup's own terminal, the hand-off says how to get one,
+    /// Without lineup's own terminal, the build says how to get one,
     /// before Linear is asked anything.
     #[tokio::test]
-    async fn handoff_without_the_embedded_terminal_says_no_terminal() {
+    async fn build_without_the_embedded_terminal_says_no_terminal() {
         let linear = FakeLinear::default();
-        let err = handoff(&linear, &args(&["web-7"]), embedded_way(false), Vec::new())
+        let err = build(&linear, &args(&["web-7"]), embedded_way(false), Vec::new())
             .await
             .unwrap_err();
         assert_eq!(
@@ -1667,20 +1667,20 @@ mod tests {
         assert!(linear.sent.borrow().is_empty());
     }
 
-    /// How a hand-off in cmux starts: Claude Code in `/r/here`, with no
+    /// How a build in cmux starts: Claude Code in `/r/here`, with no
     /// worktree, in a workspace of `cmux`.
-    fn cmux_way() -> HandoffWay {
+    fn cmux_way() -> BuildWay {
         let mut way = embedded_way(false);
         way.settings.terminal = Terminal::Cmux;
         way
     }
 
-    /// In cmux, the hand-off looks at the repository and for cmux, opens
+    /// In cmux, the build looks at the repository and for cmux, opens
     /// the workspace, picks the issue up, and says where the agent runs.
     #[tokio::test]
-    async fn handoff_in_cmux_says_where_the_agent_runs() {
+    async fn build_in_cmux_says_where_the_agent_runs() {
         let linear = FakeLinear::default();
-        let out = handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+        let out = build(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
             .await
             .unwrap();
         assert!(
@@ -1695,7 +1695,7 @@ mod tests {
         let launch = launched(&linear).unwrap();
         assert!(matches!(launch.starter, Starter::Cmux(_)), "{launch:?}");
         let json: Value = serde_json::from_str(
-            &handoff(
+            &build(
                 &FakeLinear::default(),
                 &args(&["web-7", "--json"]),
                 cmux_way(),
@@ -1708,15 +1708,15 @@ mod tests {
         assert_eq!(json["terminal"], "cmux");
     }
 
-    /// A cmux hand-off refused once cmux was not found starts nothing and
+    /// A cmux build refused once cmux was not found starts nothing and
     /// changes nothing in Linear.
     #[tokio::test]
-    async fn handoff_in_cmux_refused_after_the_look_sends_nothing_to_linear() {
+    async fn build_in_cmux_refused_after_the_look_sends_nothing_to_linear() {
         let linear = FakeLinear {
             no_cmux: true,
             ..FakeLinear::default()
         };
-        let err = handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+        let err = build(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("agent.cmux"), "{err}");
@@ -1730,15 +1730,15 @@ mod tests {
         );
     }
 
-    /// The command line never docks a cmux hand-off, though its terminal
+    /// The command line never docks a cmux build, though its terminal
     /// was found.
     #[tokio::test]
-    async fn handoff_in_cmux_never_docks() {
+    async fn build_in_cmux_never_docks() {
         let linear = FakeLinear {
             opened: true,
             ..FakeLinear::default()
         };
-        handoff(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
+        build(&linear, &args(&["web-7"]), cmux_way(), Vec::new())
             .await
             .unwrap();
         assert!(
@@ -1752,7 +1752,7 @@ mod tests {
         );
     }
 
-    /// The hand-off command, if one was asked for.
+    /// The build command, if one was asked for.
     fn launched(linear: &FakeLinear) -> Option<Launch> {
         linear.sent.borrow().iter().find_map(|r| match r {
             Request::Agent(usecase::agent::Request::Launch(launch)) => Some(launch.clone()),
@@ -1780,12 +1780,12 @@ mod tests {
             .collect()
     }
 
-    /// A hand-off runs the command first, then assigns the issue to me and
+    /// A build runs the command first, then assigns the issue to me and
     /// moves it to a started state, and says so.
     #[tokio::test]
-    async fn handoff_launches_then_assigns_and_starts_the_issue() {
+    async fn build_launches_then_assigns_and_starts_the_issue() {
         let linear = FakeLinear::default();
-        let out = handoff(
+        let out = build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), Default::default()),
@@ -1793,10 +1793,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            out,
-            "WEB-7: handed off (assigned to me, Todo → In Progress)"
-        );
+        assert_eq!(out, "WEB-7: building (assigned to me, Todo → In Progress)");
         let acts = acts(&linear);
         let Request::Agent(usecase::agent::Request::Launch(launch)) = &acts[0] else {
             panic!("the command runs first: {acts:?}");
@@ -1822,9 +1819,9 @@ mod tests {
 
     /// A note given with `--note` goes into the agent's first message.
     #[tokio::test]
-    async fn handoff_carries_a_note_given_on_the_command_line() {
+    async fn build_carries_a_note_given_on_the_command_line() {
         let linear = FakeLinear::default();
-        handoff(
+        build(
             &linear,
             &args(&["web-7", "--note", "start with the coupon"]),
             way(Some("run"), Default::default()),
@@ -1843,9 +1840,9 @@ mod tests {
     /// With no command configured, the user is told which setting to add,
     /// and nothing is run or changed.
     #[tokio::test]
-    async fn handoff_without_a_command_fails_and_sends_nothing() {
+    async fn build_without_a_command_fails_and_sends_nothing() {
         let linear = FakeLinear::default();
-        let err = handoff(
+        let err = build(
             &linear,
             &args(&["web-7"]),
             way(None, Default::default()),
@@ -1855,17 +1852,17 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            usecase::Refusal::NoHandoffCommand.to_string()
+            usecase::Refusal::NoBuildCommand.to_string()
         );
         assert!(linear.sent.borrow().is_empty());
     }
 
-    /// The hand-off starts the agent the settings chose.
+    /// The build starts the agent the settings chose.
     #[tokio::test]
-    async fn handoff_starts_the_chosen_agent() {
+    async fn build_starts_the_chosen_agent() {
         let linear = FakeLinear::default();
         let chosen = (Some("gemini".to_string()), None, None);
-        handoff(
+        build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), chosen),
@@ -1877,16 +1874,16 @@ mod tests {
         assert_eq!(launch.agent.unwrap().command, ["gemini", "-i"]);
     }
 
-    /// The hand-off's line names the agent started and the profile folder it
+    /// The build's line names the agent started and the profile folder it
     /// ran under, and so does its JSON.
     #[tokio::test]
-    async fn handoff_names_the_agent_and_its_profile_folder() {
+    async fn build_names_the_agent_and_its_profile_folder() {
         let profile = crate::core::entity::ProfileFolder {
             path: "/".into(),
             shown: "~/.claude-acme".into(),
         };
         let chosen = || (Some("claude".to_string()), None, Some(profile.clone()));
-        let out = handoff(
+        let out = build(
             &FakeLinear::default(),
             &args(&["web-7"]),
             way(Some("run"), chosen()),
@@ -1896,10 +1893,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             out,
-            "WEB-7: handed off to Claude Code under ~/.claude-acme (assigned to me, \
+            "WEB-7: building with Claude Code under ~/.claude-acme (assigned to me, \
              Todo → In Progress)"
         );
-        let out = handoff(
+        let out = build(
             &FakeLinear::default(),
             &args(&["web-7", "--json"]),
             way(Some("run"), chosen()),
@@ -1914,14 +1911,14 @@ mod tests {
 
     /// A profile folder with no agent chosen is refused before anything runs.
     #[tokio::test]
-    async fn handoff_with_a_profile_and_no_agent_fails_and_sends_nothing() {
+    async fn build_with_a_profile_and_no_agent_fails_and_sends_nothing() {
         let linear = FakeLinear::default();
         let profile = crate::core::entity::ProfileFolder {
             path: "/profile".into(),
             shown: "/profile".into(),
         };
         let chosen = (None, None, Some(profile));
-        let err = handoff(
+        let err = build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), chosen),
@@ -1938,12 +1935,12 @@ mod tests {
 
     /// A command that fails leaves the issue as it was, and says why.
     #[tokio::test]
-    async fn handoff_that_fails_to_launch_changes_nothing() {
+    async fn build_that_fails_to_launch_changes_nothing() {
         let linear = FakeLinear {
             launch_fails: true,
             ..FakeLinear::default()
         };
-        let err = handoff(
+        let err = build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), Default::default()),
@@ -1953,7 +1950,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Failed to hand off: no pane. Linear was not changed."
+            "Failed to build: no pane. Linear was not changed."
         );
         assert!(matches!(acts(&linear)[..], [Request::Agent(_)]));
     }
@@ -1961,12 +1958,12 @@ mod tests {
     /// A change Linear refuses after the command ran does not stop the
     /// others, and the error says the agent is running and what did not land.
     #[tokio::test]
-    async fn handoff_tries_every_change_and_says_the_agent_is_running() {
+    async fn build_tries_every_change_and_says_the_agent_is_running() {
         let linear = FakeLinear {
             assign_fails: true,
             ..FakeLinear::default()
         };
-        let err = handoff(
+        let err = build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), Default::default()),
@@ -1976,8 +1973,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "WEB-7 was handed off and the agent is running, but assigning it to me did not \
-             land (Failed to update assignee: refused). Do not hand it off again."
+            "WEB-7's build started and the agent is running, but assigning it to me did not \
+             land (Failed to update assignee: refused). Do not build it again."
         );
         assert!(
             acts(&linear).contains(&Request::Issue(usecase::issue::Request::SetStatus {
@@ -1987,12 +1984,12 @@ mod tests {
         );
     }
 
-    /// In `--json`, the hand-off says whether it assigned the issue and the
+    /// In `--json`, the build says whether it assigned the issue and the
     /// state it moved from and to.
     #[tokio::test]
-    async fn handoff_json_says_what_it_did() {
+    async fn build_json_says_what_it_did() {
         let linear = FakeLinear::default();
-        let out = handoff(
+        let out = build(
             &linear,
             &args(&["web-7", "--json"]),
             way(Some("run"), Default::default()),
@@ -2010,15 +2007,15 @@ mod tests {
         );
     }
 
-    /// An issue an agent already works on is not handed off again.
+    /// An issue an agent already works on is not built again.
     #[tokio::test]
-    async fn handoff_refuses_an_issue_an_agent_works_on() {
+    async fn build_refuses_an_issue_an_agent_works_on() {
         let linear = FakeLinear::default();
         let agents: Vec<AgentLink> = serde_json::from_value(json!([
             { "pane": "w1:p1", "agent": "claude", "status": "working", "issue": "WEB-7" }
         ]))
         .unwrap();
-        let err = handoff(
+        let err = build(
             &linear,
             &args(&["web-7"]),
             way(Some("run"), Default::default()),
