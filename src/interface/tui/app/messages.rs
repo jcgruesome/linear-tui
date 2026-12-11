@@ -228,11 +228,11 @@ impl App {
                 self.set_status(format!("{identifier}: agent stopped"));
             }
             Message::Inspected(checkout) => self.inspected(&checkout),
-            Message::HandedOff(launch) => {
-                // Who asked: only a person's hand-off opens the agent's pane.
-                let hands = self.handing_off.take().map(|(_, hands)| hands);
+            Message::BuildStarted(launch) => {
+                // Who asked: only a person's build opens the agent's pane.
+                let hands = self.building.take().map(|(_, hands)| hands);
                 self.outbox.agents_changed = true;
-                match usecase::agent::handed_off(&mut self.store, &mut self.notes, &launch) {
+                match usecase::agent::build_started(&mut self.store, &mut self.notes, &launch) {
                     Ok(done) => {
                         for request in done.requests.iter().cloned() {
                             self.request(request);
@@ -270,7 +270,7 @@ impl App {
                         self.set_status(status);
                     }
                     Err(_) => self.set_status(format!(
-                        "{} handed off, but it is no longer on screen, so it was not \
+                        "{} is building, but it is no longer on screen, so it was not \
                          assigned or started",
                         launch.identifier
                     )),
@@ -309,20 +309,20 @@ impl App {
         }
         self.restore_lost(request);
         match request {
-            Request::Notes(usecase::notes::Request::Deliver(handoff)) => {
-                return self.handoff_failed(handoff, error);
+            Request::Notes(usecase::notes::Request::Deliver(request)) => {
+                return self.delivery_failed(request, error);
             }
             Request::Agent(usecase::agent::Request::Inspect(inspect)) => {
-                self.handing_off = None;
+                self.building = None;
                 return self.set_error(format!(
                     "Could not look at {}: {error}\n\nLinear was not changed.",
                     inspect.repository.display()
                 ));
             }
             Request::Agent(usecase::agent::Request::Launch(launch)) => {
-                self.handing_off = None;
+                self.building = None;
                 return self.set_error(format!(
-                    "Could not hand off {}: {error}\n\nLinear was not changed.",
+                    "Could not build {}: {error}\n\nLinear was not changed.",
                     launch.identifier
                 ));
             }

@@ -12,7 +12,7 @@
 //! | [`favorite`] | a favorite | list, where one leads |
 //! | [`user`] | the signed-in user | know who that is |
 //! | [`notes`] | notes for an agent | write, compose, send, discard |
-//! | [`agent`] | a coding agent beside lineup | which one works on an issue, jump to it, hand an issue off to a new one, start, stop and list the ones lineup hosts |
+//! | [`agent`] | a coding agent beside lineup | which one works on an issue, jump to it, build an issue to a new one, start, stop and list the ones lineup hosts |
 //! | [`instance`] | a running lineup and the view it records | which to reopen, which an agent reads |
 //! | [`workspace`] | a signed-in Linear workspace | offer, switch, come back to |
 //! | [`settings`] | lineup's own settings | list, change, migrate from linear-tui |
@@ -244,9 +244,9 @@ pub enum Refusal {
         "{0}'s agent runs on, but was started by another version of Lineup: stop it and start it again to show it here"
     )]
     NotShowable(String),
-    /// This build has no embedded terminal to show a hosted agent in.
+    /// This copy of Lineup has no embedded terminal to show a hosted agent in.
     #[error(
-        "this build has no embedded terminal, which needs Linux or macOS: install a Lineup release binary for Linux or macOS, or build with `--features agent-terminal`"
+        "this copy of Lineup has no embedded terminal, which needs Linux or macOS: install a Lineup release binary for Linux or macOS, or build with `--features agent-terminal`"
     )]
     NoEmbeddedTerminal,
     /// Only a person at the keyboard shows an agent's terminal or reaches
@@ -261,9 +261,9 @@ pub enum Refusal {
         "A person is using an agent's terminal in Lineup: the control channel changes nothing on screen until they give the board the keys"
     )]
     PersonAtThePane,
-    /// No hand-off command is configured.
-    #[error("No hand-off command is set: add `handoff` under `[agent]` in config.toml")]
-    NoHandoffCommand,
+    /// No build command is configured.
+    #[error("No build command is set: add `build` under `[agent]` in config.toml")]
+    NoBuildCommand,
     /// The coding agent is `custom`, and no command says how to start it.
     #[error(
         "The coding agent is set to custom: set harness_command (under [agent], or for the repository) to the command that starts it"
@@ -277,7 +277,7 @@ pub enum Refusal {
         "{0} has no profile folder that Lineup knows of: unset harness_profile, or start it from a wrapper script"
     )]
     NoProfileFor(String),
-    /// A hand-off in lineup's own terminal, with no coding agent set.
+    /// A build in lineup's own terminal, with no coding agent set.
     #[error(
         "No coding agent is set: choose one under Agents in Settings (g s), or `{COMMAND} config set agent.harness <agent>`"
     )]
@@ -292,24 +292,24 @@ pub enum Refusal {
         "Linear's branch name for {identifier}, {branch:?}, is not one git can make: set agent.worktree to command or none"
     )]
     BadBranchName { identifier: String, branch: String },
-    /// The first message of an embedded hand-off is too long to pass to the
+    /// The first message of an embedded build is too long to pass to the
     /// agent as an argument.
     #[error(
-        "The notes for {0} are too long for Lineup's own terminal (the agent's first message would be over 96 KiB): shorten them, or hand off with terminal = \"command\""
+        "The notes for {0} are too long for Lineup's own terminal (the agent's first message would be over 96 KiB): shorten them, or build with terminal = \"command\""
     )]
     PromptTooLong(String),
     /// The worktree is to be made by a command, and none is set.
     #[error("agent.worktree is command, but agent.worktree_command is not set")]
     NoWorktreeCommand,
-    /// The repository a hand-off chose is not a git repository; `team` is
+    /// The repository a build chose is not a git repository; `team` is
     /// the team key when no list of the team's chose it.
     #[error("{path} is not a git repository{}", repositories_hint(team.as_deref()))]
     NotARepository { path: String, team: Option<String> },
-    /// The repository a hand-off chose is a folder inside another git
+    /// The repository a build chose is a folder inside another git
     /// repository, not one of its own.
     #[error("{path} is inside the git repository {outer}, not a git repository of its own")]
     NotOwnRepository { path: String, outer: String },
-    /// The repository a hand-off chose is a bare repository.
+    /// The repository a build chose is a bare repository.
     #[error(
         "{0} is a bare repository: set the team's repositories to a clone or one of its worktrees"
     )]
@@ -348,11 +348,11 @@ pub enum Refusal {
         "The default branch of {remote} is not known in {path}: run `git remote set-head {remote} --auto` there"
     )]
     NoDefaultBranch { remote: String, path: String },
-    /// An agent already works on the issue to hand off.
+    /// An agent already works on the issue to build.
     #[error("An agent is already working on {0}: `g w` goes to it")]
     AgentAlreadyOn(String),
-    /// lineup does not hold the issue to hand off, or no longer holds the
-    /// one handed off.
+    /// lineup does not hold the issue to build, or no longer holds the
+    /// one being built.
     #[error("That issue is not loaded")]
     IssueNotLoaded,
     /// No herdr agent works on the issue named.

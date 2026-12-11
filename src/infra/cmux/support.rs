@@ -242,8 +242,8 @@ impl Lab {
 
     /// No launch file is left under `state`.
     pub fn assert_no_launch_file(&self, state: &Path) {
-        let handoff = state.join("handoff");
-        let left: Vec<_> = fs::read_dir(&handoff)
+        let build = state.join("build");
+        let left: Vec<_> = fs::read_dir(&build)
             .map(|entries| entries.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "left behind: {left:?}");

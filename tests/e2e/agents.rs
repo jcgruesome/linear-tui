@@ -97,18 +97,18 @@ fn the_headless_issue_commands_act_on_the_same_workspace() {
     tui.press("g e <F5>").expect(&title);
 }
 
-/// Covers: agent::hand_off
+/// Covers: agent::build
 #[test]
 #[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
-fn g_h_in_a_headless_instance_is_held() {
+fn b_in_a_headless_instance_is_held() {
     let (account, seeded) = a();
-    let tui = Tui::start(&account, "[agent]\nhandoff = \"true\"\n");
+    let tui = Tui::start(&account, "[agent]\nbuild_command = \"true\"\n");
     let id = seeded.issue(FOR_AGENT);
     tui.open(id);
-    let screen = tui.press("g h");
+    let screen = tui.press("b");
     assert_eq!(
         screen.status(),
-        Some("Hand-off held: nobody is at the desktop")
+        Some("Build held: nobody is at the desktop")
     );
     let held = screen.held();
     assert!(

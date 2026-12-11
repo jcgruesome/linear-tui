@@ -26,7 +26,7 @@ fn hosted(identifier: &str) -> Hosted {
     }
 }
 
-/// `ENG-42` and `ENG-51`, both hosted, in a build that shows panes, with
+/// `ENG-42` and `ENG-51`, both hosted, in a copy of Lineup that shows panes, with
 /// the frame's areas as a 200 by 40 draw with a pane leaves them.
 fn app() -> App {
     let mut app = App::new(&Config::default());

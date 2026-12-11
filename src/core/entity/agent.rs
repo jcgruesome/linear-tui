@@ -24,7 +24,7 @@ pub enum AgentSource {
 }
 
 /// The agent a process is, from its arguments as `ps -o args=` prints them,
-/// or `None`. The rule `examples/handoff/cmux-agents.sh` ships, written once.
+/// or `None`. The rule `examples/build/cmux-agents.sh` ships, written once.
 ///
 /// The arguments are split on spaces, tabs and newlines. `first` is the
 /// first word (with none, the process is no agent); `target` is `first`
@@ -99,7 +99,7 @@ pub struct Hosted {
     pub launch_failed: Option<LaunchFailure>,
 }
 
-/// A step of an embedded hand-off's launcher that failed before the agent
+/// A step of an embedded build's launcher that failed before the agent
 /// started, as the launcher recorded it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchFailure {
@@ -216,7 +216,7 @@ pub struct Show {
 /// What lineup asks the plugin to do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Handoff {
+pub enum PluginRequest {
     /// Send the user's notes to the agent working next to lineup.
     Prompt {
         /// The whole prompt, ready to send as it is.
@@ -231,7 +231,7 @@ pub enum Handoff {
     Focus { pane: String },
 }
 
-impl Handoff {
+impl PluginRequest {
     pub fn done(&self) -> &'static str {
         match self {
             Self::Prompt { .. } => "Notes handed to herdr for your agent",
@@ -240,10 +240,10 @@ impl Handoff {
     }
 }
 
-/// How a hand-off starts its agent.
+/// How a build starts its agent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Starter {
-    /// The user's `handoff` command, shell text run as before
+    /// The user's `build` command, shell text run as before
     /// (`terminal = "command"`).
     Command(String),
     /// lineup's own terminal: a hosted agent running lineup's
@@ -275,7 +275,7 @@ pub struct Launch {
     pub agent: Option<AgentStart>,
 }
 
-/// The agent a hand-off starts, when the settings choose one.
+/// The agent a build starts, when the settings choose one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentStart {
     /// The agent as the user knows it: its name in the table, such as
@@ -497,17 +497,17 @@ mod tests {
         assert_eq!(agent_named("", &all()), None);
     }
 
-    /// A hand-off says what it did once herdr took it.
+    /// A build says what it did once herdr took it.
     #[test]
-    fn a_handoff_says_what_it_did() {
-        let prompt = Handoff::Prompt {
+    fn a_build_says_what_it_did() {
+        let prompt = PluginRequest::Prompt {
             text: String::new(),
             notes: String::new(),
             view: String::new(),
             hint: String::new(),
         };
         assert_eq!(prompt.done(), "Notes handed to herdr for your agent");
-        let focus = Handoff::Focus { pane: "p".into() };
+        let focus = PluginRequest::Focus { pane: "p".into() };
         assert_eq!(focus.done(), "Switched to the agent");
     }
 }

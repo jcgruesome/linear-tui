@@ -678,21 +678,14 @@ pub static BINDINGS: &[Binding] = &[
         )
         .on(ISSUE_SCREENS)
         .herdr_only(),
-    // Hand the issue to a coding agent, which the user's own command starts.
-    // Linear has no `g h`; it works outside herdr too, wherever a command is
-    // configured.
-    bind(&[plain('h')], &[GoTo], App::hand_off)
-        .help(
-            Section::Agent,
-            "g h",
-            "Hand the issue off to a coding agent",
-        )
-        .hint(0, "h", "hand off")
+    // Build: start a coding agent on the issue. Linear: `B` on an issue.
+    bind(&[plain('b')], ISSUE_SCREENS, App::build)
+        .help(Section::Agent, "b", "Build: start a coding agent")
+        .hint_on(&[IssueDetail], 21, "b", "build")
         .command(
-            "Hand off to agent",
-            &["claude", "delegate", "start", "work"],
-        )
-        .on(ISSUE_SCREENS),
+            "Build",
+            &["agent", "claude", "delegate", "start", "work", "code"],
+        ),
     // Linear's own `g s`.
     bind(&[plain('s')], &[GoTo], App::open_settings)
         .help(Section::GoTo, "g s", "Settings")
@@ -862,13 +855,15 @@ pub static BINDINGS: &[Binding] = &[
     )
     .help(Section::CopyOpen, "Y", "Copy issue URL (Ctrl+Shift+,)")
     .command("Copy issue URL", &["link", "clipboard"]),
-    // Copy git branch name — Linear: Ctrl+Shift+. (or `>`).
+    // Copy git branch name — Linear: Ctrl+Shift+. (or `>`). No plain-key
+    // alias: `b` is Build, as in Linear; terminals that cannot send the
+    // original have the palette.
     bind(
-        &[ctrl_shift('.'), ctrl_shift('>'), plain('b')],
+        &[ctrl_shift('.'), ctrl_shift('>')],
         ISSUE_SCREENS,
         App::copy_branch_name,
     )
-    .help(Section::CopyOpen, "b", "Copy branch name (Ctrl+Shift+.)")
+    .help(Section::CopyOpen, "Ctrl+Shift+.", "Copy branch name")
     .command("Copy git branch name", &["clipboard", "checkout"]),
     // A TUI-only action, since Linear is already in the browser.
     bind(&[plain('o')], SCREENS, App::open_in_browser)

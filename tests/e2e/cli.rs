@@ -258,30 +258,29 @@ fn a_project_and_its_milestones_are_made_changed_and_deleted() {
     assert!(gone.contains("no project"), "{gone}");
 }
 
-/// A directory of the scenario's own, for what the hand-off command writes.
-fn handoff_dir(name: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("lineup-e2e-handoff-{}-{name}", std::process::id()));
+/// A directory of the scenario's own, for what the build command writes.
+fn build_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lineup-e2e-build-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the temp dir is writable");
     dir
 }
 
-/// Covers: agent::hand_off, agent::handed_off
+/// Covers: agent::build, agent::build_started
 #[test]
 #[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
 fn handing_an_issue_off_runs_the_command_and_picks_it_up() {
     let (account, seeded) = a();
     let id = seeded.issue(FOR_HANDOFF);
-    let dir = handoff_dir("ran");
+    let dir = build_dir("ran");
     let command = format!(
         "env | grep ^LINEUP_ > {dir}/env; cat \"$LINEUP_PROMPT_FILE\" > {dir}/prompt",
         dir = dir.display()
     );
-    let tui = Tui::start(&account, &format!("[agent]\nhandoff = {command:?}\n"));
+    let tui = Tui::start(&account, &format!("[agent]\nbuild_command = {command:?}\n"));
 
-    let out = run(&tui, &["issue", "handoff", id]);
-    assert!(out.starts_with(&format!("{id}: handed off")), "{out}");
+    let out = run(&tui, &["issue", "build", id]);
+    assert!(out.starts_with(&format!("{id}: started building")), "{out}");
     let env = std::fs::read_to_string(dir.join("env")).expect("the command ran");
     assert!(env.contains(&format!("LINEUP_ISSUE={id}")), "{env}");
     let prompt = std::fs::read_to_string(dir.join("prompt")).expect("the prompt was readable");
@@ -293,19 +292,19 @@ fn handing_an_issue_off_runs_the_command_and_picks_it_up() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Covers: agent::hand_off, agent::handed_off
+/// Covers: agent::build, agent::build_started
 #[test]
 #[ignore = "touches real Linear workspaces; see tests/e2e/main.rs"]
-fn a_hand_off_that_fails_leaves_the_issue_alone() {
+fn a_build_that_fails_leaves_the_issue_alone() {
     let (account, seeded) = a();
     let id = seeded.issue(FOR_FAILED_HANDOFF);
     let tui = Tui::start(
         &account,
-        "[agent]\nhandoff = 'echo \"no pane\" >&2; exit 3'\n",
+        "[agent]\nbuild_command = 'echo \"no pane\" >&2; exit 3'\n",
     );
     let before = tui.issue(id);
 
-    let error = tui.cli(&["issue", "handoff", id]).unwrap_err();
+    let error = tui.cli(&["issue", "build", id]).unwrap_err();
     assert!(error.contains("no pane"), "{error}");
 
     let after = tui.issue(id);

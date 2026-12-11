@@ -661,7 +661,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
 }
 
-/// A hand-off's launcher, started in a host as an embedded hand-off starts
+/// A build's launcher, started in a host as an embedded build starts
 /// it, becomes the agent in the repository, and the agent is listed by its
 /// own name, not the launcher's.
 #[test]
@@ -687,9 +687,9 @@ fn a_launched_agent_runs_in_its_worktree_and_is_listed_by_name() {
         .status()
         .unwrap();
     assert!(made.success());
-    let handoff = lab.dir.join("handoff");
-    std::fs::create_dir_all(&handoff).unwrap();
-    let file = handoff.join("ENG-1-1.json");
+    let build = lab.dir.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    let file = build.join("ENG-1-1.json");
     let launch = serde_json::json!({
         "version": 1,
         "identifier": "ENG-1",
@@ -736,7 +736,7 @@ fn a_launched_agent_runs_in_its_worktree_and_is_listed_by_name() {
     assert_eq!(list[0]["command"][0], BIN);
 }
 
-/// A hand-off's launcher that fails before the agent starts (here its
+/// A build's launcher that fails before the agent starts (here its
 /// `setup`) is listed as a failed launch with its step, not as an agent that
 /// finished; a new start on the issue forgets it.
 #[test]
@@ -748,9 +748,9 @@ fn a_failed_launch_is_listed_as_failed() {
     );
     git(&lab.dir, &["clone", "-q", "remote.git", "repo"]);
     let repo = std::fs::canonicalize(lab.dir.join("repo")).unwrap();
-    let handoff = lab.dir.join("handoff");
-    std::fs::create_dir_all(&handoff).unwrap();
-    let file = handoff.join("ENG-1-1.json");
+    let build = lab.dir.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    let file = build.join("ENG-1-1.json");
     let launch = serde_json::json!({
         "version": 1,
         "identifier": "ENG-1",

@@ -495,9 +495,9 @@ async fn g_w_on_a_cmux_agent_from_the_control_channel_is_refused() {
     let (mut runtime, tx, mut terminal) = controlled();
     runtime.hold_external();
     runtime.app.set_hosted(Vec::new());
-    runtime.app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+    runtime.app.build_settings = Some(crate::core::entity::BuildSettings {
         terminal: crate::core::entity::Terminal::Cmux,
-        handoff: None,
+        build_command: None,
         here_harness: None,
         here_profile: None,
         here_command: None,
@@ -876,18 +876,18 @@ fn offered_titles(state: State) -> Vec<&'static str> {
     .collect()
 }
 
-/// `g h` asked through the control channel, in lineup's own
+/// `b` asked through the control channel, in lineup's own
 /// terminal: the agent starts, but no pane opens, the keys stay on
 /// the board, and the status line says `g w` opens its terminal.
 /// The look and the launch are answered here, through the runtime's
 /// own channel, as dispatch would answer them.
 #[tokio::test]
-async fn a_control_channel_g_h_never_moves_the_keys() {
+async fn a_control_channel_build_never_moves_the_keys() {
     let mut app = app_with_issues();
     app.store.viewer_id = Some("me".into());
-    app.handoff_settings = Some(crate::core::entity::HandoffSettings {
+    app.build_settings = Some(crate::core::entity::BuildSettings {
         terminal: crate::core::entity::Terminal::Embedded,
-        handoff: None,
+        build_command: None,
         here_harness: None,
         here_profile: None,
         here_command: None,
@@ -911,7 +911,7 @@ async fn a_control_channel_g_h_never_moves_the_keys() {
     runtime.draw(&mut terminal).unwrap();
     let before = (runtime.app.hands, pane_has_the_keys(&runtime.app));
 
-    let reply = asked(&mut runtime, &tx, &mut terminal, press("gh"));
+    let reply = asked(&mut runtime, &tx, &mut terminal, press("b"));
     assert_eq!(reply.error, None);
     let inspect = runtime
         .app
@@ -922,7 +922,7 @@ async fn a_control_channel_g_h_never_moves_the_keys() {
             Request::Agent(agent::Request::Inspect(inspect)) => Some(inspect),
             _ => None,
         })
-        .expect("g h asks to look at the repository");
+        .expect("b asks to look at the repository");
     let found = crate::core::entity::Checkout {
         issue_id: inspect.issue_id,
         repository: inspect.repository,
@@ -954,7 +954,7 @@ async fn a_control_channel_g_h_never_moves_the_keys() {
     assert!(matches!(launch.starter, Starter::Embedded(_)));
     runtime
         .tx
-        .send(Message::HandedOff(Box::new(launch)))
+        .send(Message::BuildStarted(Box::new(launch)))
         .unwrap();
     assert!(runtime.receive());
 
@@ -1225,10 +1225,10 @@ enum Route {
 const ROUTES: [Route; 3] = [Route::Herdr, Route::Show, Route::Cmux];
 
 /// The settings of `terminal = "cmux"`, the cmux program `cmux`.
-fn cmux_settings() -> crate::core::entity::HandoffSettings {
-    crate::core::entity::HandoffSettings {
+fn cmux_settings() -> crate::core::entity::BuildSettings {
+    crate::core::entity::BuildSettings {
         terminal: crate::core::entity::Terminal::Cmux,
-        handoff: None,
+        build_command: None,
         here_harness: None,
         here_profile: None,
         here_command: None,
@@ -1252,7 +1252,7 @@ fn app_by(route: Route) -> App {
     match route {
         Route::Herdr => app.herdr = true,
         Route::Show => app.show = Some("dock".into()),
-        Route::Cmux => app.handoff_settings = Some(cmux_settings()),
+        Route::Cmux => app.build_settings = Some(cmux_settings()),
     }
     match route {
         Route::Herdr | Route::Show => app.set_agents(agents),
@@ -1287,9 +1287,9 @@ fn shown_by(route: Route) -> (Runtime, mpsc::UnboundedSender<Asked>, Terminal<Te
     // No watch on cmux: the Cmux route's agent is set on the app, and
     // a test never runs the real cmux. The settings go back once the
     // runtime is built, so `g w` docks as with `terminal = "cmux"`.
-    let settings = app.handoff_settings.take();
+    let settings = app.build_settings.take();
     let mut runtime = runtime_on(app);
-    runtime.app.handoff_settings = settings;
+    runtime.app.build_settings = settings;
     let (tx, rx) = mpsc::unbounded_channel();
     runtime.accept_control(rx);
     let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();

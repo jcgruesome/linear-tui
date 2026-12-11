@@ -29,16 +29,16 @@ group_by = "status"
 [agent]
 control = true                          # let agents work a running lineup
 # leave_key = "ctrl+\\"                  # moves the keys between an agent's pane and lineup
-# harness = "claude"                    # the coding agent a hand-off starts
+# harness = "claude"                    # the coding agent a build starts
 # harness_command = "mytool --chat"     # the command, when harness = "custom"
 # harness_profile = "~/.claude-acme"    # the folder the agent keeps its account in
-# terminal = "embedded"                 # where `g h` starts the agent: "embedded", "command" or "cmux"
+# terminal = "embedded"                 # where `b` starts the agent: "embedded", "command" or "cmux"
 # cmux = "cmux"                         # the cmux program, for terminal = "cmux"
 # worktree = "git"                      # the agent's checkout: "git", "command" or "none"
 # worktree_dir = "../{repo}-worktrees"  # where a git worktree is made
 # worktree_command = "path/to/new-worktree.sh"  # makes the worktree, for worktree = "command"
 # setup = "pnpm install"                # run in the new worktree before the agent
-# handoff = "path/to/cmux.sh"           # the command `g h` runs, for terminal = "command"
+# build_command = "path/to/cmux.sh"           # the command `b` runs, for terminal = "command"
 # agents = "path/to/cmux-agents.sh"     # lists the agents at work, outside herdr
 # show = "path/to/cmux-show.sh"         # the command `g w` runs, outside herdr
 
@@ -53,7 +53,7 @@ team = "WEB"
 # harness_profile = "~/.codex-acme"     # this repository's own profile folder
 # harness_command = "/Users/you/bin/acme-agent"  # its own custom command
 # setup = "pnpm install"                # this repository's own setup, and so on
-# handoff = "path/to/cmux.sh"           # this directory's own hand-off command
+# build_command = "path/to/cmux.sh"           # this directory's own build command
 ```
 
 ## Settings screen
@@ -129,24 +129,24 @@ for each theme.
 | Key | Default | |
 | --- | --- | --- |
 | `control` | `true` | Whether a running Lineup takes commands from agents (`lineup tui …`, see [cli.md](cli.md)). It listens on a loopback port only, and a command must carry the token in a file only you can read. `lineup --headless` needs it on. |
-| `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and Lineup, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits Lineup, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops Lineup at launch with an error naming `agent.leave_key`; `lineup config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key Lineup also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every build. |
-| `terminal` | the rule | Where `g` `h` and `lineup issue handoff` start the agent: `"embedded"`, Lineup's own terminal ([The built-in hand-off](#the-built-in-hand-off)), `"command"`, the `handoff` command ([below](#the-hand-off-command)), or `"cmux"`, a cmux workspace per agent ([In cmux](#in-cmux)). Unset, it is `"command"` when a `handoff` command is set for the directory, else `"embedded"`, never `"cmux"`; `lineup config list` says which rule gave it. Shown as "Where agents start". |
+| `leave_key` | `"ctrl+\\"` | The key that moves the keys between an agent's pane and Lineup, and closes the pane when it covers the board ([keybindings.md](keybindings.md#in-an-agents-pane)). Spelled as any modifiers (`ctrl`, `alt`, `shift`) and then the key, joined by `+`: one character, or `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`. It needs Ctrl or Alt unless it is a function key, since any other key is typed into the agent, and `shift+pageup` and `shift+pagedown` are kept for scrolling. It cannot be `ctrl+c`, which quits Lineup, nor `ctrl+h` (with any other modifier too), which many terminals send for Backspace, so it would take every Backspace meant for the agent, nor a key a terminal without the kitty keyboard protocol cannot send as itself, which could never leave the pane: `ctrl+m`, `ctrl+i`, `ctrl+[`, `ctrl+enter`, `ctrl+tab`, `ctrl+esc`, `ctrl+backspace`, `ctrl+2`, `ctrl+@`, `ctrl+3`, `ctrl+8`, `ctrl+?`, `ctrl+/`, `alt+esc` and `alt+[`. A value in the file that does not read as such a key stops Lineup at launch with an error naming `agent.leave_key`; `lineup config set agent.leave_key f12` or `config unset agent.leave_key` repairs the file. A terminal without the kitty keyboard protocol sends `Ctrl+\` as `Ctrl+4`, so with this leave key Lineup also reads `Ctrl+4` as it (and `Ctrl+5`, `Ctrl+6`, `Ctrl+7` for `ctrl+]`, `ctrl+^`, `ctrl+_`; not the other way round). Only a build with the embedded terminal shows a pane, but the value is checked in every copy of Lineup. |
+| `terminal` | the rule | Where `b` and `lineup issue build` start the agent: `"embedded"`, Lineup's own terminal ([Building in Lineup's own terminal](#building-in-lineups-own-terminal)), `"command"`, the `build_command` ([below](#the-build-command)), or `"cmux"`, a cmux workspace per agent ([In cmux](#in-cmux)). Unset, it is `"command"` when a `build_command` is set for the directory, else `"embedded"`, never `"cmux"`; `lineup config list` says which rule gave it. Shown as "Where agents start". |
 | `cmux` | `"cmux"` | The cmux program, for `terminal = "cmux"`: a name found on the `PATH` Lineup was started with, or a full path (from `/` or `~/`), such as `/Applications/cmux.app/Contents/Resources/bin/cmux`. Set it to the full path when Lineup is started outside a shell (from a launcher or the Dock), which often leaves cmux off its `PATH`. Under `[agent]` only: the cmux program belongs to the machine, not to a repository, so `cmux` in a `[workspaces."<path>"]` entry is warned of as an unknown key. A relative path, several words, or a word starting with `-` is refused. Shown as "cmux program". |
-| `worktree` | `"git"` | The checkout a built-in hand-off makes for the agent: `"git"`, a git worktree and branch from the remote's default branch; `"command"`, the one `worktree_command` makes; `"none"`, the repository itself. Shown as "Worktree". |
+| `worktree` | `"git"` | The checkout a Lineup's own build makes for the agent: `"git"`, a git worktree and branch from the remote's default branch; `"command"`, the one `worktree_command` makes; `"none"`, the repository itself. Shown as "Worktree". |
 | `worktree_dir` | `"../{repo}-worktrees"` | Where a git worktree is made, relative to the repository unless a full path or from `~/`; `{repo}` is the repository's folder name. Shown as "Worktree folder". |
 | `worktree_command` | unset | For `worktree = "command"`: a shell command run in the repository that adds exactly one worktree. Shown as "Worktree command". |
 | `setup` | unset | A shell command run in the new worktree before the agent starts, such as `pnpm install`. Shown as "Setup command". |
-| `handoff` | unset | The shell command that starts a coding agent on an issue when `terminal` is `"command"` ([agents.md](agents.md)). A non-blank `handoff` under `[workspaces."<path>"]` wins for that directory. Setting it, with `terminal` unset, keeps today's hand-off. |
-| `agents` | unset | Outside herdr, the shell command that lists the agents at work, so issue rows can mark them. It prints JSON in the shape of the herdr plugin's `agents.json` (`{"version":1,"agents":[{"pane":…,"agent":…,"status":…,"issue":"ENG-42"}]}`). Lineup runs it with `sh -c` in the repository when it starts, every 10 seconds, and after a hand-off or `g` `w`; a run gets 5 seconds. A failure, or output that does not parse, counts as no agents and is noted in the log. |
-| `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside Lineup, or to send it back. It is run like `handoff`, with `LINEUP_ISSUE`, `LINEUP_PANE` (the agent's `pane` from `agents`), and `LINEUP_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
-| `harness` | unset | The coding agent a hand-off starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. A built-in hand-off needs it. See [Which coding agent a hand-off starts](#which-coding-agent-a-hand-off-starts). |
+| `build_command` | unset | The shell command that starts a coding agent on an issue when `terminal` is `"command"` ([agents.md](agents.md)). A non-blank `build_command` under `[workspaces."<path>"]` wins for that directory. Setting it, with `terminal` unset, keeps today's build. |
+| `agents` | unset | Outside herdr, the shell command that lists the agents at work, so issue rows can mark them. It prints JSON in the shape of the herdr plugin's `agents.json` (`{"version":1,"agents":[{"pane":…,"agent":…,"status":…,"issue":"ENG-42"}]}`). Lineup runs it with `sh -c` in the repository when it starts, every 10 seconds, and after a build or `g` `w`; a run gets 5 seconds. A failure, or output that does not parse, counts as no agents and is noted in the log. |
+| `show` | unset | Outside herdr, the shell command `g` `w` runs to bring the agent on an issue beside Lineup, or to send it back. It is run like `build_command`, with `LINEUP_ISSUE`, `LINEUP_PANE` (the agent's `pane` from `agents`), and `LINEUP_WORKSPACE`. Unset, `g` `w` is offered only inside herdr. |
+| `harness` | unset | The coding agent a build starts: `"claude"`, `"codex"`, `"gemini"`, `"pi"`, `"opencode"`, `"copilot"`, `"goose"`, `"qwen"`, `"droid"`, or `"custom"`. Shown as "Coding agent" in Settings. A Lineup's own build needs it. See [Which coding agent a build starts](#which-coding-agent-a-build-starts). |
 | `harness_command` | unset | The command that starts the agent when `harness` is `"custom"`: words separated by spaces, with no quoting. Ignored for any other `harness`. A directory's entry can set its own. Shown as "Custom agent command". |
 | `harness_profile` | unset | The folder the agent keeps its account in. It must be a full path or start with `~/`, and it needs `harness` to be set. Shown as "Profile folder". |
 
-### The built-in hand-off
+### Building in Lineup's own terminal
 
-With `terminal = "embedded"` (the default when no `handoff` command is set),
-`g` `h` on an issue starts its coding agent in Lineup's own terminal, with
+With `terminal = "embedded"` (the default when no `build_command` is set),
+`b` on an issue starts its coding agent in Lineup's own terminal, with
 no script of yours:
 
 1. **The repository.** The issue's team is the part of its identifier before
@@ -157,7 +157,7 @@ no script of yours:
 2. **A look first.** Before anything changes, Lineup looks at the
    repository: whether it is git, its worktrees and remotes, whether the
    issue's branch is there, and whether the agent's program is on `PATH`.
-   Nothing is fetched. What it finds can refuse the hand-off (the table
+   Nothing is fetched. What it finds can refuse the build (the table
    below), and then Linear is not changed.
 3. **The agent's terminal.** Lineup starts a hosted agent, as
    `lineup agent start` does, running its own launcher in the repository.
@@ -186,7 +186,7 @@ no script of yours:
 in `LINEUP_ISSUE`, `LINEUP_BRANCH`, `LINEUP_TITLE` and
 `LINEUP_SLUG`; no value is ever spliced into their text. The agent itself
 is never run through a shell: its words come from the table
-[below](#which-coding-agent-a-hand-off-starts), or the plain words of
+[below](#which-coding-agent-a-build-starts), or the plain words of
 `harness_command`. The profile variable reaches the agent only, not `setup`
 or `worktree_command`. A worktree command must add exactly one worktree, for
 example:
@@ -195,16 +195,16 @@ example:
 git worktree add "../acme-app-worktrees/$LINEUP_SLUG" -b "$LINEUP_BRANCH"
 ```
 
-**Whose entry applies.** `terminal`, `handoff`, `agents` and `show` are read
+**Whose entry applies.** `terminal`, `build_command`, `agents` and `show` are read
 for the directory Lineup runs in: its `[workspaces."<path>"]` entry, then
 `[agent]`. `harness`, `harness_command`, `harness_profile`, `worktree`,
 `worktree_dir`, `worktree_command` and `setup` are read for the repository the
-hand-off chose:
+build chose:
 that repository's own entry, then `[agent]`, key by key. When it chose the
 repository Lineup runs in, that entry is the one that applies to the
 folder Lineup runs in, as "This directory" in Settings shows it (a
 subfolder's own entry wins over the root's); for any other repository, it is
-the entry of that repository's root. So, run from anywhere, a hand-off of an `ENG` issue
+the entry of that repository's root. So, run from anywhere, a build of an `ENG` issue
 to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 "~/.claude-acme"`.
 
@@ -212,7 +212,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 
 | Refused when | What to change |
 | --- | --- |
-| The build has no embedded terminal | On Linux or macOS, install a Lineup release binary or build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `handoff` command |
+| This copy of Lineup has no embedded terminal | On Linux or macOS, install a Lineup release binary or build with `--features agent-terminal` ([agents.md](agents.md#install-with-the-embedded-terminal)); or set `terminal = "cmux"`, or `terminal = "command"` with a `build_command` |
 | No coding agent is set | `agent.harness` (Agents in Settings) |
 | `harness = "custom"` with no `harness_command` | `agent.harness_command`, or the repository's own `harness_command` |
 | A profile folder for an agent with no profile variable | Unset `harness_profile` |
@@ -226,7 +226,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | The agent's program is a relative path (`./bin/agent`), which would run from the worktree | `harness_command` with a full path, or a name on `PATH` |
 | The agent's program is not on `PATH` | Install it, or put its folder on the `PATH` Lineup was started with |
 | `terminal = "cmux"` and the cmux program is not found (on `PATH`, or at the path given) | `agent.cmux`, to cmux's full path |
-| `terminal = "cmux"` and the issue's identifier does not read as one (it names the workspace) | Nothing to set: hand it off with another terminal |
+| `terminal = "cmux"` and the issue's identifier does not read as one (it names the workspace) | Nothing to set: build it with another terminal |
 | A worktree of the issue exists (a path holding `-eng-42-`, `/eng-42` and the like, any case; never the repository's own folder) | Remove it, or work in it |
 | `worktree = "git"` and the issue's branch exists | Delete or rename the branch |
 | `worktree = "git"` and the repository has no remote, or several and none is `origin` | Add a remote, or `agent.worktree` to `command` |
@@ -235,7 +235,7 @@ to `~/dev/acme-app` takes `[workspaces."~/dev/acme-app"] harness_profile =
 | An agent already works on the issue | `g` `w` goes to it |
 
 A profile folder that does not exist, is not a folder, or is not a full path
-is refused as it is for the hand-off command ([below](#the-profile-folder)),
+is refused as it is for the build command ([below](#the-profile-folder)),
 before the launch file is written.
 
 **When a step fails.** The launcher prints each step as it starts it
@@ -245,35 +245,35 @@ that fails stops the launch: the pane shows
 worktree already made is left in place and named (`The worktree … was left
 in place.`), since it may hold a half-finished install worth a look. The issue
 was already picked up when the agent's terminal started, so it stays assigned
-and started; hand it off again once the cause is fixed (remove the worktree
+and started; build it again once the cause is fixed (remove the worktree
 and, for a git worktree, its branch first). The pane says the agent exited,
 and its host keeps the last screen for 10 minutes. With no pane open (a
-hand-off from the command line or the control channel, or a pane you
+build from the command line or the control channel, or a pane you
 closed), the failure still shows: the issue's row is marked `✗` for a failed
 launch, not `✓` for an agent that finished, and `lineup agent list`
 reads `launch failed (running setup)`, with the reason in `--json`. A step
 waiting for input, such as an SSH passphrase on `git fetch` or a prompt of
 `setup`, waits in the pane: open it with `g` `w` to answer.
 
-**Where the agent is.** A hand-off from the keyboard opens the agent's pane.
-One asked through the control channel (`lineup tui press "g h"`) starts
+**Where the agent is.** A build from the keyboard opens the agent's pane.
+One asked through the control channel (`lineup tui press "b"`) starts
 the agent and opens nothing, as the control channel never moves the keys into
 a pane: the status line adds `g w opens its terminal`. `lineup issue
-handoff` starts it and opens nothing; `lineup agent list` shows it, named
+build` starts it and opens nothing; `lineup agent list` shows it, named
 after the agent (`claude`), not the launcher. A `--headless` instance holds
-the hand-off, as it holds the command's.
+the build, as it holds the command's.
 
 **It needs the embedded terminal**, which `cargo install` gives with
 `--features agent-terminal` on Linux and macOS, and which the Linux and macOS
 release binaries have
 ([agents.md](agents.md#install-with-the-embedded-terminal)). A plain `cargo
 install`, the Windows release binary, and linear-tui's release binaries do
-not. Without it, and on Windows, a built-in hand-off is refused
-with "this build has no embedded terminal, which needs Linux or macOS: install a
+not. Without it, and on Windows, a Lineup's own build is refused
+with "this copy of Lineup has no embedded terminal, which needs Linux or macOS: install a
 Lineup release binary for Linux or macOS, or build with `--features
 agent-terminal`". It is never switched to another terminal. So a config with
-no `handoff` and no `terminal`, which handed off nothing before, now says
-that in such a build.
+no `build_command` and no `terminal`, which built nothing before, now says
+that in such a copy.
 
 Lineup never adds a flag that skips an agent's trust or permission
 prompts. An agent that asks to trust a new worktree asks in its pane, where
@@ -281,7 +281,7 @@ you answer it; one started through the control channel waits there unseen
 until you press `g` `w`.
 
 The launcher's private file (the issue, the resolved settings, and the first
-message) is written to `handoff/` in the state directory, readable by you
+message) is written to `build/` in the state directory, readable by you
 alone, and the launcher deletes it as soon as it has read it. One left by a
 launcher that never ran is deleted with the old prompt files, after a day.
 The launcher is `lineup agent launch`, a hidden command for Lineup's
@@ -289,37 +289,37 @@ own use.
 
 ### In cmux
 
-With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
-[examples/handoff](../examples/handoff/README.md) do, with no script and no
+With `terminal = "cmux"`, `b` does what the cmux recipes in
+[examples/build](../examples/build/README.md) do, with no script and no
 `jq`:
 
-- **The hand-off** is the built-in one above, step for step (the look first,
+- **The build** is the built-in one above, step for step (the look first,
   the same refusals, the launcher making the worktree and running `setup`),
   except where the agent runs: a new cmux workspace named after the issue
   (`ENG-42`), opened in the repository, runs the launcher; the workspace is
   told Lineup's state directory (`LINEUP_STATE_DIR`, as cmux's
   `--env`), so the launcher finds its file whatever set it. No embedded
-  terminal is needed, so a `cargo install` build without
-  `--features agent-terminal` hands off in cmux too. The cmux program
+  terminal is needed, so a `cargo install`ed copy without
+  `--features agent-terminal` builds in cmux too. The cmux program
   (`agent.cmux`) is looked for in the same look as the agent's program, and
-  a hand-off is refused, naming `agent.cmux`, when it is not found.
-- **Docked at once, for a person.** When you press `g` `h` in Lineup
+  a build is refused, naming `agent.cmux`, when it is not found.
+- **Docked at once, for a person.** When you press `b` in Lineup
   running in a cmux terminal, the new workspace is docked to the right of
   Lineup, with the keys left on lineup. Through the control channel
-  (`lineup tui press "g h"`) or from the command line
-  (`lineup issue handoff`, which prints `The agent runs in the cmux
+  (`lineup tui press "b"`) or from the command line
+  (`lineup issue build`, which prints `The agent runs in the cmux
   workspace ENG-42.`), the workspace opens and nothing is docked: the status
   line adds `g w docks it`. Lineup run in another terminal opens the
-  workspace without docking it. A hand-off you pressed that is not docked
+  workspace without docking it. A build you pressed that is not docked
   says why (`not docked: Lineup is not running in a cmux terminal`, `not
   docked: cmux did not show the new workspace`, and so on). Only a new
   workspace named after the issue, with one terminal, is docked: one you
   open meanwhile never is. When `new-workspace` does not answer in time,
-  Lineup reads the tree again: if the workspace opened, the hand-off
+  Lineup reads the tree again: if the workspace opened, the build
   stands, undocked; if not, it fails; if the tree cannot be read either,
-  it fails and says to check cmux before handing off again, and the
+  it fails and says to check cmux before building again, and the
   launcher's file is kept (cleared after a day) in case the workspace still
-  opens. A dock that fails says so; the hand-off
+  opens. A dock that fails says so; the build
   stands.
 - **A failed step** leaves the workspace open: the launcher prints the step
   and the reason, names a worktree it left in place, then starts your
@@ -327,7 +327,7 @@ With `terminal = "cmux"`, `g` `h` does what the cmux recipes in
   at it. With no `$SHELL` it says so and waits for Enter. The issue's row is
   not marked `✗`: the failure shows in the workspace.
 - **Which agents are listed.** While the terminal is `cmux`, Lineup reads
-  `cmux tree --all --json` every 10 seconds and after a hand-off or `g` `w`,
+  `cmux tree --all --json` every 10 seconds and after a build or `g` `w`,
   and marks an issue's row for each cmux terminal running an agent in a
   checkout whose branch names the issue (`feat/eng-42-fix` is `ENG-42`). A
   process is an agent when its program, or the script `node`, `bun` or
@@ -375,16 +375,16 @@ issue's title, branch and first message travel in the launcher's private
 file only. As in Lineup's own terminal, no flag that skips an agent's
 trust or permission prompts is ever added: a prompt shows in the workspace.
 
-cmux runs on macOS. On Windows the settings load and save, a cmux hand-off
+cmux runs on macOS. On Windows the settings load and save, a cmux build
 or dock is refused with "cmux needs a Unix system", and the listing finds no
 agents: the status bar says once that "The agents in cmux could not be
 listed: cmux needs a Unix system", and the log notes each try.
 
-### The hand-off command
+### The build command
 
-With `terminal = "command"`, or with `handoff` set and `terminal` unset, `g`
-`h` runs your own `handoff` command, exactly as before this setting existed.
-None of the built-in hand-off's settings apply to it, and `[teams]` is not
+With `terminal = "command"`, or with `build_command` set and `terminal` unset, `b`
+ runs your own `build_command`, exactly as before this setting existed.
+None of the Lineup's own build's settings apply to it, and `[teams]` is not
 consulted: it runs in the directory Lineup runs in. It is the way to do
 what the settings cannot, such as opening the agent in a terminal Lineup
 does not know.
@@ -408,32 +408,32 @@ opened is unknown. Exit 0 only when an agent was started. On a non-zero exit
 the first line written to stderr is shown and nothing changes in Linear. Its
 stdout and stdin are discarded.
 
-Prompt files are written to `handoff/` in the state directory, named after the
+Prompt files are written to `build/` in the state directory, named after the
 issue and the time. Lineup deletes those (and launch files no launcher
-took) older than a day each time it starts a hand-off; the command may delete
+took) older than a day each time it starts a build; the command may delete
 its own sooner. A recipe for cmux is
-in [examples/handoff](../examples/handoff/README.md).
+in [examples/build](../examples/build/README.md).
 
-### Which coding agent a hand-off starts
+### Which coding agent a build starts
 
 The `harness` setting names the agent. Lineup knows how to start nine, and
 a tenth value, `custom`, runs a command you give.
 
-- **Unset** (the default), a built-in hand-off is refused, naming
-  `agent.harness`; with the hand-off command, Lineup passes the recipe
+- **Unset** (the default), a Lineup's own build is refused, naming
+  `agent.harness`; with the build command, Lineup passes the recipe
   nothing about the agent. The recipe decides: Claude Code, unless you export
   `LINEUP_AGENT`. Settings shows `(none)`, and the row's help line says the
   recipe decides, Claude Code unless you changed it.
 - **Once set, it wins.** It beats an exported `LINEUP_AGENT`, and one
-  written into the `handoff` line. To go back to the variable, unset the
+  written into the `build_command` line. To go back to the variable, unset the
   setting.
 - `harness` under `[workspaces."<path>"]` wins for that directory.
-- After a hand-off, the status line and `lineup issue handoff` name the
-  agent set here (`ENG-42: handed off to Claude Code`). Unset, they name none,
+- After a build, the status line and `lineup issue build` name the
+  agent set here (`ENG-42: building with Claude Code`). Unset, they name none,
   since the recipe chose it.
 
-The recipes in [examples/handoff](../examples/handoff/README.md) follow the
-setting with no edit. Hand-off command lines you wrote yourself do not: they
+The recipes in [examples/build](../examples/build/README.md) follow the
+setting with no edit. Build command lines you wrote yourself do not: they
 need the variables [below](#the-agent-variables).
 
 | Agent | `harness` | Command run, with the prompt | Profile variable | Asks to trust a new directory |
@@ -457,14 +457,14 @@ documentation and source. OpenCode has no profile variable here:
 `OPENCODE_CONFIG_DIR` moves its configuration, not its sign-ins, so a
 profile folder would start it under your default account; for an account per
 repository, use a launcher as `custom`. Qwen Code's `QWEN_HOME` is in its
-source only. Test one hand-off before you rely on any of them, above all a
+source only. Test one build before you rely on any of them, above all a
 profile folder, since a wrong variable starts the agent under your default
 account.
 
 Lineup never adds a flag that skips an agent's trust or permission prompts.
 Each agent runs with its own defaults. An agent that stops to ask (a trust or
-permission prompt) waits for you, so a hand-off to a hosted agent (`host.sh`)
-that has no pane open can wait unseen. Settle those prompts before a hand-off:
+permission prompt) waits for you, so a build with a hosted agent (`host.sh`)
+that has no pane open can wait unseen. Settle those prompts before a build:
 open the agent once in the repository to trust it, or set the agent's own
 option in its own configuration.
 
@@ -481,7 +481,7 @@ script does the rest:
 ```sh
 #!/bin/sh
 # ~/bin/mytool-chat
-exec mytool --chat --title "Hand-off" "$@"
+exec mytool --chat --title "Build" "$@"
 ```
 
 ```toml
@@ -490,7 +490,7 @@ harness = "custom"
 harness_command = "/Users/you/bin/mytool-chat"
 ```
 
-With `harness = "custom"` and no `harness_command`, a hand-off is refused and
+With `harness = "custom"` and no `harness_command`, a build is refused and
 names the setting. With another `harness`, `harness_command` is ignored. A
 repository's own `[workspaces."<path>"]` entry can set its own
 `harness_command`, read like `harness`: a launcher per client, say. A profile
@@ -518,7 +518,7 @@ harness = "custom"
 harness_command = "/Users/you/.local/bin/pi-acme"
 ```
 
-This was run by hand: a hand-off through such a launcher answered through the
+This was run by hand: a build through such a launcher answered through the
 bridge, and Claude Code filed its session under the launcher's
 `CLAUDE_CONFIG_DIR`.
 
@@ -542,7 +542,7 @@ Every variable Lineup sets for a command or an agent, these and the issue's
 written for linear-tui keep working. The next minor release stops
 ([upgrading.md](upgrading.md)).
 
-When `harness` is set, the hand-off command gains these. When it is unset, it
+When `harness` is set, the build command gains these. When it is unset, it
 gains none of them.
 
 | Variable | |
@@ -572,15 +572,15 @@ harness_profile = "~/.claude-acme"
 harness_profile = "~/.claude-globex"
 ```
 
-A hand-off in `~/dev/acme-app` starts Claude Code with `CLAUDE_CONFIG_DIR` set
+A build in `~/dev/acme-app` starts Claude Code with `CLAUDE_CONFIG_DIR` set
 to the full path of `~/.claude-acme`; one in `~/dev/globex-app` uses
 `~/.claude-globex`. Each agent's variable is in the table above. The status
-line, and `lineup issue handoff`, name the agent and the folder once it
-has started (`ENG-42: handed off to Claude Code under ~/.claude-acme`), so a
-hand-off under the wrong account shows at once.
+line, and `lineup issue build`, name the agent and the folder once it
+has started (`ENG-42: building with Claude Code under ~/.claude-acme`), so a
+build under the wrong account shows at once.
 
 - It needs `harness` to be set. Unset, Lineup cannot know which variable
-  to use, and a hand-off is refused: "A profile folder is set: set
+  to use, and a build is refused: "A profile folder is set: set
   agent.harness to say which coding agent it is for".
 - The folder must be a full path or start with `~/`. A relative path, or a
   bare `~`, is refused with "the profile folder <path> must be a full path or
@@ -588,12 +588,12 @@ hand-off under the wrong account shows at once.
   a relative path could name another folder. A folder written from `~/` when
   no home directory can be found is refused with "the profile folder <path>
   starts with ~/, but no home directory was found to expand it".
-- The folder must exist, and be a folder. A hand-off for a folder that is
+- The folder must exist, and be a folder. A build for a folder that is
   missing is refused with "the profile folder <path> does not exist" (or "is
   not a folder"). A misspelt path would otherwise start the agent in a new,
   empty profile, signed in to nothing. Lineup does not create the folder or
   sign in to it.
-- OpenCode, Droid and `custom` have no variable Lineup knows. A hand-off is refused
+- OpenCode, Droid and `custom` have no variable Lineup knows. A build is refused
   with "<agent> has no profile folder that Lineup knows of: unset
   harness_profile, or start it from a wrapper script".
 - Once set, it wins over the same variable exported in your shell. Unset, an
@@ -609,7 +609,7 @@ hand-off under the wrong account shows at once.
 
 | Key | |
 | --- | --- |
-| `repositories` | The repositories the team's issues are worked in, for a built-in hand-off: full paths or from `~/`, in a list (`repositories = ["~/dev/acme-app", "~/dev/acme-infra"]`). The one Lineup runs in is used when it is in the list, else the first. In Settings (Repositories) and `lineup config set teams.ENG.repositories "~/dev/acme-app, ~/dev/acme-infra"` they are typed separated by commas. |
+| `repositories` | The repositories the team's issues are worked in, for a Lineup's own build: full paths or from `~/`, in a list (`repositories = ["~/dev/acme-app", "~/dev/acme-infra"]`). The one Lineup runs in is used when it is in the list, else the first. In Settings (Repositories) and `lineup config set teams.ENG.repositories "~/dev/acme-app, ~/dev/acme-infra"` they are typed separated by commas. |
 
 `<KEY>` is the team's key as Linear shows it, upper-case letters and digits
 (`ENG`). An empty list, a relative path, or a key in lower case stops
@@ -647,10 +647,10 @@ entry for the worktree's top folder does not apply in its subfolders.
 | --- | --- |
 | `team` | Always open on this team, by name or key. |
 | `agents`, `show` | This directory's own commands, in place of `[agent]`'s. A blank value is ignored. |
-| `handoff` | The hand-off command for this directory, in place of `[agent]`'s ([above](#the-hand-off-command)). A blank value here is ignored, so `[agent]`'s applies. |
-| `harness`, `harness_command`, `harness_profile` | This directory's own coding agent, custom command and profile folder, in place of `[agent]`'s ([above](#which-coding-agent-a-hand-off-starts)). For a built-in hand-off they are read for the repository it chose, wherever Lineup runs. |
-| `terminal` | Where a hand-off from this directory starts its agent, in place of `[agent]`'s. |
-| `worktree`, `worktree_dir`, `worktree_command`, `setup` | This repository's own, in place of `[agent]`'s, for a built-in hand-off that chose it ([above](#the-built-in-hand-off)). |
+| `build_command` | The build command for this directory, in place of `[agent]`'s ([above](#the-build-command)). A blank value here is ignored, so `[agent]`'s applies. |
+| `harness`, `harness_command`, `harness_profile` | This directory's own coding agent, custom command and profile folder, in place of `[agent]`'s ([above](#which-coding-agent-a-build-starts)). For a Lineup's own build they are read for the repository it chose, wherever Lineup runs. |
+| `terminal` | Where a build from this directory starts its agent, in place of `[agent]`'s. |
+| `worktree`, `worktree_dir`, `worktree_command`, `setup` | This repository's own, in place of `[agent]`'s, for a Lineup's own build that chose it ([above](#building-in-lineups-own-terminal)). |
 
 An entry here wins over the view remembered for that repository.
 
@@ -681,8 +681,8 @@ The record is a small JSON file per running instance under
 | `~/.config/lineup/debug.log` | The log |
 | `~/.config/lineup/migrated-from` | Where `lineup migrate` copied the settings from, and when ([upgrading.md](upgrading.md)) |
 | `~/.local/state/lineup/workspaces/` | Remembered views ([view-snapshot.md](view-snapshot.md)) |
-| `~/.local/state/lineup/herdr/` | Hand-off files for the herdr plugin ([herdr.md](herdr.md)) |
-| `~/.local/state/lineup/handoff/` | The first messages of agents you handed an issue to, kept a day, and the launch files of built-in hand-offs, deleted once read |
+| `~/.local/state/lineup/herdr/` | Build files for the herdr plugin ([herdr.md](herdr.md)) |
+| `~/.local/state/lineup/build/` | The first messages of agents you started with Build, kept a day, and the launch files of Lineup's own builds, deleted once read |
 
 On macOS the config directory is `~/Library/Application Support/lineup`
 and the state directory is the same one.

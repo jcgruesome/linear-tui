@@ -230,9 +230,9 @@ impl Runtime {
                 self.app.outbox.inflight += 1;
                 self.dirty = true;
                 self.held.push(what);
-                // Held, so nothing is under way: no `HandedOff` will answer.
+                // Held, so nothing is under way: no `BuildStarted` will answer.
                 if matches!(req, Request::Agent(agent::Request::Launch(_))) {
-                    self.app.handing_off = None;
+                    self.app.building = None;
                 }
                 let _ = self.tx.send(Message::Mutated(done));
                 continue;
@@ -467,7 +467,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
         Request::Agent(agent::Request::Launch(launch)) => Some((
             match &launch.starter {
                 Starter::Command(command) => {
-                    format!("would hand {} off with `{command}`", launch.identifier)
+                    format!("would build {} with `{command}`", launch.identifier)
                 }
                 Starter::Embedded(_) => format!(
                     "would start the agent on {} in Lineup's own terminal",
@@ -477,7 +477,7 @@ fn external(request: &Request) -> Option<(String, &'static str)> {
                     format!("would open a cmux workspace for {}", launch.identifier)
                 }
             },
-            "Hand-off held: nobody is at the desktop",
+            "Build held: nobody is at the desktop",
         )),
         Request::Agent(agent::Request::Dock(dock)) => Some((
             format!("would dock the agent on {} beside Lineup", dock.identifier),

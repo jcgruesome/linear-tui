@@ -34,7 +34,7 @@ impl Runtime {
     /// lists a hosted agent to ask for.
     #[cfg(not(all(unix, feature = "agent-terminal")))]
     pub(super) fn carry_out_pane(&mut self, _request: agent::Request) {
-        unreachable!("`jump` refuses a pane in a build without the embedded terminal")
+        unreachable!("`jump` refuses a pane in a copy of Lineup without the embedded terminal")
     }
 
     /// Begin attaching to the agent on `identifier` at the size its pane

@@ -783,13 +783,13 @@ fn a_status_ends_at_the_next_key_and_never_hides_a_chord() {
     let key = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     let mut app = app();
 
-    app.set_status("Failed to hand off: no pane");
-    assert!(screen_text(&render(&mut app, 120, 30)).contains("Failed to hand off"));
+    app.set_status("Failed to build: no pane");
+    assert!(screen_text(&render(&mut app, 120, 30)).contains("Failed to build"));
 
     // `g` starts a chord: its keys are shown, not the old status.
     crate::interface::tui::event::handle(&mut app, key('g'));
     let screen = screen_text(&render(&mut app, 120, 30));
-    assert!(!screen.contains("Failed to hand off"), "{screen}");
+    assert!(!screen.contains("Failed to build"), "{screen}");
     assert!(screen.contains("cycles"), "{screen}");
 
     // A chord's hints win even over a status set while it is pending.
@@ -841,10 +841,10 @@ fn the_settings_screen_shows_sections_rows_and_help() {
 #[test]
 fn the_settings_screen_fits_a_narrow_terminal() {
     let mut app = settings_app();
-    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
+    let long = "path/to/a/build/command/that/does/not/fit/in/sixty/columns --with --flags";
     app.settings = crate::core::entity::Settings {
         values: [(
-            crate::core::entity::Key::parse("agent.handoff").unwrap(),
+            crate::core::entity::Key::parse("agent.build_command").unwrap(),
             crate::core::entity::Value::Text(long.into()),
         )]
         .into(),
@@ -855,18 +855,18 @@ fn the_settings_screen_fits_a_narrow_terminal() {
     app.move_setting(2);
     let lines = render(&mut app, 60, 16);
     let text = screen_text(&lines);
-    assert!(text.contains("Hand-off command"), "{text}");
+    assert!(text.contains("Build command"), "{text}");
     assert!(text.contains('\u{2026}'), "no ellipsis in\n{text}");
     assert!(!text.contains("--flags"), "{text}");
 }
 
-/// The settings screen in Agents, its hand-off command set to `value`, the
+/// The settings screen in Agents, its build command set to `value`, the
 /// cursor on that row.
-fn on_handoff(value: &str) -> App {
+fn on_build(value: &str) -> App {
     let mut app = settings_app();
     app.settings = crate::core::entity::Settings {
         values: [(
-            crate::core::entity::Key::parse("agent.handoff").unwrap(),
+            crate::core::entity::Key::parse("agent.build_command").unwrap(),
             crate::core::entity::Value::Text(value.into()),
         )]
         .into(),
@@ -876,7 +876,7 @@ fn on_handoff(value: &str) -> App {
     app.move_setting(1);
     assert_eq!(
         app.setting_under_cursor().unwrap().key.to_string(),
-        "agent.handoff"
+        "agent.build_command"
     );
     app
 }
@@ -885,8 +885,8 @@ fn on_handoff(value: &str) -> App {
 /// its row is selected.
 #[test]
 fn a_long_value_shows_in_full_when_its_row_is_selected() {
-    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
-    let mut app = on_handoff(long);
+    let long = "path/to/a/build/command/that/does/not/fit/in/sixty/columns --with --flags";
+    let mut app = on_build(long);
     let text = screen_text(&render(&mut app, 60, 16));
     assert!(
         text.contains('\u{2026}'),
@@ -904,13 +904,13 @@ fn a_long_value_shows_in_full_when_its_row_is_selected() {
 /// the value and the cursor after it stay in view.
 #[test]
 fn editing_a_long_value_keeps_the_cursor_in_view() {
-    let long = "path/to/a/hand-off/command/that/does/not/fit/in/sixty/columns --with --flags";
-    let mut app = on_handoff(long);
+    let long = "path/to/a/build/command/that/does/not/fit/in/sixty/columns --with --flags";
+    let mut app = on_build(long);
     app.change_setting_under_cursor();
     let lines = render(&mut app, 60, 16);
     let row = lines
         .iter()
-        .find(|line| line.contains("Hand-off command"))
+        .find(|line| line.contains("Build command"))
         .unwrap();
     assert!(row.contains("--flags"), "the end is out of view: {row:?}");
     assert!(
@@ -923,7 +923,7 @@ fn editing_a_long_value_keeps_the_cursor_in_view() {
     let lines = render(&mut app, 60, 16);
     let row = lines
         .iter()
-        .find(|line| line.contains("Hand-off command"))
+        .find(|line| line.contains("Build command"))
         .unwrap();
     assert!(row.contains("path/to"), "{row:?}");
     assert!(!row.contains("--flags"), "{row:?}");

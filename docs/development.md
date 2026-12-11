@@ -13,7 +13,7 @@ mise run dev       # run the TUI from source
 mise run verify    # format, lint, test, build
 ```
 
-`mise run fmt`, `lint`, `test`, and `build` run the steps individually. Without
+`mise run fmt`, `lint`, `test`, and `build_command` run the steps individually. Without
 mise, any stable rustup toolchain works; `cargo run`, `cargo test`, and the
 rest behave the same. The minimum supported Rust version is in `Cargo.toml`
 (`rust-version`) and checked in CI.
@@ -177,7 +177,7 @@ can no longer paste whole.
 | interface | intents and state transitions, rendering against ratatui's `TestBackend`, key and palette dispatch, the screen an agent reads, the CLI's output | `src/interface/` |
 | infra | API decoding against `tests/fixtures/`, requests against a `wiremock` server, snapshot files | `src/infra/` |
 | hosted agents | the real binary starting, listing, and stopping hosts (`--features agent-terminal`) | `tests/agent_host.rs` |
-| built-in hand-off | the launcher (`agent launch`) making a worktree in a scratch repository with a local bare remote, running `setup`, and becoming a stub agent with the prompt whole; the look at a repository | `tests/launcher.rs`, `src/infra/launch/` |
+| Lineup's own build | the launcher (`agent launch`) making a worktree in a scratch repository with a local bare remote, running `setup`, and becoming a stub agent with the prompt whole; the look at a repository | `tests/launcher.rs`, `src/infra/launch/` |
 | cmux | the workspace's command, the listing and the dock against stub `cmux`, `ps` and `lsof` in a scratch directory (the real cmux never runs) | `src/infra/cmux/` |
 | agent's pane, rules and state | who has the keys, the leave key, the exit guard, paste, where a scroll or the wheel goes, the notes into the pane, the row following the pane's state, what the control channel is refused, the pane's status wordings | `src/core/usecase/agent.rs`, `src/core/usecase/notes.rs`, `src/core/entity/pane.rs`, `src/interface/tui/app/pane/tests.rs`, `src/interface/tui/ui/render_tests.rs` |
 | agent's pane, engine | the engine mirroring a stub host's terminal, encoding keys and the wheel, sending a paste and the notes, and scrolling its mirror (`--features agent-terminal`) | `src/infra/agent_host/pane/tests.rs`, `keys.rs`, `mouse.rs`, `watch.rs` |
@@ -201,7 +201,7 @@ herdr-only bindings follow `App::herdr`, which `main` sets from
 the environment they run in does not matter.
 
 The shell scripts of the plugins and examples are checked with
-`shellcheck -x -P SCRIPTDIR herdr-plugin/*.sh agent-plugin/hooks/*.sh examples/handoff/*.sh`, and the
+`shellcheck -x -P SCRIPTDIR herdr-plugin/*.sh agent-plugin/hooks/*.sh examples/build/*.sh`, and the
 agent plugin with `claude plugin validate .` and
 `claude plugin validate agent-plugin`.
 

@@ -63,7 +63,7 @@ enum Mode {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
-    // An embedded hand-off's launcher becomes the agent, in the agent's
+    // An embedded build's launcher becomes the agent, in the agent's
     // terminal: it logs nothing and starts no runtime, and returns only to
     // say which step failed.
     if args.get(1).map(String::as_str) == Some("agent")
@@ -666,7 +666,7 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
             std::env::var("TERM_PROGRAM").ok().as_deref(),
             std::env::var("TERM").ok().as_deref(),
         );
-        let mut handing_off = runtime.app.handing_off.is_some();
+        let mut building = runtime.app.building.is_some();
         loop {
             runtime.send_queued(Instant::now());
             draw_whole_frames(runtime, &mut terminal)?;
@@ -678,14 +678,14 @@ async fn run_in_terminal(runtime: &mut Runtime, switcher: &mut Switcher) -> Resu
             if let Some(text) = runtime.app.outbox.clipboard.take() {
                 copy_to_clipboard(&text)?;
             }
-            // Tell the terminal when a hand-off starts and how it ended.
-            let now_handing_off = runtime.app.handing_off.is_some();
-            let signals = infra::terminal::hand_off_signals(
-                handing_off,
-                now_handing_off,
+            // Tell the terminal when a build starts and how it ended.
+            let now_building = runtime.app.building.is_some();
+            let signals = infra::terminal::build_signals(
+                building,
+                now_building,
                 runtime.app.view.status_message.as_deref(),
             );
-            handing_off = now_handing_off;
+            building = now_building;
             tell_terminal(&signals, progress)?;
 
             moved |= event::poll_and_handle(&mut runtime.app, &mut late)?;

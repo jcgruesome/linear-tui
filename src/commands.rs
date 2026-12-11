@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::config::{self, Config};
-use crate::core::entity::{AgentLink, HandoffSettings, Hosted, Instance, Organization, Settings};
+use crate::core::entity::{AgentLink, BuildSettings, Hosted, Instance, Organization, Settings};
 use crate::core::message::Message;
 use crate::core::usecase::settings::{self as settings_usecase, Change, Plan, Survey};
 use crate::core::usecase::{Request, agent};
@@ -115,8 +115,8 @@ impl Host for Infra {
         snapshot::unix_now()
     }
 
-    fn handoff_settings(&self, cwd: &Path) -> Result<HandoffSettings> {
-        handoff_settings_in(&Config::path()?, cwd)
+    fn build_settings(&self, cwd: &Path) -> Result<BuildSettings> {
+        build_settings_in(&Config::path()?, cwd)
     }
 
     fn panes(&self) -> bool {
@@ -185,12 +185,12 @@ impl Host for Infra {
     }
 }
 
-/// What a hand-off judges, as the config file at `config_path` gives it for
+/// What a build judges, as the config file at `config_path` gives it for
 /// `cwd`. A file that cannot be read or parsed is an error, never "nothing
 /// set": the file can break between this load and the one in `linear()`.
-fn handoff_settings_in(config_path: &Path, cwd: &Path) -> Result<HandoffSettings> {
+fn build_settings_in(config_path: &Path, cwd: &Path) -> Result<BuildSettings> {
     let config = Config::load_from(config_path)?;
-    Ok(config.handoff_settings(&snapshot::workspace_of(cwd), cwd))
+    Ok(config.build_settings(&snapshot::workspace_of(cwd), cwd))
 }
 
 /// herdr's agents, inside herdr; none anywhere else.
@@ -207,7 +207,7 @@ fn herdr_agents() -> Vec<AgentLink> {
 }
 
 /// The hosted agents of `organization`, as any agent is seen: an exited one
-/// as done, which no hand-off counts as working. A build without the feature
+/// as done, which no build counts as working. A copy of Lineup without the feature
 /// hosts none.
 ///
 /// Covers: agent::hosted_rows
@@ -475,14 +475,14 @@ mod tests {
         (dir, path)
     }
 
-    const BROKEN: &str = "[agent\nhandoff = \"run\"\n";
+    const BROKEN: &str = "[agent\nbuild_command = \"run\"\n";
 
     /// A config file that cannot be parsed fails with the load error, not
     /// with "nothing set".
     #[test]
-    fn a_broken_config_fails_the_hand_off_settings_with_its_load_error() {
-        let (dir, path) = config_file("handoff-broken", BROKEN);
-        let error = handoff_settings_in(&path, &dir).unwrap_err();
+    fn a_broken_config_fails_the_build_settings_with_its_load_error() {
+        let (dir, path) = config_file("build-broken", BROKEN);
+        let error = build_settings_in(&path, &dir).unwrap_err();
         assert!(
             format!("{error:#}").contains("Failed to parse config"),
             "{error:#}"
@@ -490,25 +490,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A config file that reads gives its hand-off command and agent.
+    /// A config file that reads gives its build command and agent.
     #[test]
-    fn a_config_that_reads_gives_its_hand_off_settings() {
+    fn a_config_that_reads_gives_its_build_settings() {
         let (dir, path) = config_file(
-            "handoff-ok",
-            "[agent]\nhandoff = \"run\"\nharness = \"claude\"\n",
+            "build-ok",
+            "[agent]\nbuild_command = \"run\"\nharness = \"claude\"\n",
         );
-        let settings = handoff_settings_in(&path, &dir).unwrap();
-        assert_eq!(settings.handoff.as_deref(), Some("run"));
+        let settings = build_settings_in(&path, &dir).unwrap();
+        assert_eq!(settings.build_command.as_deref(), Some("run"));
         assert_eq!(settings.here_harness.as_deref(), Some("claude"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A config file that cannot be read at all (here, a directory) fails
-    /// the hand-off settings too.
+    /// the build settings too.
     #[test]
-    fn an_unreadable_config_fails_the_hand_off_settings() {
+    fn an_unreadable_config_fails_the_build_settings() {
         let (dir, _) = config_file("agent-unreadable", "");
-        let error = handoff_settings_in(&dir, &dir).unwrap_err();
+        let error = build_settings_in(&dir, &dir).unwrap_err();
         assert!(
             format!("{error:#}").contains("Failed to read config"),
             "{error:#}"

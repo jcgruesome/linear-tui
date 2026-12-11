@@ -35,7 +35,10 @@ pub fn poll_interval(app: &App) -> Duration {
 /// DA1 itself and passes the colour queries on.
 #[cfg_attr(
     all(not(test), not(all(unix, feature = "agent-terminal"))),
-    allow(dead_code, reason = "only a build that asks for colours arms it")
+    allow(
+        dead_code,
+        reason = "only a copy of Lineup that asks for colours arms it"
+    )
 )]
 pub const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(5);
 
@@ -66,7 +69,10 @@ impl LateAnswer {
     /// Drop late answers until `until`.
     #[cfg_attr(
         all(not(test), not(all(unix, feature = "agent-terminal"))),
-        allow(dead_code, reason = "only a build that asks for colours arms it")
+        allow(
+            dead_code,
+            reason = "only a copy of Lineup that asks for colours arms it"
+        )
     )]
     pub fn arm(&mut self, until: Instant) {
         self.until = Some(until);

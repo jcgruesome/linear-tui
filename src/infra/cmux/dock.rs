@@ -1,5 +1,5 @@
 //! Docking a cmux agent beside lineup, or sending it back (`g w`, and
-//! a person's hand-off): what `examples/handoff/cmux-show.sh` does, each
+//! a person's build): what `examples/build/cmux-show.sh` does, each
 //! call run as a program. The rules are `usecase::agent::dock`'s; this reads
 //! what they judge and carries out the moves they answer.
 

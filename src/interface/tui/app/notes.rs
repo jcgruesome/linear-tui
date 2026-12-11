@@ -2,7 +2,7 @@
 //! about, and where the prompt goes. The rules are `usecase::notes`.
 
 use super::*;
-use crate::core::entity::{Handoff, PaneCommand, Subject};
+use crate::core::entity::{PaneCommand, PluginRequest, Subject};
 use crate::core::usecase::Refusal;
 use crate::core::usecase::notes::{self, Delivery, PaneState, PaneTarget};
 
@@ -121,9 +121,9 @@ impl App {
         });
     }
 
-    /// A hand-off to herdr failed. A prompt is kept by copying it.
-    pub(super) fn handoff_failed(&mut self, handoff: &Handoff, error: &str) {
-        let Some(text) = notes::salvage(handoff) else {
+    /// A request to herdr failed. A prompt is kept by copying it.
+    pub(super) fn delivery_failed(&mut self, request: &PluginRequest, error: &str) {
+        let Some(text) = notes::salvage(request) else {
             self.set_error(format!("Could not reach herdr: {error}"));
             return;
         };
@@ -247,7 +247,7 @@ mod tests {
         assert!(matches!(
             app.outbox.requests.front(),
             Some(Request::Notes(
-                crate::core::usecase::notes::Request::Deliver(Handoff::Prompt { .. })
+                crate::core::usecase::notes::Request::Deliver(PluginRequest::Prompt { .. })
             ))
         ));
         assert!(app.outbox.clipboard.is_none());

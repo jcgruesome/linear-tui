@@ -1,5 +1,5 @@
 //! The launch file: what `lineup agent launch` is told about one
-//! embedded hand-off, written by the hand-off and taken by the launcher.
+//! embedded build, written by the build and taken by the launcher.
 //!
 //! JSON, readable by its owner alone, since it holds the prompt. The
 //! launcher deletes it as soon as it has read it. A file of another
@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::entity::{LaunchFailure, WorktreePlan, is_identifier};
 
-/// The version of the launch file this build writes and reads.
+/// The version of the launch file this copy of Lineup writes and reads.
 pub const VERSION: u32 = 1;
 
-/// One embedded hand-off, as the launcher reads it.
+/// One embedded build, as the launcher reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchFile {
     /// Always [`VERSION`].
@@ -96,13 +96,13 @@ impl From<WorktreePlanFile> for WorktreePlan {
     }
 }
 
-/// The folder of the prompt and launch files, `<state_dir>/handoff/`,
+/// The folder of the prompt and launch files, `<state_dir>/build/`,
 /// made if missing. On Unix it is made readable by its owner alone (`0700`),
 /// as the agents' folder is: it holds first messages. One an older
 /// lineup left open to others is tightened to `0700`; one that is not
 /// the user's own is refused.
-pub fn handoff_dir(state_dir: &Path) -> Result<PathBuf> {
-    let dir = state_dir.join("handoff");
+pub fn build_dir(state_dir: &Path) -> Result<PathBuf> {
+    let dir = state_dir.join("build");
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -155,7 +155,7 @@ pub fn write(dir: &Path, file: &LaunchFile) -> Result<PathBuf> {
 }
 
 /// Refuse `path` unless it is a launch file as lineup writes one: a
-/// regular file, not a link, directly inside `<state_dir>/handoff/`, the
+/// regular file, not a link, directly inside `<state_dir>/build/`, the
 /// user's own and readable by them alone (mode `0600`), named
 /// `<ISSUE>-<milliseconds>.json`. Nothing is read, changed or deleted: the
 /// launcher runs the file's `setup` and deletes the file once read, so a
@@ -178,16 +178,16 @@ pub fn check(path: &Path, state_dir: &Path) -> Result<()> {
     if !named {
         bail!("{shown} is not named as a launch file (<ISSUE>-<milliseconds>.json)");
     }
-    let handoff = state_dir.join("handoff");
+    let build = state_dir.join("build");
     let inside = match (
         path.parent().map(fs::canonicalize),
-        fs::canonicalize(&handoff),
+        fs::canonicalize(&build),
     ) {
-        (Some(Ok(parent)), Ok(handoff)) => parent == handoff,
+        (Some(Ok(parent)), Ok(build)) => parent == build,
         _ => false,
     };
     if !inside {
-        bail!("{shown} is not in {}", handoff.display());
+        bail!("{shown} is not in {}", build.display());
     }
     let metadata = fs::symlink_metadata(path).with_context(|| format!("could not read {shown}"))?;
     if !metadata.file_type().is_file() {
@@ -224,7 +224,7 @@ pub fn record_failure(dir: &Path, identifier: &str, failure: &LaunchFailure) -> 
 /// What the launcher of `identifier` recorded, if it recorded a failure. A
 /// record that cannot be read or does not parse still says the launch
 /// failed, with why it could not be read.
-// Read and cleared by the hosts' list and start, which only a build with
+// Read and cleared by the hosts' list and start, which only a copy of Lineup with
 // the embedded terminal has.
 #[cfg(any(test, all(unix, feature = "agent-terminal")))]
 pub fn recorded_failure(dir: &Path, identifier: &str) -> Option<LaunchFailure> {
@@ -249,7 +249,7 @@ pub fn recorded_failure(dir: &Path, identifier: &str) -> Option<LaunchFailure> {
 
 /// Forget a recorded failure of `identifier`, as a new host for the issue
 /// starts. None recorded is fine.
-// Read and cleared by the hosts' list and start, which only a build with
+// Read and cleared by the hosts' list and start, which only a copy of Lineup with
 // the embedded terminal has.
 #[cfg(any(test, all(unix, feature = "agent-terminal")))]
 pub fn clear_failure(dir: &Path, identifier: &str) -> Result<()> {
@@ -341,7 +341,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The plan a hand-off makes survives the file unchanged.
+    /// The plan a build makes survives the file unchanged.
     #[test]
     fn a_plan_round_trips_through_its_file_form() {
         for plan in [
@@ -394,7 +394,7 @@ mod tests {
     #[cfg(unix)]
     fn written(name: &str) -> (PathBuf, PathBuf) {
         let state = scratch(name);
-        let path = write(&state.join("handoff"), &sample()).unwrap();
+        let path = write(&state.join("build"), &sample()).unwrap();
         (state, path)
     }
 
@@ -417,7 +417,7 @@ mod tests {
         assert!(path.exists() || fs::symlink_metadata(path).is_ok());
     }
 
-    /// A file outside the state directory's `handoff/` is refused, and left.
+    /// A file outside the state directory's `build/` is refused, and left.
     #[cfg(unix)]
     #[test]
     fn a_file_elsewhere_is_refused_and_left() {
@@ -473,15 +473,15 @@ mod tests {
     /// lineup left open to others is made so.
     #[cfg(unix)]
     #[test]
-    fn the_handoff_folder_is_owner_only() {
+    fn the_build_folder_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let state = scratch("handoff-dir");
-        let dir = handoff_dir(&state).unwrap();
-        assert_eq!(dir, state.join("handoff"));
+        let state = scratch("build-dir");
+        let dir = build_dir(&state).unwrap();
+        assert_eq!(dir, state.join("build"));
         let mode = |dir: &Path| fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        handoff_dir(&state).unwrap();
+        build_dir(&state).unwrap();
         assert_eq!(mode(&dir), 0o700);
         let _ = fs::remove_dir_all(&state);
     }

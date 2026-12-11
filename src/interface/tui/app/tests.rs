@@ -1792,15 +1792,15 @@ fn the_directorys_own_settings_win_over_the_general_ones() {
         cwd: "/nowhere/repo".into(),
     });
     let config = Config::parse(
-        "[ui]\ndefault_team = \"ENG\"\n[agent]\nhandoff = \"run\"\nshow = \"dock\"\n\
-         [workspaces.\"/nowhere/repo\"]\nteam = \"OPS\"\nhandoff = \"run-here\"\nagents = \"list-here\"\n",
+        "[ui]\ndefault_team = \"ENG\"\n[agent]\nbuild_command = \"run\"\nshow = \"dock\"\n\
+         [workspaces.\"/nowhere/repo\"]\nteam = \"OPS\"\nbuild_command = \"run-here\"\nagents = \"list-here\"\n",
     )
     .unwrap();
     app.apply_config(&config);
 
     assert_eq!(app.default_team.as_deref(), Some("OPS"));
-    let settings = app.handoff_settings.as_ref().unwrap();
-    assert_eq!(settings.handoff.as_deref(), Some("run-here"));
+    let settings = app.build_settings.as_ref().unwrap();
+    assert_eq!(settings.build_command.as_deref(), Some("run-here"));
     assert_eq!(app.agents_command.as_deref(), Some("list-here"));
     assert_eq!(app.show.as_deref(), Some("dock"));
 }
@@ -1810,7 +1810,7 @@ fn handed_off_launch(app: &mut App) -> crate::core::entity::Launch {
     app.store.viewer_id = Some("me".into());
     app.store.issues[IssueSource::Team].items = vec![issue("i1", "ENG-1", "t")];
     app.outbox.requests.clear();
-    app.hand_off();
+    app.build();
     let launch = app.outbox.requests.iter().find_map(|r| match r {
         Request::Agent(crate::core::usecase::agent::Request::Launch(launch)) => {
             Some(launch.clone())
@@ -1842,7 +1842,7 @@ fn a_directorys_agent_and_profile_are_taken() {
     .unwrap();
     app.apply_config(&config);
 
-    let settings = app.handoff_settings.clone().unwrap();
+    let settings = app.build_settings.clone().unwrap();
     assert_eq!(settings.here_harness.as_deref(), Some("codex"));
     assert_eq!(app.custom_commands(), ["mine -x"]);
     assert_eq!(
@@ -1851,7 +1851,7 @@ fn a_directorys_agent_and_profile_are_taken() {
     );
 }
 
-/// A change made in the Settings screen applies to the next hand-off.
+/// A change made in the Settings screen applies to the next build.
 #[test]
 fn changing_the_agent_in_settings_takes_effect_at_once() {
     let mut app = app_with(Vec::new());
@@ -1859,8 +1859,10 @@ fn changing_the_agent_in_settings_takes_effect_at_once() {
         workspace: "/nowhere/repo".into(),
         cwd: "/nowhere/repo".into(),
     });
-    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\n").unwrap());
-    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\nharness = \"pi\"\n").unwrap());
+    app.apply_config(&Config::parse("[agent]\nbuild_command = \"run\"\n").unwrap());
+    app.apply_config(
+        &Config::parse("[agent]\nbuild_command = \"run\"\nharness = \"pi\"\n").unwrap(),
+    );
 
     let launch = handed_off_launch(&mut app);
     assert_eq!(launch.agent.unwrap().command, ["pi"]);
@@ -1874,12 +1876,14 @@ fn a_custom_agent_without_a_command_says_which_setting() {
         workspace: "/nowhere/repo".into(),
         cwd: "/nowhere/repo".into(),
     });
-    app.apply_config(&Config::parse("[agent]\nhandoff = \"run\"\nharness = \"custom\"\n").unwrap());
+    app.apply_config(
+        &Config::parse("[agent]\nbuild_command = \"run\"\nharness = \"custom\"\n").unwrap(),
+    );
     app.store.viewer_id = Some("me".into());
     app.store.issues[IssueSource::Team].items = vec![issue("i1", "ENG-1", "t")];
     app.outbox.requests.clear();
 
-    app.hand_off();
+    app.build();
 
     assert!(app.outbox.requests.is_empty());
     assert_eq!(
@@ -2188,7 +2192,7 @@ fn a_refused_value_keeps_the_field_open_and_writes_nothing() {
 
 #[test]
 fn a_typed_value_is_asked_for_and_closes_the_field() {
-    // Agents: Let agents control this app, Hand-off command, ...
+    // Agents: Let agents control this app, Build command, ...
     let mut app = on_section(Settings::default(), 2);
     press(&mut app, &[KeyCode::Char('j'), KeyCode::Enter]);
     assert_eq!(app.view.setting.value, "");
@@ -2197,7 +2201,10 @@ fn a_typed_value_is_asked_for_and_closes_the_field() {
     assert_eq!(app.view.input_mode, InputMode::Normal);
     assert_eq!(
         writes(&app),
-        [change("agent.handoff", Some(Value::Text("run x".into())))]
+        [change(
+            "agent.build_command",
+            Some(Value::Text("run x".into()))
+        )]
     );
 }
 
@@ -2241,7 +2248,7 @@ fn the_directory_section_uses_the_entry_already_in_the_file() {
         keys,
         [
             key("team"),
-            key("handoff"),
+            key("build_command"),
             key("agents"),
             key("show"),
             key("harness"),

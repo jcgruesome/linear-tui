@@ -60,7 +60,7 @@ pub(crate) use env_prefix;
 /// The environment variables lineup sets or reads, each built from
 /// [`env_prefix!`].
 pub mod env {
-    /// The issue, for a hand-off, a `show`, a launcher's `setup` and
+    /// The issue, for a build, a `show`, a launcher's `setup` and
     /// `worktree_command`, and every hosted agent.
     pub const ISSUE: &str = concat!(env_prefix!(), "ISSUE");
     /// The issue's title.
@@ -71,7 +71,7 @@ pub mod env {
     pub const BRANCH: &str = concat!(env_prefix!(), "BRANCH");
     /// The branch as a folder name, for `setup` and `worktree_command`.
     pub const SLUG: &str = concat!(env_prefix!(), "SLUG");
-    /// The file holding a hand-off's first message.
+    /// The file holding a build's first message.
     pub const PROMPT_FILE: &str = concat!(env_prefix!(), "PROMPT_FILE");
     /// The repository lineup runs in.
     pub const WORKSPACE: &str = concat!(env_prefix!(), "WORKSPACE");

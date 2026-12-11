@@ -2,7 +2,7 @@
 //! of `cmux tree --all --json`, the text a new workspace runs, and the moves
 //! a dock makes. Running cmux is `crate::infra::cmux`'s job.
 //!
-//! The tree's shape is taken from `examples/handoff/cmux-agents.sh`,
+//! The tree's shape is taken from `examples/build/cmux-agents.sh`,
 //! `cmux-show.sh` and the stub in `tests/recipes.rs`, not from cmux's
 //! documentation: `{"windows":[{"ref"?,"workspaces":[{"ref","title",
 //! "panes":[{"ref"?,"surfaces":[{"ref","type","tty"?}]}]}]}]}`. Other
@@ -395,7 +395,7 @@ pub struct Cmux {
     pub names: Vec<String>,
 }
 
-/// How a cmux hand-off starts: the checkout to make, as an embedded one
+/// How a cmux build starts: the checkout to make, as an embedded one
 /// (its `organization` is `None`), in a workspace of the cmux program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CmuxLaunch {
@@ -407,7 +407,7 @@ pub struct CmuxLaunch {
     pub opened: Option<Result<Opened, String>>,
 }
 
-/// The terminal of a hand-off's new workspace, in lineup's window.
+/// The terminal of a build's new workspace, in lineup's window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
     pub surface: String,

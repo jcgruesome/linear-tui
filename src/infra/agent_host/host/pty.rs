@@ -292,7 +292,7 @@ impl Pty {
             .slave
             .spawn_command(command)
             // The reason first, and the program alone: the arguments can
-            // hold a whole prompt, and a hand-off shows only the start of
+            // hold a whole prompt, and a build shows only the start of
             // the message.
             .map_err(|error| anyhow!("{error:#} (starting {program})"))?;
         // Only the agent holds the PTY's other side, so its output ends

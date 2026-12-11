@@ -68,7 +68,7 @@ wires the two outer layers together, and what every outer layer is handed.
   - `entity/` — what Lineup is about: entities (with an id: `Issue`,
     `Team`, `User`, `Project`, `Cycle`, `CustomView`, `Favorite`,
     `Instance`) and value objects (`Preset`, `Priority`, `IssueFilter`,
-    `Page`, `Note`, `Handoff`, `Launch`, the view snapshot in
+    `Page`, `Note`, `PluginRequest`, `Launch`, the view snapshot in
     `snapshot.rs`, and an agent's pane in `pane.rs`: `PaneScreen`, `PaneKey`
     with the leave key's spelling, `PaneCommand`, `PaneEvent`), one file per
     aggregate, `ids.rs` the typed ids, `cmux.rs` cmux as Lineup reads
@@ -161,7 +161,7 @@ wires the two outer layers together, and what every outer layer is handed.
     the per-workspace files under the state dir (`Shelf`, which reads them
     as `Instance`s) and the debounced writer (`Recorder`) the main loop
     drives
-  - `herdr.rs` — the hand-off to the herdr plugin: writes a request to the
+  - `herdr.rs` — requests to the herdr plugin: writes one to the
     outbox and invokes the plugin's `deliver` action. The only place that
     runs `HERDR_BIN_PATH`; `main` sets `App::herdr` from it. Also reads the
     plugin's `agents.json` (`AgentWatch`, polled by the main loop). A
@@ -172,9 +172,9 @@ wires the two outer layers together, and what every outer layer is handed.
   - `settings.rs`: Lineup's own settings in config.toml, read and
     written one key at a time for the settings use cases; credentials are
     never read or written here
-  - `handoff.rs`: the hand-off command (`terminal = "command"`): writes the
+  - `build.rs`: the build command (`terminal = "command"`): writes the
     first message to a private file under the state dir and runs the user's
-    `handoff` command with `sh -c`, the issue in `LINEUP_*` variables,
+    `build_command` with `sh -c`, the issue in `LINEUP_*` variables,
     within a time limit
   - `cmux/`: `terminal = "cmux"`. `mod.rs` runs cmux as a program (never
     through a shell) and opens a workspace running the launcher; `agents.rs`
@@ -182,10 +182,10 @@ wires the two outer layers together, and what every outer layer is handed.
     background for the main loop (`CmuxWatch`); `dock.rs` docks an agent
     beside Lineup and sends one back; `support.rs` the stub `cmux`, `ps`
     and `lsof` its tests run against
-  - `launch/`: Lineup's own hand-off (`terminal = "embedded"`).
+  - `launch/`: Lineup's own build (`terminal = "embedded"`).
     `inspect.rs` looks at a repository before anything changes (git, its
     worktrees and remotes, the branch, the agent on `PATH`; never fetches);
-    `file.rs` the private launch file a hand-off hands its launcher;
+    `file.rs` the private launch file a build hands its launcher;
     `launcher.rs` the hidden `lineup agent launch <file> -- <agent
     words>`, which `main` runs before any runtime, as `agent host`: it makes
     the worktree, runs `setup`, and replaces itself with the agent; `mod.rs`
@@ -215,7 +215,7 @@ wires the two outer layers together, and what every outer layer is handed.
   listing, and stopping hosted agents; `--features agent-terminal`),
   `launcher.rs` (the real `agent launch` making worktrees in scratch
   repositories and becoming stub agents; Unix, default build), `recipes.rs`
-  (the hand-off recipes in `examples/handoff/`), `e2e/` (the real binary,
+  (the build recipes in `examples/build/`), `e2e/` (the real binary,
   headless, against two real Linear test workspaces it empties and seeds;
   `#[ignore]`d — `mise run e2e`, and `.github/workflows/e2e.yml`; see
   `docs/development.md`), and `fixtures/` — API responses for the decoding
@@ -226,7 +226,7 @@ wires the two outer layers together, and what every outer layer is handed.
   `plugin.json` files when it changes; release-plz does not
 - `herdr-plugin/` — the herdr plugin (`docs/herdr.md`): a manifest and shell
   scripts; every herdr call lives here, never in the Rust code
-- `examples/handoff/`: a worked `handoff` command for cmux
+- `examples/build/`: a worked `build` command for cmux
   (`docs/configuration.md`)
 - `demo/` — the GIFs in `assets/`: `seed.py` fills a throwaway workspace, one
   VHS script per feature (`demo.tape`, `palette.tape`, `resume.tape`,

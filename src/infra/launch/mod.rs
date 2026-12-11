@@ -1,5 +1,5 @@
-//! lineup's own hand-off to a coding agent: looking at the repository
-//! before anything changes ([`inspect`]), the private file a hand-off
+//! lineup's own build to a coding agent: looking at the repository
+//! before anything changes ([`inspect`]), the private file a build
 //! hands its launcher ([`file`]), the launcher itself, which makes the
 //! worktree, runs `setup` and becomes the agent ([`launcher`]), and
 //! starting that launcher in a host of lineup's own ([`start`]).
@@ -33,7 +33,7 @@ pub async fn start(launch: &Launch) -> Result<()> {
 /// written; a host that does not start takes its launch file with it.
 async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
     let Starter::Embedded(embedded) = &launch.starter else {
-        bail!("a hand-off command is not run in Lineup's own terminal");
+        bail!("a build command is not run in Lineup's own terminal");
     };
     if !PANES {
         return Err(anyhow!(NO_TERMINAL));
@@ -51,7 +51,7 @@ async fn start_in(launch: &Launch, state_dir: &Path) -> Result<()> {
 }
 
 /// Check the profile and write the launch file for `launch`'s checkout
-/// under `<state>/handoff/`, clearing old ones away; where it was written.
+/// under `<state>/build/`, clearing old ones away; where it was written.
 /// An embedded and a cmux launch both hand their launcher one.
 pub(crate) fn write_file(
     launch: &Launch,
@@ -62,8 +62,8 @@ pub(crate) fn write_file(
         .agent
         .as_ref()
         .expect("a launch of Lineup's own launcher always names its agent");
-    crate::infra::handoff::check_profile(agent)?;
-    let dir = file::handoff_dir(state_dir)?;
+    crate::infra::build::check_profile(agent)?;
+    let dir = file::build_dir(state_dir)?;
     let written = LaunchFile {
         version: file::VERSION,
         identifier: launch.identifier.clone(),
@@ -79,7 +79,7 @@ pub(crate) fn write_file(
         prompt: launch.prompt.clone(),
     };
     let path = file::write(&dir, &written)?;
-    crate::infra::handoff::clear_old(&dir);
+    crate::infra::build::clear_old(&dir);
     Ok(path)
 }
 
@@ -155,9 +155,9 @@ mod tests {
 
     /// Nothing was written under the state directory.
     fn nothing_written(state: &Path) {
-        let handoff = state.join("handoff");
+        let build = state.join("build");
         assert!(
-            !handoff.exists() || std::fs::read_dir(&handoff).unwrap().next().is_none(),
+            !build.exists() || std::fs::read_dir(&build).unwrap().next().is_none(),
             "something was written"
         );
     }
@@ -169,7 +169,7 @@ mod tests {
         let start = host_start(
             &embedded(None),
             Path::new("/x/lineup"),
-            Path::new("/s/handoff/ENG-42-1.json"),
+            Path::new("/s/build/ENG-42-1.json"),
         );
         assert_eq!(
             start,
@@ -180,7 +180,7 @@ mod tests {
                     "/x/lineup",
                     "agent",
                     "launch",
-                    "/s/handoff/ENG-42-1.json",
+                    "/s/build/ENG-42-1.json",
                     "--",
                     "goose",
                     "run",

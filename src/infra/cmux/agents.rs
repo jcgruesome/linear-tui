@@ -1,5 +1,5 @@
 //! The coding agents in cmux terminals, listed with no `jq`: what
-//! `examples/handoff/cmux-agents.sh` does, each call run as a program.
+//! `examples/build/cmux-agents.sh` does, each call run as a program.
 //!
 //! For each terminal of `cmux tree --all --json`, in tree order: its
 //! processes (`ps -t <tty> -o pid=`), each one's arguments (`ps -p <pid> -o

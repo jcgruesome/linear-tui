@@ -22,8 +22,9 @@ const ANSWER: Duration = Duration::from_millis(300);
 /// The settings files whose presence means a config folder holds settings.
 const SETTINGS: [&str; 2] = ["config.toml", "tokens.json"];
 
-/// The commands a config.toml sets, which a migration names when they
-/// still mention linear-tui.
+/// The commands a linear-tui config.toml sets, by linear-tui's key names
+/// (its `handoff` is Lineup's `build_command`), which a migration names when
+/// they still mention linear-tui.
 const COMMANDS: [&str; 6] = [
     "handoff",
     "agents",

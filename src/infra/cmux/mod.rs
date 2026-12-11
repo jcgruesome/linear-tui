@@ -1,8 +1,8 @@
-//! cmux, for `terminal = "cmux"`: a hand-off opens a cmux workspace named
+//! cmux, for `terminal = "cmux"`: a build opens a cmux workspace named
 //! after the issue, running lineup's launcher ([`start`]).
 //!
 //! cmux is always run as a program with an argument vector, `CMUX_QUIET=1`
-//! in its environment (as `examples/handoff/cmux.sh` sets it), never
+//! in its environment (as `examples/build/cmux.sh` sets it), never
 //! through a shell. The one argument cmux runs as shell text, the new
 //! workspace's `--command`, is built by `entity::command_text` from
 //! lineup's own program path, fixed words, the launch file's path and
@@ -10,7 +10,7 @@
 //! title, branch and prompt travel in the launch file alone.
 //!
 //! Every cmux call is in the table of `docs/superpowers/plans/
-//! 2026-12-05-builtin-cmux.md`; `examples/handoff/cmux.sh` is their
+//! 2026-12-05-builtin-cmux.md`; `examples/build/cmux.sh` is their
 //! reference. cmux needs a Unix system: elsewhere each entry point refuses,
 //! saying so.
 
@@ -32,11 +32,11 @@ pub(crate) mod support;
 #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
 pub const CALL_LIMIT: Duration = Duration::from_secs(5);
 
-/// How long `new-workspace` may take: the hand-off command's limit.
+/// How long `new-workspace` may take: the build command's limit.
 #[cfg_attr(not(unix), allow(dead_code, reason = "cmux runs only on Unix"))]
-pub const OPEN_LIMIT: Duration = crate::infra::handoff::LIMIT;
+pub const OPEN_LIMIT: Duration = crate::infra::build::LIMIT;
 
-/// What a refused cmux hand-off, listing or dock says on a system without
+/// What a refused cmux build, listing or dock says on a system without
 /// Unix processes.
 #[cfg_attr(unix, allow(dead_code, reason = "only a system without Unix says it"))]
 pub const NEEDS_UNIX: &str = "cmux needs a Unix system";
@@ -85,7 +85,7 @@ pub struct Looking {
 /// `PATH` cmux is run with, and how cmux is waited on named.
 ///
 /// In order: refuse without Unix; read the tree and lineup's tty
-/// (`ps -o tty= -p <pid>`), cmux not answering failing the hand-off before
+/// (`ps -o tty= -p <pid>`), cmux not answering failing the build before
 /// anything opens; check the profile and write the launch file; quote the
 /// launcher's words (`<exe> agent launch --keep-open <file> -- <agent
 /// words>`), a word holding `'`, `\` or a control character failing,
@@ -98,13 +98,13 @@ pub struct Looking {
 /// `new-workspace` not answering in time: cmux may still open the
 /// workspace, so the tree is read again, and the file is removed only when
 /// no workspace named after the issue appeared. One that did appear means
-/// the hand-off has started.
+/// the build has started.
 ///
-/// Once `new-workspace` succeeded the hand-off has started, and nothing
+/// Once `new-workspace` succeeded the build has started, and nothing
 /// after it fails it. When lineup's terminal is in the first tree, the
 /// tree is read up to `looks` times, `every` apart, until a new workspace
 /// named after the issue shows in lineup's window; its one terminal is
-/// returned. A new workspace of any other name is never the hand-off's.
+/// returned. A new workspace of any other name is never the build's.
 /// Otherwise (not in cmux, no window named, none shown, several, or one
 /// without exactly one terminal) why it is not docked is returned.
 #[cfg(unix)]
@@ -199,7 +199,7 @@ pub fn start_with(
             }
             Err(read) => bail!(
                 "cmux could not open a workspace: {error:#}; whether it opened is unknown \
-                 ({read:#}), so check cmux before handing off again"
+                 ({read:#}), so check cmux before building again"
             ),
         }
     }
@@ -218,7 +218,7 @@ pub fn start_with(
             Err(error) => return Ok(Err(format!("{error:#}"))),
         };
         // Only a new workspace named after the issue (`--name`) is the
-        // hand-off's: one the user or another lineup opened meanwhile
+        // build's: one the user or another lineup opened meanwhile
         // never is.
         let named: Vec<&str> = now
             .new_workspaces(window, &before)
@@ -530,11 +530,11 @@ mod tests {
         calls[1].last().unwrap().clone()
     }
 
-    /// A hand-off opens one workspace named after the issue, in the
+    /// A build opens one workspace named after the issue, in the
     /// repository, telling its terminal the state directory the launch file
     /// is in (always, set or not), with cmux told to be quiet.
     #[test]
-    fn a_hand_off_opens_a_workspace_named_after_the_issue() {
+    fn a_build_opens_a_workspace_named_after_the_issue() {
         let lab = Lab::new("cmux-open");
         start(
             &lab,
@@ -590,7 +590,7 @@ mod tests {
             assert_eq!(args[..3], ["agent", "launch", "--keep-open"], "{shell}");
             assert_eq!(args[4..], ["--", "goose", "run", "-s", "-t"], "{shell}");
             let file = PathBuf::from(&args[3]);
-            assert_eq!(file.parent().unwrap(), lab.state().join("handoff"));
+            assert_eq!(file.parent().unwrap(), lab.state().join("build"));
             let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             let json: serde_json::Value =
@@ -698,7 +698,7 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains("does not exist"), "{text}");
         assert!(!new_workspace_called(&lab));
-        assert!(!lab.state().join("handoff").exists());
+        assert!(!lab.state().join("build").exists());
     }
 
     /// Whether cmux was asked to open a workspace.
@@ -731,9 +731,9 @@ mod tests {
     }
 
     /// A workspace opened meanwhile under another name is never taken for
-    /// the hand-off's: only the one named after the issue is docked.
+    /// the build's: only the one named after the issue is docked.
     #[test]
-    fn a_new_workspace_of_another_name_is_not_the_hand_offs() {
+    fn a_new_workspace_of_another_name_is_not_the_builds() {
         let lab = Lab::new("cmux-other-name");
         lab.tree(LINEUP_HERE);
         lab.own_tty("ttys001");
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(asked, ["tree", "new-workspace"]);
     }
 
-    /// A workspace cmux never shows leaves nothing to dock, and the hand-off
+    /// A workspace cmux never shows leaves nothing to dock, and the build
     /// stands: its launch file is left for the launcher.
     #[test]
     fn a_workspace_that_never_shows_leaves_nothing_to_dock() {
@@ -831,13 +831,13 @@ mod tests {
         assert_eq!(found.unwrap(), None);
         let asked: Vec<String> = lab.calls().into_iter().map(|c| c[0].clone()).collect();
         assert_eq!(asked, ["tree", "new-workspace", "tree", "tree"]);
-        let left = fs::read_dir(lab.state().join("handoff")).unwrap().count();
+        let left = fs::read_dir(lab.state().join("build")).unwrap().count();
         assert_eq!(left, 1, "the launch file was removed");
     }
 
-    /// Outside cmux, the hand-off says why it is not docked.
+    /// Outside cmux, the build says why it is not docked.
     #[test]
-    fn a_hand_off_that_is_not_docked_says_why() {
+    fn a_build_that_is_not_docked_says_why() {
         let lab = Lab::new("cmux-why");
         lab.tree(LINEUP_HERE);
         lab.own_tty("ttys004");
@@ -869,7 +869,7 @@ mod tests {
     }
 
     /// `new-workspace` not answering in time, while cmux opened the
-    /// workspace after all: the hand-off has started, and its launch file
+    /// workspace after all: the build has started, and its launch file
     /// stays for the launcher.
     #[test]
     fn a_slow_new_workspace_that_opened_keeps_the_launch_file() {
@@ -890,14 +890,11 @@ mod tests {
             answer.unwrap(),
             Err("cmux was slow to open the workspace, so it is not docked".to_string())
         );
-        assert_eq!(
-            fs::read_dir(lab.state().join("handoff")).unwrap().count(),
-            1
-        );
+        assert_eq!(fs::read_dir(lab.state().join("build")).unwrap().count(), 1);
     }
 
     /// `new-workspace` not answering in time, with no workspace opened:
-    /// the hand-off fails and its launch file is removed.
+    /// the build fails and its launch file is removed.
     #[test]
     fn a_slow_new_workspace_that_never_opened_removes_the_launch_file() {
         let lab = Lab::new("cmux-slow-none");
@@ -937,16 +934,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("check cmux"), "{error:#}");
-        assert_eq!(
-            fs::read_dir(lab.state().join("handoff")).unwrap().count(),
-            1
-        );
+        assert_eq!(fs::read_dir(lab.state().join("build")).unwrap().count(), 1);
     }
 
-    /// cmux not answering before the workspace fails the hand-off: nothing
+    /// cmux not answering before the workspace fails the build: nothing
     /// opens and no launch file is written.
     #[test]
-    fn cmux_not_answering_before_the_workspace_fails_the_hand_off() {
+    fn cmux_not_answering_before_the_workspace_fails_the_build() {
         let lab = Lab::new("cmux-silent");
         lab.fail("tree", "no socket");
         let error = start(
@@ -1015,6 +1009,6 @@ mod windows_tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), NEEDS_UNIX);
-        assert!(!state.join("handoff").exists());
+        assert!(!state.join("build").exists());
     }
 }

@@ -21,7 +21,7 @@
 #     by default) waits unseen until you open it, with the issue already
 #     picked up.
 #     lineup adds no flag to skip those prompts, so settle them before a
-#     hand-off: open the agent once in the repository to trust it, or set the
+#     build: open the agent once in the repository to trust it, or set the
 #     agent's own option in its own configuration.
 #   - The prompt reaches the agent as its first argument, read from
 #     LINEUP_PROMPT_FILE before this script returns, so the file is not
@@ -46,17 +46,17 @@
 #                           of a `harness_profile`, whose variable the host
 #                           and the agent inherit
 #
-# Point `handoff` at it in lineup's config.toml:
+# Point `build_command` at it in lineup's config.toml:
 #
 #   [agent]
-#   handoff = "/path/to/host.sh"
+#   build_command = "/path/to/host.sh"
 #
 #   # a different agent and profile for one repository:
 #   [workspaces."/path/to/repo"]
 #   harness = "codex"
 #   harness_profile = "~/.codex-acme"
 #
-# A variable written into the handoff line wins over `harness_profile`, so
+# A variable written into the build line wins over `harness_profile`, so
 # remove it when you set the setting.
 set -eu
 # Byte-wise character ranges, whatever the user's locale.
@@ -95,7 +95,7 @@ esac
 repo="$LINEUP_WORKSPACE"
 slug="$(printf '%s' "$LINEUP_ISSUE" | tr '[:upper:]' '[:lower:]')"
 path="$(dirname "$repo")/$(basename "$repo")-worktrees/$slug"
-[ ! -e "$path" ] || fail "already handed off: $path (remove that worktree and its branch to hand it off again)"
+[ ! -e "$path" ] || fail "already building: $path (remove that worktree and its branch to build it again)"
 
 git -C "$repo" rev-parse --verify -q "refs/heads/$LINEUP_BRANCH" >/dev/null &&
   fail "branch already exists: $LINEUP_BRANCH"

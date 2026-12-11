@@ -1,5 +1,5 @@
 //! What lineup tells the terminal it runs in, beyond drawing: that a
-//! hand-off is under way, and how it ended; and what it asks of it: its
+//! build is under way, and how it ended; and what it asks of it: its
 //! colours, for an agent's pane.
 //!
 //! These are escape sequences a terminal that does not know them ignores.
@@ -20,17 +20,17 @@ pub enum Signal {
     Notify { title: String, body: String },
 }
 
-/// What to tell the terminal as a hand-off starts or ends. `before` and
+/// What to tell the terminal as a build starts or ends. `before` and
 /// `after` say whether one was under way before and after this pass, and
 /// `status` is the status line, which says how it ended.
-pub fn hand_off_signals(before: bool, after: bool, status: Option<&str>) -> Vec<Signal> {
+pub fn build_signals(before: bool, after: bool, status: Option<&str>) -> Vec<Signal> {
     match (before, after) {
         (false, true) => vec![Signal::Busy],
         (true, false) => vec![
             Signal::Idle,
             Signal::Notify {
                 title: crate::name::TITLE.into(),
-                body: status.unwrap_or("The hand-off ended").into(),
+                body: status.unwrap_or("The build ended").into(),
             },
         ],
         _ => Vec::new(),
@@ -265,22 +265,22 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// A hand-off that starts marks the terminal busy.
+    /// A build that starts marks the terminal busy.
     #[test]
-    fn a_hand_off_starting_marks_the_terminal_busy() {
-        assert_eq!(hand_off_signals(false, true, None), [Signal::Busy]);
+    fn a_build_starting_marks_the_terminal_busy() {
+        assert_eq!(build_signals(false, true, None), [Signal::Busy]);
     }
 
-    /// A hand-off that ends clears the mark and notifies with the status.
+    /// A build that ends clears the mark and notifies with the status.
     #[test]
-    fn a_hand_off_ending_notifies_with_how_it_went() {
+    fn a_build_ending_notifies_with_how_it_went() {
         assert_eq!(
-            hand_off_signals(true, false, Some("ENG-42: handed off")),
+            build_signals(true, false, Some("ENG-42: building")),
             [
                 Signal::Idle,
                 Signal::Notify {
                     title: "Lineup".into(),
-                    body: "ENG-42: handed off".into()
+                    body: "ENG-42: building".into()
                 }
             ]
         );
@@ -289,8 +289,8 @@ mod tests {
     /// Nothing is said while nothing changes.
     #[test]
     fn nothing_is_said_while_nothing_changes() {
-        assert!(hand_off_signals(false, false, Some("x")).is_empty());
-        assert!(hand_off_signals(true, true, Some("x")).is_empty());
+        assert!(build_signals(false, false, Some("x")).is_empty());
+        assert!(build_signals(true, true, Some("x")).is_empty());
     }
 
     /// Progress goes only to terminals known to show it as progress.

@@ -1,4 +1,4 @@
-//! How a hand-off starts its coding agent: in which terminal, and in what
+//! How a build starts its coding agent: in which terminal, and in what
 //! checkout of the repository.
 //!
 //! Pure description: the choices the settings offer, as values the core can
@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 
 use super::{IssueId, ProfileFolder};
 
-/// Where a hand-off starts its agent.
+/// Where a build starts its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
     /// lineup's own terminal: a hosted agent, shown in its pane.
     Embedded,
-    /// The user's `handoff` command, run as before.
+    /// The user's `build` command, run as before.
     Command,
     /// A cmux workspace per agent, running lineup's launcher.
     Cmux,
@@ -68,7 +68,7 @@ pub const SLUG_LENGTH: usize = 48;
 /// repository; `{repo}` is the repository's folder name.
 pub const DEFAULT_WORKTREE_DIR: &str = "../{repo}-worktrees";
 
-/// The hand-off settings one entry of config.toml sets (`[agent]`, or a
+/// The build settings one entry of config.toml sets (`[agent]`, or a
 /// repository's `[workspaces."<path>"]`): each `None` where the entry is
 /// silent. Every path in here is canonical where it exists.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -100,16 +100,16 @@ pub struct Resolved {
     pub setup: Option<String>,
 }
 
-/// Everything a hand-off judges, read from config.toml for the directory
+/// Everything a build judges, read from config.toml for the directory
 /// lineup runs in. Every path in here is canonical where it exists, and
 /// as written (the home directory expanded) where it does not.
 #[derive(Debug, Clone, PartialEq)]
-pub struct HandoffSettings {
-    /// Where the hand-off starts its agent, for the directory lineup
+pub struct BuildSettings {
+    /// Where the build starts its agent, for the directory lineup
     /// runs in.
     pub terminal: Terminal,
-    /// The hand-off command for that directory, for `Terminal::Command`.
-    pub handoff: Option<String>,
+    /// The build command for that directory, for `Terminal::Command`.
+    pub build_command: Option<String>,
     /// The agent for that directory, as `terminal = "command"` reads it.
     pub here_harness: Option<String>,
     /// The profile folder for that directory, as `terminal = "command"`
@@ -136,7 +136,7 @@ pub struct HandoffSettings {
     pub repositories: Vec<(PathBuf, RepoSettings)>,
 }
 
-/// Where a hand-off's repository came from.
+/// Where a build's repository came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoFrom {
     /// The team's own list of repositories.
@@ -145,7 +145,7 @@ pub enum RepoFrom {
     Here,
 }
 
-impl HandoffSettings {
+impl BuildSettings {
     /// The repository the team `team_key`'s issues are worked in: the one
     /// lineup runs in when it is one of the team's, else the team's
     /// first; the one lineup runs in for a team with no entry.
@@ -218,7 +218,7 @@ impl HandoffSettings {
     }
 }
 
-/// What to look at before an embedded or cmux hand-off: the repository,
+/// What to look at before an embedded or cmux build: the repository,
 /// whether the issue's branch is already there, and whether the agent's
 /// program (and, in cmux, the cmux program) can be found.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,7 +229,7 @@ pub struct Inspect {
     pub branch: String,
     /// The agent's program: its first word.
     pub program: String,
-    /// The cmux program to look for, for a cmux hand-off; `None` otherwise.
+    /// The cmux program to look for, for a cmux build; `None` otherwise.
     pub cmux: Option<String>,
 }
 
@@ -283,7 +283,7 @@ pub struct Remote {
     pub head: Option<String>,
 }
 
-/// How an embedded hand-off starts, beside the agent it starts
+/// How an embedded build starts, beside the agent it starts
 /// (`Launch::agent`): the repository, the checkout made in it, and the
 /// command run there before the agent.
 #[derive(Debug, Clone, PartialEq)]
@@ -296,7 +296,7 @@ pub struct Embedded {
     pub organization: Option<String>,
 }
 
-/// The checkout an embedded hand-off makes before its agent starts.
+/// The checkout an embedded build makes before its agent starts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorktreePlan {
     /// `git worktree add --no-track -b <branch> <path> <remote>/<head>`,
@@ -398,10 +398,10 @@ mod tests {
 
     /// Settings with `here` as the repository lineup runs in, the team
     /// `ENG` working in `eng`, and nothing else set.
-    fn settings(here: &str, eng: &[&str]) -> HandoffSettings {
-        HandoffSettings {
+    fn settings(here: &str, eng: &[&str]) -> BuildSettings {
+        BuildSettings {
             terminal: Terminal::Embedded,
-            handoff: None,
+            build_command: None,
             here_harness: None,
             here_profile: None,
             here_command: None,

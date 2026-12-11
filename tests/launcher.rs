@@ -260,7 +260,7 @@ impl Lab {
         setup: Option<&str>,
         profile: Option<(&str, PathBuf)>,
     ) -> PathBuf {
-        let dir = self.dir.join("state").join("handoff");
+        let dir = self.dir.join("state").join("build");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ENG-42-1.json");
         let json = json!({
@@ -724,7 +724,7 @@ fn a_file_that_is_not_a_launch_file_is_refused_and_left() {
 #[test]
 fn a_failed_launch_records_its_step() {
     let lab = Lab::new("records");
-    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let record = lab.dir.join("state/build/ENG-42.failed");
     let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), None, None);
     lab.launch(&file, &["claude"]).assert_ok();
     assert!(!record.exists(), "a launch that worked recorded a failure");
@@ -761,7 +761,7 @@ fn a_remote_that_reads_as_an_option_is_only_a_name() {
 #[test]
 fn a_missing_launch_file_is_refused() {
     let lab = Lab::new("missing");
-    let ran = lab.launch(&lab.dir.join("state/handoff/nothing.json"), &["claude"]);
+    let ran = lab.launch(&lab.dir.join("state/build/nothing.json"), &["claude"]);
     ran.assert_failed();
     let stderr = ran.stderr();
     assert!(
@@ -817,7 +817,7 @@ fn with_keep_open_an_unreadable_launch_file_starts_the_shell_where_it_runs() {
     let lab = Lab::new("keep-missing");
     let cwd = lab.dir.join("home");
     let ran = lab.launch_keep_open(
-        &lab.dir.join("state/handoff/ENG-42-1.json"),
+        &lab.dir.join("state/build/ENG-42-1.json"),
         &["claude"],
         true,
         "",
@@ -909,7 +909,7 @@ fn with_keep_open_a_failed_launch_still_records_its_step() {
     let file = lab.launch_file(&lab.repo(), json!({"kind": "none"}), Some("exit 1"), None);
     lab.launch_keep_open(&file, &["claude"], true, "", &lab.dir)
         .assert_ok();
-    let record = lab.dir.join("state/handoff/ENG-42.failed");
+    let record = lab.dir.join("state/build/ENG-42.failed");
     let recorded: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
     assert_eq!(recorded["step"], "running setup");
 }

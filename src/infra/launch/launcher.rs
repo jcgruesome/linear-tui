@@ -109,8 +109,8 @@ pub fn launch_from_args(args: &[String]) -> Failure {
         return reading(USAGE.to_string());
     }
     let path = Path::new(file);
-    let handoff = match checked(path) {
-        Ok(handoff) => handoff,
+    let build = match checked(path) {
+        Ok(build) => build,
         Err(error) => return reading(format!("{error:#}")),
     };
     let launch = match file::take(path) {
@@ -132,7 +132,7 @@ pub fn launch_from_args(args: &[String]) -> Failure {
         step: failure.step.doing().to_string(),
         reason: failure.reason.clone(),
     };
-    if let Err(error) = file::record_failure(&handoff, &launch.identifier, &recorded) {
+    if let Err(error) = file::record_failure(&build, &launch.identifier, &recorded) {
         failure.reason = format!(
             "{} (and recording the failure failed: {error:#})",
             failure.reason
@@ -148,7 +148,7 @@ pub fn launch_from_args(args: &[String]) -> Failure {
 fn checked(path: &Path) -> anyhow::Result<std::path::PathBuf> {
     let state_dir = crate::infra::disk::snapshot::state_dir()?;
     file::check(path, &state_dir)?;
-    Ok(state_dir.join("handoff"))
+    Ok(state_dir.join("build"))
 }
 
 /// Without a Unix system the launcher cannot become the agent, so it

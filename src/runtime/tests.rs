@@ -75,7 +75,7 @@ fn undo_catches_a_herdr_focus_a_show_command_or_notes_for_herdr() {
         pane: "w1:p1".into(),
     }));
     let deliver = Request::Notes(notes::Request::Deliver(
-        crate::core::entity::Handoff::Focus {
+        crate::core::entity::PluginRequest::Focus {
             pane: "w1:p1".into(),
         },
     ));
@@ -125,7 +125,7 @@ fn a_frame_reads_as_text_with_wide_characters_whole() {
 }
 
 #[test]
-fn a_browser_or_herdr_hand_off_is_external() {
+fn a_browser_or_herdr_build_is_external() {
     let open = Request::Issue(issue::Request::OpenInBrowser("https://x".into()));
     assert_eq!(
         external(&open),
@@ -148,8 +148,8 @@ fn a_browser_or_herdr_hand_off_is_external() {
     assert_eq!(
         external(&launch),
         Some((
-            "would hand ENG-42 off with `run`".into(),
-            "Hand-off held: nobody is at the desktop"
+            "would build ENG-42 with `run`".into(),
+            "Build held: nobody is at the desktop"
         ))
     );
     let status = Request::Issue(issue::Request::Detail {
@@ -159,10 +159,10 @@ fn a_browser_or_herdr_hand_off_is_external() {
 }
 
 #[tokio::test]
-async fn a_held_hand_off_is_no_longer_under_way() {
+async fn a_held_build_is_no_longer_under_way() {
     let mut app = App::new(&crate::config::Config::default());
     app.outbox.requests.clear();
-    app.handing_off = Some(("i1".into(), Hands::Keyboard));
+    app.building = Some(("i1".into(), Hands::Keyboard));
     app.request(Request::Agent(agent::Request::Launch(
         crate::core::entity::Launch {
             starter: crate::core::entity::Starter::Command("run".into()),
@@ -186,18 +186,18 @@ async fn a_held_hand_off_is_no_longer_under_way() {
     let mut runtime = Runtime::new(app, client, "/nonexistent/config.toml".into(), origin, None);
     runtime.hold_external();
     runtime.send_queued(Instant::now());
-    assert!(runtime.app.handing_off.is_none());
-    assert_eq!(runtime.held, ["would hand ENG-42 off with `run`"]);
+    assert!(runtime.app.building.is_none());
+    assert_eq!(runtime.held, ["would build ENG-42 with `run`"]);
 }
 
-/// A headless instance holds a hand-off in lineup's own terminal as
-/// it holds a command's: nothing starts, the hand-off is no longer under
+/// A headless instance holds a build in lineup's own terminal as
+/// it holds a command's: nothing starts, the build is no longer under
 /// way, and the answer says nobody is at the desktop.
 #[tokio::test]
-async fn a_headless_instance_holds_an_embedded_hand_off() {
+async fn a_headless_instance_holds_an_embedded_build() {
     let mut app = App::new(&crate::config::Config::default());
     app.outbox.requests.clear();
-    app.handing_off = Some(("i1".into(), Hands::Keyboard));
+    app.building = Some(("i1".into(), Hands::Keyboard));
     app.request(Request::Agent(agent::Request::Launch(
         crate::core::entity::Launch {
             starter: Starter::Embedded(Box::new(crate::core::entity::Embedded {
@@ -219,7 +219,7 @@ async fn a_headless_instance_holds_an_embedded_hand_off() {
     let mut runtime = runtime_on(app);
     runtime.hold_external();
     runtime.send_queued(Instant::now());
-    assert!(runtime.app.handing_off.is_none());
+    assert!(runtime.app.building.is_none());
     assert_eq!(
         runtime.held,
         ["would start the agent on ENG-42 in Lineup's own terminal"]
@@ -227,18 +227,18 @@ async fn a_headless_instance_holds_an_embedded_hand_off() {
     assert!(runtime.receive());
     assert_eq!(
         runtime.app.view.status_message.as_deref(),
-        Some("Hand-off held: nobody is at the desktop")
+        Some("Build held: nobody is at the desktop")
     );
 }
 
-/// A headless instance holds a cmux hand-off as it holds an embedded
+/// A headless instance holds a cmux build as it holds an embedded
 /// one: no workspace opens, and the answer says nobody is at the
 /// desktop.
 #[tokio::test]
-async fn a_headless_instance_holds_a_cmux_hand_off() {
+async fn a_headless_instance_holds_a_cmux_build() {
     let mut app = App::new(&crate::config::Config::default());
     app.outbox.requests.clear();
-    app.handing_off = Some(("i1".into(), Hands::Keyboard));
+    app.building = Some(("i1".into(), Hands::Keyboard));
     app.request(Request::Agent(agent::Request::Launch(
         crate::core::entity::Launch {
             starter: Starter::Cmux(Box::new(crate::core::entity::CmuxLaunch {
@@ -267,12 +267,12 @@ async fn a_headless_instance_holds_a_cmux_hand_off() {
     let mut runtime = runtime_on(app);
     runtime.hold_external();
     runtime.send_queued(Instant::now());
-    assert!(runtime.app.handing_off.is_none());
+    assert!(runtime.app.building.is_none());
     assert_eq!(runtime.held, ["would open a cmux workspace for ENG-42"]);
     assert!(runtime.receive());
     assert_eq!(
         runtime.app.view.status_message.as_deref(),
-        Some("Hand-off held: nobody is at the desktop")
+        Some("Build held: nobody is at the desktop")
     );
 }
 
@@ -476,7 +476,7 @@ async fn a_changed_custom_agent_command_restarts_the_agents_watch() {
     };
     let mut app = App::new(&Config::default());
     // The custom agent's words are read for the directory lineup
-    // runs in, as every hand-off setting is.
+    // runs in, as every build setting is.
     app.directory = Some(crate::interface::tui::app::Directory {
         workspace: origin.workspace.clone(),
         cwd: origin.cwd.clone(),
@@ -872,7 +872,7 @@ async fn a_headless_instance_holds_the_pane() {
 /// terminal. The pane is set through the app, so no host is needed.
 mod control;
 
-/// `g w` in a build without the embedded terminal says what the host
+/// `g w` in a copy of Lineup without the embedded terminal says what the host
 /// commands say there.
 #[test]
 fn the_refusal_is_worded_as_the_host_commands_word_it() {

@@ -40,7 +40,7 @@ the context starts with that issue. Use `--json` when you need exact fields.
 | File under a milestone | `--project "…" --milestone "Beta"` on `create` or `update` |
 | Projects | `lineup project list --team ENG`, `project show "…"`, `project create --team ENG --name "…"`, `project update "…" --status "In Progress" --target 2026-12-01`, `project update "…" --content -` (its body; `--description` is the one-line summary), `project delete "…"` |
 | Milestones | `lineup milestone list "<project>"`, `milestone create "<project>" --name Beta --target 2026-11-01`, `milestone update "<project>" Beta --name …`, `milestone delete "<project>" Beta` |
-| Hand an issue to another agent | `lineup issue handoff ENG-42` starts a coding agent on it, assigning it to the user if unassigned and starting it if not yet started; only when asked |
+| Build an issue with another agent | `lineup issue build ENG-42` starts a coding agent on it, assigning it to the user if unassigned and starting it if not yet started; only when asked |
 | A team's states, members, labels | `lineup team show ENG` (`team list` for the teams) |
 | Cycles, views, favorites | `lineup cycle list --team ENG`, `view list`, `favorite list` |
 

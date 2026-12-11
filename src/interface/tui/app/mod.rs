@@ -225,7 +225,7 @@ pub struct App {
     hosted: Vec<crate::core::entity::Hosted>,
     /// The hosts of the organisation on screen, exited ones too.
     hosted_here: Vec<crate::core::entity::Hosted>,
-    /// Whether this build can show an agent's terminal in a pane.
+    /// Whether this copy of Lineup can show an agent's terminal in a pane.
     pub panes: bool,
     /// The agent's terminal on screen beside the board, if one is open.
     pub pane: Option<PaneView>,
@@ -247,18 +247,18 @@ pub struct App {
     pub notes: Notes,
     /// Notes pasted into an agent's pane that it has not yet said it took.
     pub notes_pasting: Option<NotesPasting>,
-    /// Everything a hand-off judges, for the directory lineup runs in;
+    /// Everything a build judges, for the directory lineup runs in;
     /// `None` until the main loop says where that is.
-    pub handoff_settings: Option<crate::core::entity::HandoffSettings>,
+    pub build_settings: Option<crate::core::entity::BuildSettings>,
     /// The command that lists the agents at work, outside herdr.
     pub agents_command: Option<String>,
     /// The command that brings an agent beside lineup or sends it back,
     /// outside herdr.
     pub show: Option<String>,
-    /// The issue whose hand-off is under way (its repository is being looked
+    /// The issue whose build is under way (its repository is being looked
     /// at, or its agent has not started), and whose hands asked for it: a
     /// person at the keyboard, or the control channel.
-    pub handing_off: Option<(IssueId, Hands)>,
+    pub building: Option<(IssueId, Hands)>,
     /// A snapshot being reopened, while it still has steps to take.
     restore: Option<restore::Restore>,
     /// The signed-in Linear workspaces, as the main loop read them.
@@ -308,7 +308,7 @@ struct Applied {
     sidebar: bool,
     sidebar_width: u16,
     group_by: GroupBy,
-    handoff_settings: Option<crate::core::entity::HandoffSettings>,
+    build_settings: Option<crate::core::entity::BuildSettings>,
     agents_command: Option<String>,
     show: Option<String>,
     leave_key: PaneKey,
@@ -319,12 +319,12 @@ impl Applied {
     /// directory's own team and commands win over the general ones; with no
     /// directory known there are no commands.
     fn read(config: &Config, directory: Option<&Directory>) -> Self {
-        let (team, handoff_settings, agents_command, show) = match directory {
+        let (team, build_settings, agents_command, show) = match directory {
             Some(Directory { workspace, cwd }) => (
                 config
                     .workspace(workspace, cwd)
                     .and_then(|entry| entry.team.clone()),
-                Some(config.handoff_settings(workspace, cwd)),
+                Some(config.build_settings(workspace, cwd)),
                 config.agents_command(workspace, cwd).map(String::from),
                 config.show_command(workspace, cwd).map(String::from),
             ),
@@ -337,7 +337,7 @@ impl Applied {
             sidebar: config.ui.sidebar,
             sidebar_width: config.ui.sidebar_width,
             group_by: GroupBy::from_config(config.ui.group_by),
-            handoff_settings,
+            build_settings,
             agents_command,
             show,
             leave_key: config.agent.leave_key.clone(),
@@ -379,10 +379,10 @@ impl App {
             control_acted_last: false,
             notes: Default::default(),
             notes_pasting: None,
-            handoff_settings: None,
+            build_settings: None,
             agents_command: None,
             show: None,
-            handing_off: None,
+            building: None,
             restore: None,
             workspaces: Vec::new(),
             switch_to: None,
@@ -417,7 +417,7 @@ impl App {
 
     /// Take on what `config` says: the theme, the page size, the team to
     /// open on, the sidebar and its width, how lists are grouped, and the
-    /// hand-off, agents, and show commands for the directory (see
+    /// build, agents, and show commands for the directory (see
     /// [`Applied::read`]), and where the settings screen files this
     /// directory's settings. The one place config reaches the app: `new` calls
     /// it, the main loop again once it has said where lineup runs, and
@@ -457,8 +457,8 @@ impl App {
         if take(|a, b| a.group_by == b.group_by) {
             self.view.group_by = next.group_by;
         }
-        if take(|a, b| a.handoff_settings == b.handoff_settings) {
-            self.handoff_settings = next.handoff_settings.clone();
+        if take(|a, b| a.build_settings == b.build_settings) {
+            self.build_settings = next.build_settings.clone();
         }
         if take(|a, b| a.agents_command == b.agents_command) {
             self.agents_command = next.agents_command.clone();
@@ -475,7 +475,7 @@ impl App {
     /// and for each directory: the programs a listing of agents looks for
     /// besides the built-in ones.
     pub fn custom_commands(&self) -> Vec<&str> {
-        self.handoff_settings
+        self.build_settings
             .as_ref()
             .map(|settings| settings.custom_commands())
             .unwrap_or_default()

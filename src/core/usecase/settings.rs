@@ -61,9 +61,9 @@ pub struct Row {
 /// in the order the teams are given; without teams no team's row is listed.
 /// Where agents start (`agent.terminal`), when the file does not set it,
 /// follows a rule rather than a default, and the row says which: the
-/// hand-off command when one is set (under `[agent]`, or with a directory,
-/// that directory's own), "because a hand-off command is set"; else
-/// lineup's own terminal, "because no hand-off command is set". No
+/// build command when one is set (under `[agent]`, or with a directory,
+/// that directory's own), "because a build command is set"; else
+/// lineup's own terminal, "because no build command is set". No
 /// other row gives a reason. Credentials (`auth`) are never listed, even when the file holds some.
 pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec<Row> {
     DEFINITIONS
@@ -107,24 +107,24 @@ pub fn list(settings: &Settings, directory: Option<&str>, teams: &[&str]) -> Vec
         .collect()
 }
 
-/// Where agents start when the file does not say, and why: the hand-off
+/// Where agents start when the file does not say, and why: the build
 /// command when one is set under `[agent]` or for `directory`, else
 /// lineup's own terminal. A blank command counts as none, as config
 /// reads it.
 fn unset_terminal(settings: &Settings, directory: Option<&str>) -> (&'static str, &'static str) {
     let set = |key: Key| matches!(settings.values.get(&key), Some(Value::Text(text)) if !text.trim().is_empty());
-    let general = set(Key(vec!["agent".into(), "handoff".into()]));
+    let general = set(Key(vec!["agent".into(), "build_command".into()]));
     let here = directory.is_some_and(|directory| {
         set(Key(vec![
             "workspaces".into(),
             directory.to_string(),
-            "handoff".into(),
+            "build_command".into(),
         ]))
     });
     if general || here {
-        ("command", "a hand-off command is set")
+        ("command", "a build command is set")
     } else {
-        ("embedded", "no hand-off command is set")
+        ("embedded", "no build command is set")
     }
 }
 
@@ -438,7 +438,7 @@ pub fn must_migrate(survey: &Survey) -> Option<Refusal> {
 /// `config.toml` and `tokens.json` byte for byte into Lineup's config
 /// folder, and each remembered view into its state folder, unless Lineup
 /// remembers views of its own, when linear-tui's are left. Logs, locks,
-/// sockets, control files, hand-off files and herdr's files are never
+/// sockets, control files, build files and herdr's files are never
 /// copied. `fresh` copies nothing. Either way the record says where the
 /// settings came from and when. The settings whose commands name
 /// `linear-tui` or a `LINEAR_TUI_` variable are listed, not rewritten:
@@ -787,7 +787,7 @@ mod tests {
             keys,
             [
                 r#"workspaces."/r".team"#,
-                r#"workspaces."/r".handoff"#,
+                r#"workspaces."/r".build_command"#,
                 r#"workspaces."/r".agents"#,
                 r#"workspaces."/r".show"#,
                 r#"workspaces."/r".harness"#,
@@ -910,17 +910,22 @@ mod tests {
     /// Text is kept as typed, trimmed.
     #[test]
     fn text_is_kept_as_typed_but_trimmed() {
-        let change = change(&Settings::default(), "agent.handoff", Some("  Run Me  ")).unwrap();
+        let change = change(
+            &Settings::default(),
+            "agent.build_command",
+            Some("  Run Me  "),
+        )
+        .unwrap();
         assert_eq!(change.value, Some(Value::Text("Run Me".into())));
     }
 
     /// Text that is empty after trimming is refused.
     #[test]
     fn empty_text_is_refused() {
-        let refusal = change(&Settings::default(), "agent.handoff", Some("   ")).unwrap_err();
+        let refusal = change(&Settings::default(), "agent.build_command", Some("   ")).unwrap_err();
         assert_eq!(
             refusal.to_string(),
-            "agent.handoff: is empty: unset it instead"
+            "agent.build_command: is empty: unset it instead"
         );
     }
 
@@ -987,7 +992,7 @@ mod tests {
     #[test]
     fn no_value_unsets_whatever_the_kind() {
         for text in [
-            "agent.handoff",
+            "agent.build_command",
             "ui.sidebar_width",
             "ui.sidebar",
             "ui.theme",
@@ -1098,26 +1103,26 @@ mod tests {
     }
 
     /// Unset, where agents start is lineup's own terminal when no
-    /// hand-off command is set, and the row says why.
+    /// build command is set, and the row says why.
     #[test]
-    fn an_unset_terminal_is_embedded_with_no_hand_off_command() {
+    fn an_unset_terminal_is_embedded_with_no_build_command() {
         let rows = list(&Settings::default(), None, &[]);
         let terminal = row(&rows, "agent.terminal");
         assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
         assert_eq!(terminal.origin, Origin::Default);
-        assert_eq!(terminal.because, Some("no hand-off command is set"));
+        assert_eq!(terminal.because, Some("no build command is set"));
     }
 
-    /// Unset, where agents start is the hand-off command when one is set,
+    /// Unset, where agents start is the build command when one is set,
     /// and the row says why.
     #[test]
-    fn an_unset_terminal_is_command_when_a_hand_off_command_is_set() {
-        let settings = file_with(&[("agent.handoff", Value::Text("run".into()))]);
+    fn an_unset_terminal_is_command_when_a_build_command_is_set() {
+        let settings = file_with(&[("agent.build_command", Value::Text("run".into()))]);
         let rows = list(&settings, None, &[]);
         let terminal = row(&rows, "agent.terminal");
         assert_eq!(terminal.value, Some(Value::Text("command".into())));
         assert_eq!(terminal.origin, Origin::Default);
-        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        assert_eq!(terminal.because, Some("a build command is set"));
         assert!(
             rows.iter()
                 .filter(|r| r.key != key("agent.terminal"))
@@ -1125,14 +1130,17 @@ mod tests {
         );
     }
 
-    /// The directory's own hand-off command counts for the terminal too.
+    /// The directory's own build command counts for the terminal too.
     #[test]
-    fn a_directorys_hand_off_command_counts_for_the_terminal() {
-        let settings = file_with(&[(r#"workspaces."/r".handoff"#, Value::Text("run".into()))]);
+    fn a_directorys_build_command_counts_for_the_terminal() {
+        let settings = file_with(&[(
+            r#"workspaces."/r".build_command"#,
+            Value::Text("run".into()),
+        )]);
         let rows = list(&settings, Some("/r"), &[]);
         let terminal = row(&rows, "agent.terminal");
         assert_eq!(terminal.value, Some(Value::Text("command".into())));
-        assert_eq!(terminal.because, Some("a hand-off command is set"));
+        assert_eq!(terminal.because, Some("a build command is set"));
         let rows = list(&settings, None, &[]);
         let terminal = row(&rows, "agent.terminal");
         assert_eq!(terminal.value, Some(Value::Text("embedded".into())));
@@ -1143,7 +1151,7 @@ mod tests {
     fn a_terminal_the_file_sets_has_no_because() {
         let settings = file_with(&[
             ("agent.terminal", Value::Text("embedded".into())),
-            ("agent.handoff", Value::Text("run".into())),
+            ("agent.build_command", Value::Text("run".into())),
         ]);
         let rows = list(&settings, None, &[]);
         let terminal = row(&rows, "agent.terminal");

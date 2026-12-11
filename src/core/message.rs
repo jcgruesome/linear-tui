@@ -94,10 +94,10 @@ pub enum Message {
         issue_id: IssueId,
         comment: Box<Comment>,
     },
-    /// The hand-off command ran, or the agent's host started: an agent is
+    /// The build command ran, or the agent's host started: an agent is
     /// starting on the issue.
-    HandedOff(Box<Launch>),
-    /// A repository was looked at before a hand-off.
+    BuildStarted(Box<Launch>),
+    /// A repository was looked at before a build.
     Inspected(Box<Checkout>),
     /// The host started an agent.
     HostStarted(Box<HostStart>),
@@ -176,7 +176,7 @@ pub fn failure(request: &Request) -> &'static str {
         Request::User(user::Request::Viewer) => "Failed to identify current user",
         Request::Notes(notes::Request::Deliver(_))
         | Request::Agent(agent::Request::Focus { .. }) => "Failed to reach herdr",
-        Request::Agent(agent::Request::Launch(_)) => "Failed to hand off",
+        Request::Agent(agent::Request::Launch(_)) => "Failed to build",
         Request::Agent(agent::Request::Inspect(_)) => "Failed to look at the repository",
         Request::Agent(agent::Request::Show(_)) => "Failed to show the agent",
         Request::Agent(agent::Request::StartHost(_)) => "Failed to start the agent",
@@ -192,7 +192,7 @@ pub fn failure(request: &Request) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::entity::{Handoff, TeamId};
+    use crate::core::entity::{PluginRequest, TeamId};
     use crate::core::usecase::{agent, cycle, favorite, issue, notes, project, team, user, view};
 
     /// A failed load says what could not be loaded, a failed change what
@@ -447,7 +447,7 @@ mod tests {
                 "Failed to identify current user",
             ),
             (
-                notes::Request::Deliver(Handoff::Focus { pane: "p".into() }).into(),
+                notes::Request::Deliver(PluginRequest::Focus { pane: "p".into() }).into(),
                 "Failed to reach herdr",
             ),
             (
@@ -460,10 +460,10 @@ mod tests {
         }
     }
 
-    /// A hand-off whose command failed says the hand-off failed, not that
+    /// A build whose command failed says the build failed, not that
     /// herdr was out of reach.
     #[test]
-    fn a_failed_hand_off_says_so() {
+    fn a_failed_build_says_so() {
         let launch = Launch {
             starter: crate::core::entity::Starter::Command("run".into()),
             issue_id: "i".into(),
@@ -476,7 +476,7 @@ mod tests {
             agent: None,
         };
         let request: Request = agent::Request::Launch(launch).into();
-        assert_eq!(failure(&request), "Failed to hand off");
+        assert_eq!(failure(&request), "Failed to build");
     }
 
     /// Starting and stopping a hosted agent have words of their own.
